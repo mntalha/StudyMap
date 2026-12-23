@@ -1,7 +1,8 @@
 # StudyMap
 
 A study board for each topic. Put the parts of a model on a big canvas, connect them, and keep your notes,
-photos, PDFs and HTML figures right next to them. An AI assistant can explain, add layers, fix shapes and make figures.
+photos, PDFs, HTML figures and reMarkable pages right next to them. An AI assistant can explain, add layers, fix shapes,
+make figures and turn your handwriting into clean notes.
 
 ![The board of a Transformer topic: blocks with their shapes, green lines where the shapes fit, a figure and notes, and the selected Transformer block's settings, shapes and notes on the right](docs/screenshot.png)
 
@@ -12,6 +13,10 @@ Topic: Transformer
  │     green line = the shapes fit      red line + ⚑ = something wrong │
  │ [photo of my notes]  [my HTML figure]  [sticky note: $QK^T$]         │
  └─────────────────────────────────────────────────────────────────────┘
+ Notes          write right here, like on a page (saved as you type)
+ Handwriting    your reMarkable notebook, as you write  →  Make Digital  →  clean notes
+ Photos & Files everything you added, in one place
+
  Tap a block    → it lifts, and its notes show on the right
  Double-click   → open the block: its own notes, files and board (as deep as you like)
  Ask AI         → "add dropout after the attention", "make a figure of this block"
@@ -53,9 +58,12 @@ The window shows the app with Microsoft Edge WebView2 (part of Windows), just li
 | Name a part of an image | Drop a Frame on the image. It moves with the image and opens a part, like a block. |
 | Add notes on the board | The note button in the toolbar, then double-click the note to write (Markdown and math). |
 | Add photos, PDFs, HTML figures | Drop files from your computer onto the board, paste a screenshot (Ctrl+V), or use the picture button. They are also kept under **Photos & Files**. |
+| Change a figure | On an HTML figure, tap **✎** and click the part to change (a label, a layer, a color), then tell the AI what to change. The button next to it rebuilds the figure as blocks on the board. |
+| Follow the data | **Steps** (toolbar) lights up one block at a time, in the order the data flows, with its shapes and notes. ← → to move, Esc to stop. |
 | Copy and paste | Ctrl+C / Ctrl+V (also between boards), Ctrl+D to duplicate, Delete to remove. |
 | Make your own parts | Use **Custom layer** (write its output shape) or change any block, then tap the bookmark button: it goes to **My parts** in the Library. A frame saves with everything inside it. |
-| Write longer notes | **Notes** under the board. Select a sentence and tap **Explain more** to hide an explanation behind a **+**. |
+| Write notes | **Notes** under the board: just type, like on a page; it saves as you type. Type **/** for headings, lists, tables, math and pictures, or paste a picture. Select a sentence and tap **Explain More** to hide an explanation behind a **+**. |
+| Keep handwriting | **Handwriting**, under the notes: see [Handwriting from your reMarkable](#handwriting-from-your-remarkable). |
 | Get help from the AI | **Ask AI** on the board: see below. |
 
 ## The AI assistant
@@ -66,6 +74,8 @@ The window shows the app with Microsoft Edge WebView2 (part of Windows), just li
 - *Why is the LM head red?* → it reads the shapes, then explains or fixes them.
 - *Make an interactive figure of attention* → an HTML figure on the board (also under Photos & Files).
 - *Explain this block in my notes, with the math* → it writes into the notes.
+- **✎** on a figure, click a label, then *make this bigger* → it changes just that part of the figure.
+- **Make Digital** on a handwritten page → the page as clean notes with math, and your sketches redrawn as labeled drawings.
 
 Tap a block first to talk about that block. Attach a photo (of handwritten notes, say) with the picture button in the chat.
 Each change shows in the chat, and **Undo** puts back everything the last answer changed.
@@ -80,6 +90,40 @@ Copilot CLI keeps the sign-in in Windows Credential Manager; StudyMap reads it f
 
 Choose the model at the top of the chat; next to each model is how much it costs from your Copilot plan (low to very high).
 The AI only gets StudyMap's own tools: it can read and change this topic's boards, notes and figures, and nothing else on your computer.
+
+## Handwriting from your reMarkable
+
+Write on the tablet as usual; the pages show up in the part that keeps the notebook.
+
+```
+ Without Developer Mode   tablet → reMarkable cloud → reMarkable app on this computer → StudyMap   a little after you write
+ With Developer Mode      tablet → USB cable or Wi-Fi → StudyMap                                live, as you write
+```
+
+1. In a part, under **Handwriting**, tap **Keep a Notebook Here…** and choose the notebook. (When the tablet is
+   connected, **Keep This Notebook Here** takes the one open on it.)
+2. Tap a page to see it large. **Make Digital** has the AI write it into the notes. Check what it wrote: it can misread
+   handwriting, and the stronger models (top of the chat) read better.
+
+Without Developer Mode, keep the reMarkable app open on this computer: it brings the pages from the cloud.
+
+### Live writing, with Developer Mode
+
+What you write shows up at once as quick black lines; a few seconds later the tablet saves the page, and the real page,
+with its pens and colors, takes their place. StudyMap only reads from the tablet; nothing is installed on it.
+
+1. **Back up first.** Developer Mode erases the tablet once. Files synced to the reMarkable cloud come back (without
+   Connect: only files used in the last 50 days). To save everything: plug in the USB cable, turn on
+   **Settings › Storage › USB web interface**, open http://10.11.99.1 in a browser and download each notebook.
+2. On the tablet: **Settings › General › Software**, tap the version, then **Advanced › Developer mode**. It restarts
+   empty; sign in again and let it sync.
+3. With the cable plugged in, in StudyMap: the gear on the Topics page › **Connect Tablet…**, and type the password from
+   the tablet's **Settings › General › Help › About › Copyrights and licenses** (under GPLv3 Compliance). StudyMap uses
+   it once to add its own key, and doesn't keep it. With **Also over Wi-Fi** on, the cable isn't needed after that.
+
+From then on StudyMap connects by itself whenever the tablet is awake and plugged in (or on the same Wi-Fi).
+The quick lines assume the page isn't zoomed or scrolled; the real page that follows is always right.
+**Forget Tablet** in Settings stops it.
 
 ## Open it on your phone or tablet
 
@@ -111,12 +155,14 @@ StudyMap/
     board.json           the board: blocks, lines, notes, images, frames
     notes.md             your notes
     files/               photos, PDFs, HTML figures, code
+    handwriting/         pictures of the pages of the reMarkable notebook kept here
     parts/transformer-block/   one block of the board, with the same layout inside
 ```
 
 Nothing is deleted for real. Old versions go to `.history/` (a board at most once every 5 minutes) and removed things
 go to `.trash/`, both inside that folder. Which folder you chose is kept in `%APPDATA%\StudyMap\config.json`, next to
-`studymap.log` (what the app printed last time, for when something goes wrong). The `STUDYMAP_DATA` environment
+`studymap.log` (what the app printed last time, for when something goes wrong) and, once you connect a tablet,
+StudyMap's key for it and `tablet\` (a copy of the tablet's notebooks). The `STUDYMAP_DATA` environment
 variable, if set, wins over the chosen folder.
 
 ## The code
@@ -131,9 +177,14 @@ variable, if set, wins over the chosen folder.
 | `assistant.py` | the AI chat, and the tools it uses to read and change boards, notes and figures (with undo) |
 | `layers.py` | the library of ML parts, and the shape checks behind green and red |
 | `notes.py` | notes → page, with math and "explain more" |
+| `notes_editor.py`, `static/notes.js` | the notes editor under the board ([Milkdown Crepe](https://milkdown.dev)) |
+| `remarkable.py` | reMarkable notebooks: reads them, draws their pages, keeps a notebook's pages in a part |
+| `tablet.py` | the tablet with Developer Mode: connecting, copying its notebooks, and the pen as you write |
+| `live_page.py`, `static/live.js` | the page you are writing on, live |
 | `storage.py` | folders and files, and which folder your notes are in |
 | `static/` | the look (CSS, the Inter font), the app icon, and a small browser helper for "explain more" |
 | `flow/` | Vue Flow, bundled into one file (licenses in `flow/LICENSES.txt`) |
+| `crepe/` | Milkdown Crepe, bundled (licenses in `crepe/LICENSES.txt`) |
 
 To add a kind of layer, add one line to `LAYERS` in `layers.py`: its name, icon, color and how it changes a shape.
 
@@ -145,10 +196,13 @@ npm install @vue-flow/core @vue-flow/background @vue-flow/controls @vue-flow/min
 npx esbuild entry.js --bundle --format=esm --minify --external:vue --outfile=index.js
 ```
 
-Tests: `pip install pytest`, then `python -m pytest`
+`crepe/` is built the same way from `crepe/entry.js`: in that folder, `npm install @milkdown/crepe@7.26.1 esbuild`,
+then `node build.mjs`.
+
+Tests: `pip install pytest`, then `python -m pytest`. (pip warns that rmscene wants an older `packaging`. That's fine:
+rmscene only uses the part of it that hasn't changed.)
 
 ## Coming next
 
 1. Voice: talk, and Whisper (on your GPU) writes it down
-2. reMarkable: pages you write on the tablet show up in their part
-3. AI organizer: tidy up after a study session, reorganize a topic, combine a topic into one document
+2. AI organizer: tidy up after a study session, reorganize a topic, combine a topic into one document

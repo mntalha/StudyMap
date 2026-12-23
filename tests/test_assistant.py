@@ -3,7 +3,7 @@ import pytest
 import ai
 import layers
 import storage
-from assistant import PartAccess, ToolError
+from assistant import PartAccess, ToolError, clean_svg
 from board import find
 
 
@@ -68,6 +68,40 @@ def test_a_figure_can_be_improved_in_place_and_undo_brings_the_old_one_back(acce
     assert len(figures) == 1 and '?v=' in figures[0]['data']['url']  # the board shows the new version
     access.undo()
     assert 'first' in figure.read_text()
+
+
+def test_a_figure_is_changed_by_its_exact_text_and_undo_puts_it_back(access):
+    access.visual('Attention map', '<p>Query</p><p>Key</p><p>Key</p>')
+    access.begin()
+    with pytest.raises(ToolError):
+        access.edit_file('attention-map.html', '<p>Key</p>', '<p>K</p>')  # it is there twice: which one?
+    assert access.find_in_file('attention-map.html', 'query').startswith('1 place(s)')
+    access.edit_file('attention-map.html', '<p>Query</p>', '<p>Q</p>')
+    access.edit_file('attention-map.html', '<p>Q</p>', '<p>Queries</p>')
+    [figure] = storage.files('transformer')
+    assert '<p>Queries</p>' in figure.read_text()
+    access.undo()
+    assert '<p>Query</p><p>Key</p>' in figure.read_text()
+
+
+def test_drawings_keep_only_what_is_safe_to_show(access):
+    reply = access.drawing('Attention flow', (
+        '<svg viewBox="0 0 400 200" onload="alert(1)"><script>alert(1)</script>'
+        '<style>@import url(http://evil.example/x.css)</style><defs><linearGradient id="g"/></defs>'
+        '<rect fill="url(#g)" width="10" height="10"/><circle fill="url(http://evil.example/x)" r="5"/>'
+        '<use href="#g"/><use href="http://evil.example/x.svg#a"/><image href="http://evil.example/x.png"/>'
+        '<a href="javascript:alert(1)"><text>hi</text></a></svg>'))
+    assert '![Attention flow](files/attention-flow.svg)' in reply
+    [drawing] = storage.files('transformer')
+    svg = drawing.read_text()
+    for bad in ('onload', 'script', '@import', 'evil', '<image', '<a '):
+        assert bad not in svg
+    assert 'fill="url(#g)"' in svg and 'href="#g"' in svg
+    assert 'xmlns="http://www.w3.org/2000/svg"' in svg and 'width="400" height="200"' in svg  # shown full size
+    with pytest.raises(ToolError):
+        clean_svg('<div>not a drawing</div>')
+    access.undo()
+    assert storage.files('transformer') == []
 
 
 def test_renaming_a_block_renames_its_part_and_undo_renames_it_back(access):

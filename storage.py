@@ -57,6 +57,12 @@ def read_config() -> dict:
         return {}
 
 
+def write_config(config: dict) -> None:
+    """The app's own settings (outside your notes): which notes folder, and the tablet's addresses."""
+    APP_FOLDER.mkdir(parents=True, exist_ok=True)
+    CONFIG.write_text(json.dumps(config, indent=1), encoding='utf-8')
+
+
 def folder_chosen() -> bool:
     """Whether you chose where your notes live (or STUDYMAP_DATA says it)."""
     return bool(os.environ.get('STUDYMAP_DATA') or read_config().get('data'))
@@ -90,8 +96,7 @@ def use_folder(folder: Path) -> str:
     else:
         folder.mkdir(parents=True, exist_ok=True)
         result = 'new'
-    APP_FOLDER.mkdir(parents=True, exist_ok=True)
-    CONFIG.write_text(json.dumps({**read_config(), 'data': str(folder)}, indent=1), encoding='utf-8')
+    write_config({**read_config(), 'data': str(folder)})
     DATA = folder
     return result
 
@@ -198,6 +203,41 @@ def _save_info(path: str, info: dict) -> None:
     _write(part_dir(path) / 'part.json', json.dumps(info, indent=2, ensure_ascii=False))
 
 
+def info(path: str) -> dict:
+    """What part.json holds: the name, and things like the reMarkable notebook kept in the part."""
+    return _info(path)
+
+
+def set_info(path: str, **changes) -> None:
+    """Change part.json. A value of None removes that key."""
+    updated = {**_info(path), **changes}
+    _save_info(path, {key: value for key, value in updated.items() if value is not None})
+
+
+def all_parts() -> list[str]:
+    """Every part, topics first."""
+    found = []
+
+    def visit(folder: Path, path: str) -> None:
+        if (folder / 'part.json').exists():
+            found.append(path)
+        inside = folder / 'parts'
+        if inside.is_dir():
+            for child in sorted(inside.iterdir()):
+                if child.is_dir() and SLUG_RE.fullmatch(child.name):
+                    visit(child, f'{path}/{child.name}')
+
+    for topic in sorted(DATA.iterdir()) if DATA.is_dir() else []:
+        if topic.is_dir() and SLUG_RE.fullmatch(topic.name):
+            visit(topic, topic.name)
+    return found
+
+
+def parts_with(key: str) -> list[str]:
+    """Parts whose part.json has `key`, like 'handwriting'."""
+    return [path for path in all_parts() if key in _info(path)]
+
+
 def set_title(path: str, new_title: str) -> None:
     _save_info(path, {**_info(path), 'title': new_title.strip()})
 
@@ -221,8 +261,9 @@ def read_notes(path: str) -> str:
     return _read(part_dir(path) / 'notes.md')
 
 
-def write_notes(path: str, text: str) -> None:
-    _write(part_dir(path) / 'notes.md', text)
+def write_notes(path: str, text: str, autosave: bool = False) -> None:
+    """Save notes. While typing (autosave) an old version is kept at most every 5 minutes, else every time."""
+    _write(part_dir(path) / 'notes.md', text, BOARD_HISTORY_SECONDS if autosave else 0)
 
 
 def read_board(path: str) -> dict:

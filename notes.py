@@ -6,7 +6,6 @@ An explanation is a normal Markdown footnote. The app hides it behind a [+] afte
 
     [^1]: Example: in "The cat sat because it was tired", "it" looks most at "cat".
 """
-import html
 import re
 import uuid
 
@@ -18,11 +17,14 @@ DEF_RE = re.compile(r'^\[\^([\w-]+)\]:[ \t]?(.*)$')  # [^1]: the explanation
 REF_RE = re.compile(r'\[\^([\w-]+)\](?!:)')  # [^1] at the end of a sentence
 SLOT_RE = re.compile(r'XQXP(\d+)XQX|</p>|</h[1-6]>|</li>|<ul\b|<ol\b|</td>|</th>')
 SENTENCE_END_RE = re.compile(r'''[.!?]['")\]*_`]*(?=\s|$)|\n''')
+FILES_RE = re.compile(r'''(<img\b[^>]*?\ssrc=["'])files/''')  # a picture from the part's own files
 INDENT = '    '
 
 
-def to_html(text: str) -> str:
-    return markdown2.markdown(text, extras=EXTRAS)
+def to_html(text: str, files: str = '') -> str:
+    """Markdown -> HTML. Pictures linked as files/name point at `files` (the part's files, like /files/topic/)."""
+    page = markdown2.markdown(text, extras=EXTRAS)
+    return FILES_RE.sub(lambda match: match[1] + files, page) if files else page
 
 
 def inline(text: str) -> str:
@@ -94,13 +96,13 @@ def explanations(text: str) -> dict[str, str]:
     return result
 
 
-def _box(box_id: str, key: str, explanation: str, is_open: bool = False) -> str:
-    return (f'<div class="xp-box{" open" if is_open else ""}" id="{box_id}">{to_html(explanation)}'
-            f'<button type="button" class="xp-edit" data-key="{html.escape(key)}">Edit</button></div>')
+def _box(box_id: str, explanation: str, is_open: bool = False, files: str = '') -> str:
+    return f'<div class="xp-box{" open" if is_open else ""}" id="{box_id}">{to_html(explanation, files)}</div>'
 
 
-def render(text: str) -> str:
-    """Notes -> HTML. Each explained sentence gets a [+] button that shows its explanation below it."""
+def render(text: str, files: str = '') -> str:
+    """Notes -> HTML. Each explained sentence gets a [+] button that shows its explanation below it.
+    `files` is the web address of the part's files, for pictures linked as files/name."""
     lines = text.split('\n')
     hidden = {n for start, end in _blocks(lines).values() for n in range(start, end)}
     defs = explanations(text)
@@ -113,7 +115,7 @@ def render(text: str) -> str:
         return f'XQXP{len(used) - 1}XQX'
 
     main = '\n'.join(line for n, line in enumerate(lines) if n not in hidden)
-    page = to_html(_outside_code(main, lambda line: REF_RE.sub(to_slot, line)))
+    page = to_html(_outside_code(main, lambda line: REF_RE.sub(to_slot, line)), files)
 
     # Put each button where its sentence is, and its explanation box right after that paragraph or list item.
     render_id = uuid.uuid4().hex[:8]
@@ -125,7 +127,7 @@ def render(text: str) -> str:
             n = int(match[1])
             box_id = f'xp-{render_id}-{n}'
             out.append(f'<button type="button" class="xp-chip" data-target="{box_id}" title="Explain more">+</button>')
-            waiting.append(_box(box_id, used[n], defs[used[n]]))
+            waiting.append(_box(box_id, defs[used[n]], files=files))
         elif match[0].startswith(('</p', '</h')):
             out += [match[0], *waiting]
             waiting.clear()
@@ -137,7 +139,7 @@ def render(text: str) -> str:
     unlinked = [key for key in defs if key not in used]
     if unlinked:
         out.append('<p class="xp-unlinked">Explanations whose sentence was removed:</p>')
-        out += [_box(f'xp-{render_id}-u{key}', key, defs[key], is_open=True) for key in unlinked]
+        out += [_box(f'xp-{render_id}-u{key}', defs[key], is_open=True, files=files) for key in unlinked]
     return ''.join(out)
 
 

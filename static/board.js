@@ -34,13 +34,40 @@ const withBase = (html, url) => {
 };
 const MESSAGE_DOC = (text) =>
   `<body style="font:14px -apple-system,Segoe UI,sans-serif;color:#86868b;display:grid;place-items:center;height:90vh;margin:0">${text}</body>`;
+// Added to a figure while you point at a part of it: the part under the mouse gets an outline, a click sends it here.
+const PICK_SCRIPT = `<script>(() => {
+  const style = document.createElement("style");
+  style.textContent = ".sm-pick{outline:2px solid #0071e3!important;outline-offset:2px;cursor:crosshair!important}";
+  document.head.appendChild(style);
+  let over = null;
+  document.addEventListener("mouseover", (event) => {
+    over?.classList.remove("sm-pick");
+    over = event.target;
+    over.classList.add("sm-pick");
+  }, true);
+  document.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const part = event.target;
+    part.classList.remove("sm-pick");
+    const path = [];
+    for (let at = part; at && at !== document.body && path.length < 6; at = at.parentElement) {
+      path.unshift(at.tagName.toLowerCase() + (at.id ? "#" + at.id : "") + [...at.classList].map((name) => "." + name).join(""));
+    }
+    parent.postMessage({ studymapPick: {
+      text: (part.innerText || part.textContent || "").trim().slice(0, 300),
+      html: part.outerHTML.slice(0, 1500),
+      path: path.join(" > "),
+    } }, "*");
+  }, true);
+})();<\/script>`;
 
 export default {
   components: { VueFlow, Background, Controls, MiniMap, NodeResizer, Handle },
   props: {
     board: Object, status: Object, library: Array, media: Array, uploadUrl: String, path: String, back: Object,
   },
-  emits: ["change", "select", "open", "edit", "forget", "ai", "back"],
+  emits: ["change", "select", "open", "edit", "forget", "ai", "back", "point", "toblocks"],
   setup() {
     const flowId = newId("board");
     return { flowId, flow: useVueFlow(flowId), Position, MARKS, FILE_ICONS, SANDBOX };
@@ -59,6 +86,9 @@ export default {
       showPanel: !(board.nodes || []).length && window.innerWidth > 700, // open on an empty board
       full: false,
       live: null, // the HTML figure you are using right now gets the mouse
+      picking: null, // the HTML figure you are pointing into: a click picks a part of it to change
+      steps: null, // the blocks in the order the data goes through them, while playing it step by step
+      step: 0,
       dropAt: null,
       uploading: 0,
       nudge: 0,
@@ -111,6 +141,16 @@ export default {
     boardStyle() {
       return { "--inv": Math.min(1.35, Math.max(1, 1 / this.zoom)).toFixed(3) };
     },
+    stepId() {
+      return this.steps ? this.steps[this.step] : null;
+    },
+    stepView() {
+      // what the step card shows: the block, what goes in and comes out, what it does, and its note
+      const node = this.stepId && this.flow.findNode(this.stepId);
+      if (!node) return null;
+      const info = this.info(node);
+      return { node, spec: this.spec(node), info, inside: (info.marks || []).includes("board") };
+    },
   },
   mounted() {
     this.pending = new Set(); // HTML figures being loaded
@@ -120,6 +160,11 @@ export default {
       if (event.key === "Escape") {
         this.full = false;
         this.live = null;
+        this.picking = null;
+        if (this.steps) this.stopSteps();
+      } else if (this.steps && !event.target.closest(TYPING) && ["ArrowRight", "ArrowLeft"].includes(event.key)) {
+        event.preventDefault();
+        this.moveStep(event.key === "ArrowRight" ? 1 : -1);
       }
     };
     this.onPaste = (event) => this.pasted(event);
@@ -129,12 +174,15 @@ export default {
         this.saveView();
       }
     };
+    this.onMessage = (event) => this.picked(event);
     window.addEventListener("keydown", this.onKey);
+    window.addEventListener("message", this.onMessage);
     document.addEventListener("paste", this.onPaste);
     document.addEventListener("visibilitychange", this.onHide);
   },
   unmounted() {
     window.removeEventListener("keydown", this.onKey);
+    window.removeEventListener("message", this.onMessage);
     document.removeEventListener("paste", this.onPaste);
     document.removeEventListener("visibilitychange", this.onHide);
   },
@@ -153,7 +201,7 @@ export default {
       const info = this.info(node);
       return ["fl-c-" + this.spec(node).color, {
         "fl-bad": info.error, "fl-warn": !info.error && info.warning, "fl-good": info.shape && !info.error && !info.warning,
-        "fl-flash": this.flash.includes(node.id),
+        "fl-flash": this.flash.includes(node.id), "fl-step-on": this.stepId === node.id,
       }];
     },
     paramText(node) {
@@ -192,7 +240,9 @@ export default {
       for (const edge of this.flow.getEdges.value) {
         const info = (this.state.edges || {})[edge.id] || { state: "unknown", label: "" };
         const color = EDGE_COLORS[info.state] || EDGE_COLORS.unknown;
-        edge.class = `fl-edge-${info.state}`; // shape labels show up close, or where something is wrong
+        const into = this.stepId !== null && edge.target === this.stepId; // the data arriving at the step shown
+        edge.class = `fl-edge-${info.state}${into ? " fl-step-edge" : ""}`; // shape labels show close, or where wrong
+        edge.animated = into;
         edge.style = { stroke: color, strokeWidth: 2, strokeDasharray: info.state === "bad" ? "6 5" : undefined };
         edge.markerEnd = { type: MarkerType.ArrowClosed, color, width: 16, height: 16 };
         edge.label = info.state === "bad" ? `${info.label} ✕` : info.label;
@@ -524,6 +574,78 @@ export default {
       if (this.aiOpen) this.$el.scrollIntoView({ block: "nearest", behavior: "smooth" }); // on phones the chat is a sheet at its bottom
     },
 
+    // ---------- playing the data through the board, block by block ----------
+    flowOrder() {
+      // the blocks in the order the data reaches them (left to right among equals); blocks in a loop are left out
+      const blocks = this.flow.getNodes.value.filter((node) => node.type === "layer");
+      const ids = new Set(blocks.map((node) => node.id));
+      const edges = this.flow.getEdges.value.filter((edge) => ids.has(edge.source) && ids.has(edge.target));
+      const waiting = Object.fromEntries(blocks.map((node) => [node.id, 0]));
+      for (const edge of edges) waiting[edge.target] += 1;
+      const byPlace = (a, b) => a.computedPosition.x - b.computedPosition.x || a.computedPosition.y - b.computedPosition.y;
+      const ready = blocks.filter((node) => !waiting[node.id]).sort(byPlace);
+      const order = [];
+      while (ready.length) {
+        const node = ready.shift();
+        order.push(node.id);
+        for (const edge of edges.filter((item) => item.source === node.id)) {
+          if (--waiting[edge.target] === 0) ready.push(this.flow.findNode(edge.target));
+        }
+        ready.sort(byPlace);
+      }
+      return order;
+    },
+    toggleSteps() {
+      if (this.steps) return this.stopSteps();
+      const order = this.flowOrder();
+      if (!order.length) return;
+      this.live = this.picking = null;
+      this.steps = order;
+      this.step = 0;
+      this.showStep();
+    },
+    moveStep(by) {
+      this.step = Math.max(0, Math.min(this.steps.length - 1, this.step + by));
+      this.showStep();
+    },
+    showStep() {
+      this.paint();
+      const node = this.flow.findNode(this.stepId);
+      if (!node) return;
+      const zoom = Math.max(0.9, Math.min(this.zoom, 1.3));
+      this.flow.setCenter(node.computedPosition.x + node.dimensions.width / 2,
+                          node.computedPosition.y + node.dimensions.height / 2 + 90 / zoom, { zoom, duration: 500 });
+    },
+    stopSteps() {
+      this.steps = null;
+      this.step = 0;
+      this.paint();
+    },
+    openStep() {
+      const id = this.stepId;
+      this.stopSteps();
+      this.$emit("open", id);
+    },
+
+    // ---------- pointing at a part of an HTML figure, to change it ----------
+    pickIn(node) {
+      this.live = null;
+      this.picking = this.picking === node.id ? null : node.id;
+    },
+    figureDoc(node) {
+      const doc = this.htmlDoc(node.data.url);
+      return this.picking === node.id ? doc + PICK_SCRIPT : doc;
+    },
+    picked(event) {
+      const part = event.data && event.data.studymapPick;
+      if (!part || !this.picking) return;
+      const frame = [...this.$el.querySelectorAll(".fl-html iframe")].find((item) => item.contentWindow === event.source);
+      const node = frame && this.flow.findNode(frame.dataset.node);
+      if (!node) return;
+      this.picking = null;
+      this.$emit("point", { node: node.id, name: node.data.name, url: node.data.url, ...part });
+    },
+
     // ---------- called from Python ----------
     setStatus(status) {
       this.state = status;
@@ -597,7 +719,7 @@ export default {
     },
   },
   template: `
-    <div class="sm-board" :class="[zoomClass, { 'sm-shown': shown, 'sm-board-full': full, 'sm-ai-open': aiOpen }]"
+    <div class="sm-board" :class="[zoomClass, { 'sm-shown': shown, 'sm-board-full': full, 'sm-ai-open': aiOpen, 'sm-stepping': steps }]"
          :style="boardStyle" tabindex="0"
          @keydown="keydown" @pointerdown.capture="grabFocus" @dragover.prevent="dragOver" @drop.prevent="drop">
       <VueFlow :id="flowId" :nodes="startNodes" :edges="startEdges" :min-zoom="0.06" :max-zoom="3"
@@ -665,13 +787,22 @@ export default {
 
         <template #node-html="node">
           <NodeResizer :min-width="220" :min-height="160" :is-visible="node.selected" color="#0071e3" />
-          <div class="fl-media fl-html" :class="{ 'fl-live': live === node.id, 'fl-flash': flash.includes(node.id) }">
+          <div class="fl-media fl-html" :class="{ 'fl-live': live === node.id || picking === node.id, 'fl-picking': picking === node.id, 'fl-flash': flash.includes(node.id) }">
             <div class="fl-media-bar">
               <span class="material-symbols-rounded">code</span>
-              <span class="fl-media-title">{{ node.data.name }}</span>
-              <button class="fl-small nodrag" @click.stop="live = live === node.id ? null : node.id">{{ live === node.id ? "Done" : "Use" }}</button>
+              <span class="fl-media-title">{{ picking === node.id ? "Click the part to change" : node.data.name }}</span>
+              <button class="fl-tool nodrag" :class="{ on: picking === node.id }" @click.stop="pickIn(node)"
+                      :title="picking === node.id ? 'Stop pointing' : 'Point at a part of this figure, then tell the AI what to change'">
+                <span class="material-symbols-rounded">{{ picking === node.id ? "close" : "edit" }}</span>
+              </button>
+              <button class="fl-tool nodrag" @click.stop="$emit('toblocks', { node: node.id, name: node.data.name })"
+                      title="Rebuild this figure as blocks on the board (AI)">
+                <span class="material-symbols-rounded">account_tree</span>
+              </button>
+              <button class="fl-small nodrag" @click.stop="live = live === node.id ? null : node.id; picking = null">{{ live === node.id ? "Done" : "Use" }}</button>
             </div>
-            <iframe :srcdoc="htmlDoc(node.data.url)" :sandbox="SANDBOX" :class="{ 'nodrag nowheel nopan': live === node.id }"></iframe>
+            <iframe :srcdoc="figureDoc(node)" :sandbox="SANDBOX" :data-node="node.id"
+                    :class="{ 'nodrag nowheel nopan': live === node.id || picking === node.id }"></iframe>
           </div>
         </template>
 
@@ -727,6 +858,9 @@ export default {
         <button @click="full = !full" :title="full ? 'Exit full screen (Esc)' : 'Full screen'">
           <span class="material-symbols-rounded">{{ full ? "close_fullscreen" : "open_in_full" }}</span>
         </button>
+        <button :class="{ on: steps }" @click="toggleSteps" title="Play the data through the board, block by block (← →)">
+          <span class="material-symbols-rounded">{{ steps ? "stop_circle" : "play_circle" }}</span><span class="sm-label">Steps</span>
+        </button>
         <span class="sm-sep"></span>
         <button class="sm-ai-button" :class="{ on: aiOpen }" @click="toggleAi" title="Ask the AI to explain or change this board">
           <span class="material-symbols-rounded">auto_awesome</span><span class="sm-label">Ask AI</span>
@@ -770,6 +904,30 @@ export default {
             </div>
             <div class="sm-list-empty">Drop files from your computer onto the board, paste a screenshot, or use <span class="material-symbols-rounded">add_photo_alternate</span> above.</div>
           </template>
+        </div>
+      </div>
+
+      <div v-if="stepView" class="sm-step-card sm-glass">
+        <div class="sm-step-top">
+          <span class="sm-step-count">Step {{ step + 1 }} of {{ steps.length }}</span>
+          <button class="sm-step-close" @click="stopSteps" title="Stop (Esc)"><span class="material-symbols-rounded">close</span></button>
+        </div>
+        <div class="sm-step-name" :class="'fl-c-' + stepView.spec.color">
+          <span class="material-symbols-rounded sm-step-icon">{{ stepView.spec.icon }}</span>
+          <span>{{ stepView.node.data.name }}</span>
+        </div>
+        <div class="sm-step-hint">{{ stepView.spec.hint }}</div>
+        <div class="sm-step-shapes">
+          <template v-for="(shape, n) in stepView.info.inputs || []" :key="n"><code>{{ shape }}</code><span v-if="n < stepView.info.inputs.length - 1">+</span></template>
+          <span class="material-symbols-rounded">arrow_forward</span>
+          <code class="sm-step-out" :class="{ bad: stepView.info.error }">{{ stepView.info.shape || "?" }}</code>
+        </div>
+        <div v-if="stepView.info.error" class="sm-step-problem">{{ stepView.info.error }}</div>
+        <div v-if="stepView.info.excerpt" class="sm-step-note">{{ stepView.info.excerpt }}</div>
+        <div class="sm-step-nav">
+          <button @click="moveStep(-1)" :disabled="step === 0"><span class="material-symbols-rounded">chevron_left</span>Back</button>
+          <button v-if="stepView.inside" class="sm-step-inside" @click="openStep"><span class="material-symbols-rounded">zoom_in</span>Look inside</button>
+          <button @click="moveStep(1)" :disabled="step === steps.length - 1">Next<span class="material-symbols-rounded">chevron_right</span></button>
         </div>
       </div>
 

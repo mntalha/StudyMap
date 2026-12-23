@@ -7,26 +7,33 @@ import desktop
 
 desktop.log_to_file()  # opened from its icon there is no console; this must come before NiceGUI, which hides output
 
+import asyncio
 import json
 import os
+import re
+import secrets
 import sys
 from datetime import datetime
 from html import escape
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import HTTPException
-from fastapi.responses import FileResponse
-from nicegui import app, events, ui
+from fastapi import HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, Response
+from nicegui import app, background_tasks, events, run, ui
 from pygments.formatters import HtmlFormatter
 
 import ai
 import board as canvas
 import layers
 import notes
+import remarkable
 import storage
+import tablet
 from assistant import AssistantPanel
 from board import Board, clean_board, logic, preview_svg, typed
+from live_page import LivePage
+from notes_editor import NotesEditor
 
 HOST = '127.0.0.1'  # this computer only; README.md explains how to open it on your phone
 PORT = 8080
@@ -38,12 +45,17 @@ ACCENT = '#0071e3'  # Apple blue
 MARKS = ('notes', 'images', 'code', 'board')  # what a block's part holds, shown as small icons on the block
 NOTE_COLORS = {'yellow': '#fff1b8', 'green': '#d4f5dd', 'blue': '#d6e8ff', 'pink': '#ffdce6', 'purple': '#e9ddff',
                'gray': '#ececf0'}
-NOTES_HELP = '''
-**Tips:** `**bold**` · `*italic*` · `# Heading` · `- list` · `` `code` `` · math: `$d_k$`, or `$$` lines around a big formula.
-**Explain more:** after saving, select a sentence in your notes and tap *Explain more*.
-Its explanation stays hidden behind a **+** after the sentence.
-'''
+NOTES_PLACEHOLDER = 'Write here. Type / for headings, lists, math, tables and pictures, or paste a picture.'
 BOARD_NOTE_HELP = '`**bold**` · `- list` · `` `code` `` · math: `$QK^T$`, or `$$` lines around a big formula.'
+UPLOAD_TOKEN = secrets.token_urlsafe(16)  # pictures pasted into notes come with it, so other web pages can't add files
+TABLET_STEPS = '''
+1. **Back up first.** Developer Mode erases the tablet once. Only files synced to the reMarkable cloud come back
+   (without Connect: only files used in the last 50 days). The README says how to save every notebook first.
+2. On the tablet: **Settings › General › Software**, tap the version, **Advanced › Developer mode**. It restarts
+   empty; sign in again and let it sync.
+3. Plug in the USB cable. The password is in **Settings › General › Help › About › Copyrights and licenses**
+   (under GPLv3 Compliance). StudyMap uses it once to add its own key, and doesn't keep it.
+'''
 
 app.add_static_files('/static', HERE / 'static')
 app.on_shutdown(ai.shutdown)
@@ -67,6 +79,75 @@ def serve_file(path: str, name: str) -> FileResponse:
     if file.suffix.lower() in SANDBOXED:
         headers['Content-Security-Policy'] = 'sandbox allow-scripts allow-popups allow-forms allow-modals allow-downloads'
     return FileResponse(file, headers=headers)
+
+
+@app.get('/handwriting/{path:path}/{name}')
+def serve_page(path: str, name: str) -> FileResponse:
+    """A page from the reMarkable notebook kept in a part, drawn as a picture."""
+    try:
+        folder = (storage.part_dir(path) / 'handwriting').resolve()
+    except ValueError:
+        raise HTTPException(status_code=404)
+    file = (folder / name).resolve()
+    if file.parent != folder or file.suffix not in {'.svg', '.png'} or not file.is_file():
+        raise HTTPException(status_code=404)
+    return FileResponse(file, headers={'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-cache',
+                                       'Content-Security-Policy': 'sandbox'})
+
+
+async def watch_handwriting() -> None:
+    """Every 2 seconds: new and changed reMarkable pages go into the parts that keep their notebook."""
+    while True:
+        await asyncio.sleep(2)
+        try:
+            changed = await run.io_bound(remarkable.sync_all, tablet.root() or remarkable.DESKTOP)
+        except Exception as error:  # keep watching; a bad page must not stop it
+            print(f'Reading reMarkable pages failed: {error}')
+            continue
+        remarkable.tell(changed or [])
+
+
+@app.get('/tablet/page.svg')
+def tablet_page(doc: str, page: str) -> Response:
+    """The page open on the tablet, as it was last saved."""
+    if not re.fullmatch(r'[\w-]{1,64}', doc) or not re.fullmatch(r'[\w-]{1,64}', page):
+        raise HTTPException(status_code=404)
+    try:
+        svg = remarkable.page_svg(*remarkable.read_page(tablet.MIRROR / doc / f'{page}.rm'))
+    except Exception:  # not copied yet
+        svg = remarkable.page_svg([], remarkable.PAPER)
+    return Response(svg, media_type='image/svg+xml', headers={'X-Content-Type-Options': 'nosniff',
+                                                              'Cache-Control': 'no-cache',
+                                                              'Content-Security-Policy': 'sandbox'})
+
+
+app.on_startup(lambda: background_tasks.create(watch_handwriting(), name='studymap-handwriting'))
+app.on_startup(lambda: background_tasks.create(tablet.run_forever(), name='studymap-tablet'))
+
+
+@app.post('/upload/{path:path}')
+async def upload_picture(path: str, request: Request, file: UploadFile) -> dict:
+    """A picture pasted or dropped into the notes: saved in the part's files. Returns its file name."""
+    if not secrets.compare_digest(request.headers.get('X-StudyMap', ''), UPLOAD_TOKEN):
+        raise HTTPException(status_code=403)
+    try:
+        found = storage.exists(path)
+    except ValueError:
+        found = False
+    if not found:
+        raise HTTPException(status_code=404)
+    target = storage.new_file_path(path, file.filename or 'picture.png')
+    size = 0
+    with target.open('wb') as out:
+        while chunk := await file.read(1 << 20):
+            size += len(chunk)
+            if size > MAX_UPLOAD_MB * 1024 * 1024:
+                break
+            out.write(chunk)
+    if size > MAX_UPLOAD_MB * 1024 * 1024:
+        target.unlink()
+        raise HTTPException(status_code=413)
+    return {'name': target.name}
 
 
 def file_url(path: str, file: Path) -> str:
@@ -156,13 +237,14 @@ async def ask(dialog: ui.dialog):
     return answer
 
 
-async def confirm(question: str, detail: str = 'You can get it back from the .trash folder of your notes.') -> bool:
+async def confirm(question: str, detail: str = 'You can get it back from the .trash folder of your notes.',
+                  action: str = 'Move to Trash') -> bool:
     with ui.dialog() as dialog, ui.card().classes('sm-alert items-center gap-1'):
         ui.label(question).classes('text-[17px] font-semibold')
         ui.label(detail).classes('sm-secondary text-sm')
         with ui.row().classes('w-full no-wrap gap-2 mt-3'):
             ui.button('Cancel', on_click=lambda: dialog.submit(False)).props('flat no-caps').classes('grow')
-            ui.button('Move to Trash', color='negative', on_click=lambda: dialog.submit(True)) \
+            ui.button(action, color='negative', on_click=lambda: dialog.submit(True)) \
                 .props('flat no-caps').classes('grow font-semibold')
     return bool(await ask(dialog))
 
@@ -255,10 +337,62 @@ async def settings() -> None:
         if 'STUDYMAP_DATA' in os.environ:
             change.disable()
             ui.label('Set by STUDYMAP_DATA, so it can’t be changed here.').classes('sm-tertiary text-xs')
+        ui.label('reMarkable tablet').classes('sm-panel-caption mt-3')
+        with ui.row().classes('sm-folder w-full items-center no-wrap gap-3'):
+            ui.icon('sym_r_tablet').classes('sm-folder-icon')
+            ui.label(tablet_status()).classes('grow min-w-0 text-[15px]')
+        ui.label('With Developer Mode on your tablet, what you write shows up here at once. Without it, pages come '
+                 'through the reMarkable app on this computer, a little after you write.').classes('sm-secondary text-sm')
+        with ui.row().classes('gap-2'):
+            ui.button('Connect Tablet…' if not tablet.configured() else 'Connect Again…', icon='sym_r_link',
+                      on_click=lambda: dialog.submit('tablet')).props('unelevated rounded no-caps')
+            if tablet.configured():
+                ui.button('Forget Tablet', on_click=lambda: dialog.submit('forget')).props('flat rounded no-caps')
         with ui.row().classes('w-full justify-end'):
             ui.button('Done', on_click=lambda: dialog.submit(None)).props('flat no-caps')
-    if await ask(dialog) == 'change':
+    answer = await ask(dialog)
+    if answer == 'change':
         await change_folder()
+    elif answer == 'tablet':
+        await connect_tablet()
+    elif answer == 'forget' and await confirm('Forget your tablet?', 'StudyMap stops connecting to it. You can '
+                                              'connect it again any time.', 'Forget'):
+        tablet.forget()
+
+
+def tablet_status() -> str:
+    if tablet.state['connected']:
+        return f'Connected ({"USB cable" if tablet.state["address"] == tablet.USB else "Wi-Fi"}): writing shows live'
+    if tablet.configured():
+        return 'Set up. It connects when it is plugged in (or on the same Wi-Fi) and awake.'
+    return 'Not connected'
+
+
+async def connect_tablet() -> None:
+    with ui.dialog() as dialog, ui.card().classes('sm-settings w-full max-w-lg p-5 gap-3'):
+        ui.label('Connect your reMarkable').classes('text-[22px] font-bold')
+        ui.markdown(TABLET_STEPS).classes('sm-steps text-sm')
+        address = ui.input('Address', value=tablet.USB).props('outlined dense').classes('w-full')
+        password = ui.input('Password (from step 3)', password=True, password_toggle_button=True) \
+            .props('outlined dense autofocus').classes('w-full')
+        wifi = ui.checkbox('Also over Wi-Fi, so the cable isn’t needed later', value=True)
+        problem = ui.label().classes('text-negative text-sm')
+        with ui.row().classes('w-full justify-end gap-2'):
+            ui.button('Cancel', on_click=lambda: dialog.submit(None)).props('flat no-caps')
+            go = ui.button('Connect', on_click=lambda: connect()).props('unelevated rounded no-caps')
+
+    async def connect() -> None:
+        go.props('loading')
+        result = await tablet.set_up(address.value, password.value, wifi.value)
+        go.props(remove='loading')
+        if result:
+            problem.set_text(result)
+        else:
+            dialog.submit(True)
+
+    if await ask(dialog):
+        ui.notify('Connected. Open a notebook on your tablet and write: it shows up live in each part’s Handwriting.',
+                  type='positive', multi_line=True, close_button=True, timeout=10000)
 
 
 async def change_folder(folder: Path | None = None) -> None:
@@ -344,7 +478,6 @@ class PartPage:
             header(storage.title(self.parent), f'/t/{self.parent}')
         else:
             header('Topics', '/')
-        ui.on('explain_edit', lambda e: self.edit_explanation(e.args))
         with ui.column().classes('sm-page sm-page-wide'):
             if self.parent:
                 self.breadcrumbs()
@@ -360,7 +493,11 @@ class PartPage:
                         ui.menu_item('Move to Trash', on_click=self.move_to_trash).classes('text-negative')
             self.board_section()
             self.notes_section()
+            self.handwriting_section()
             self.files_section()
+        refresh = self.kept_pages.refresh  # new pages from the tablet show up here
+        remarkable.listeners.setdefault(path, set()).add(refresh)
+        ui.context.client.on_delete(lambda: remarkable.listeners.get(path, set()).discard(refresh))
 
     def breadcrumbs(self) -> None:
         """Where this part is: Topics › Transformer › Transformer block. Each step goes back there."""
@@ -427,6 +564,8 @@ class PartPage:
             self.board.on('edit', lambda e: self.edit_note(e.args))
             self.board.on('forget', lambda e: self.forget_preset(e.args))
             self.board.on('ai', lambda e: self.assistant.show(bool(e.args)))
+            self.board.on('point', lambda e: self.assistant.point(e.args))
+            self.board.on('toblocks', lambda e: self.assistant.to_blocks(e.args))
             self.board.on('back', lambda: ui.navigate.to(f'/t/{self.parent}') if self.parent else None)
             with self.board:
                 self.inspector = ui.element('div').classes('sm-inspector sm-glass')
@@ -477,10 +616,9 @@ class PartPage:
                 self.orphans.refresh()
                 self.inspect(self.selected if self.node(self.selected) or self.edge(self.selected) else None)
             elif what == 'notes':
-                self.notes_section.refresh()
+                self.notes_editor.set_markdown(storage.read_notes(self.path))
             elif what == 'files':
-                self.files_section.refresh()
-                self.board.set_media(self.media())
+                self.files_changed()
         elif path.startswith(f'{self.path}/') and what in {'board', 'notes'}:
             # a part inside: its marks, notes and picture show on its block here
             self.status = self.check()
@@ -743,7 +881,7 @@ class PartPage:
         text = storage.read_notes(child) if storage.exists(child) else ''
         images = [file for file in storage.files(child) if storage.kind(file) == 'image'][:6]
         if text.strip():
-            ui.html(notes.render(text)).classes('sm-notes nicegui-markdown sm-panel-notes w-full')
+            ui.html(notes.render(text, f'/files/{child}/')).classes('sm-notes nicegui-markdown sm-panel-notes w-full')
         if images:
             with ui.element('div').classes('sm-panel-photos w-full'):
                 for file in images:
@@ -754,90 +892,212 @@ class PartPage:
 
     # ---------- notes ----------
 
-    @ui.refreshable_method
     def notes_section(self) -> None:
-        text = storage.read_notes(self.path)
-        with ui.card().classes('sm-card w-full gap-3'):
+        with ui.card().classes('sm-card sm-notes-card w-full gap-1'):
             with section_header('sym_r_notes', 'Notes'):
-                if text.strip():
-                    ui.button('Explain More', icon='sym_r_add_comment', on_click=self.add_explanation) \
-                        .props('flat no-caps').classes('sm-tinted') \
-                        .tooltip('Select a sentence in your notes, then tap here')
-                ui.button('Edit', icon='sym_r_edit', on_click=self.edit_notes).props('flat no-caps').classes('sm-tinted')
-            if text.strip():
-                ui.html(notes.render(text)).classes('sm-notes nicegui-markdown w-full')
-            else:
-                ui.label('No notes yet. Tap Edit to write some, or add photos of your handwritten notes below.') \
-                    .classes('sm-secondary')
+                ui.button('Explain More', icon='sym_r_add_comment', on_click=self.add_explanation) \
+                    .props('flat no-caps').classes('sm-tinted') \
+                    .tooltip('Select a sentence in your notes, then tap here to add a hidden explanation')
+            self.notes_editor = NotesEditor(storage.read_notes(self.path), self.path, f'/upload/{self.path}',
+                                            UPLOAD_TOKEN, NOTES_PLACEHOLDER).classes('w-full')
+            self.notes_editor.on('change', lambda e: storage.write_notes(self.path, e.args, autosave=True))
+            self.notes_editor.on('uploaded', self.files_changed)
 
-    async def edit_notes(self) -> None:
-        original = storage.read_notes(self.path)
-        dialog, body = editor_dialog(storage.title(self.path), lambda: dialog.submit(editor.value))
-        with body:
-            with ui.column().classes('gap-1'):
-                editor = ui.textarea(value=original, placeholder='Write your notes here…') \
-                    .props('outlined autogrow autofocus').classes('w-full sm-code bg-white')
-                ui.markdown(NOTES_HELP).classes('sm-secondary text-xs')
-            with ui.column().classes('gap-2'):
-                ui.label('Preview').classes('sm-tertiary text-xs uppercase tracking-wide')
-                with ui.card().classes('sm-card w-full'):
-                    preview = ui.html(notes.render(original)).classes('sm-notes nicegui-markdown w-full')
-        editor.on_value_change(lambda e: preview.set_content(notes.render(e.value)))
-        answer = await ask(dialog)
-        if answer is None:
-            return
-        changed_elsewhere = storage.read_notes(self.path) != original
-        storage.write_notes(self.path, answer)
-        if changed_elsewhere:
-            ui.notify('These notes were also changed on another device. That version is kept in the .history folder of your notes.',
-                      type='warning', multi_line=True)
-        self.notes_section.refresh()
+    def files_changed(self) -> None:
+        self.files_section.refresh()
+        self.board.set_media(self.media())
 
-    async def ask_explanation(self, heading: str, value: str, can_delete: bool = False) -> str | None:
+    async def ask_explanation(self, heading: str, value: str) -> str | None:
         with ui.dialog() as dialog, ui.card().classes('w-full max-w-xl p-5 gap-3'):
             ui.label(heading).classes('text-[17px] font-semibold')
             box = ui.textarea('Explanation or example', value=value).props('outlined autogrow autofocus') \
                 .classes('w-full')
             ui.label('Markdown and math work here too, like $QK^T$.').classes('sm-secondary text-xs')
-            with ui.row().classes('w-full items-center gap-2'):
-                if can_delete:
-                    ui.button('Delete', icon='sym_r_delete', color='negative',
-                              on_click=lambda: dialog.submit(DELETE)).props('flat no-caps')
-                ui.space()
+            with ui.row().classes('w-full items-center justify-end gap-2'):
                 ui.button('Cancel', on_click=lambda: dialog.submit(None)).props('flat no-caps')
                 ui.button('Save', on_click=lambda: dialog.submit(box.value)).props('unelevated rounded no-caps')
         return await ask(dialog)
 
     async def add_explanation(self) -> None:
-        selected = await ui.run_javascript('return smTakeSelection()')
+        """A hidden explanation for the selected sentence: a footnote, shown as a + where the notes are read."""
+        selected = await self.notes_editor.selection()
         if not selected:
             ui.notify('First select (highlight) a sentence in your notes, then tap "Explain more".', multi_line=True)
             return
         explanation = await self.ask_explanation(f'Explain more: “{shorten(selected)}”', '')
         if not explanation or not explanation.strip():
             return
+        await self.notes_editor.flush()
         try:
-            storage.write_notes(self.path, notes.add_explanation(storage.read_notes(self.path), selected, explanation))
+            text = notes.add_explanation(storage.read_notes(self.path), selected, explanation)
         except ValueError:
-            ui.notify('Could not find that text in your notes. Select plain words (not a formula), '
-                      'or add the explanation with Edit.', type='warning', multi_line=True)
+            ui.notify('Could not find that text in your notes. Select plain words (not a formula).',
+                      type='warning', multi_line=True)
             return
-        self.notes_section.refresh()
-        ui.notify('Added. Tap the + after the sentence to see it.', type='positive')
+        storage.write_notes(self.path, text)
+        self.notes_editor.set_markdown(text)
+        ui.notify('Added. It shows as a footnote here, and as a + where the notes are read.', type='positive',
+                  multi_line=True)
 
-    async def edit_explanation(self, key: str) -> None:
-        current = notes.explanations(storage.read_notes(self.path)).get(key)
-        if current is None:
+    # ---------- handwriting from the reMarkable: live, and the pages kept here ----------
+
+    def handwriting_section(self) -> None:
+        with ui.card().classes('sm-card w-full gap-3'):
+            with section_header('sym_r_stylus_note', 'Handwriting'):
+                self.live_badge = ui.label().classes('sm-live-badge')
+            with ui.element('div').classes('sm-hand w-full'):
+                with ui.column().classes('sm-live-col gap-2') as self.live_col:
+                    self.live_title = ui.label().classes('sm-secondary text-sm')
+                    self.live = LivePage()
+                    self.keep_live = ui.button('Keep This Notebook Here', icon='sym_r_add',
+                                               on_click=self.keep_open_notebook).props('flat no-caps').classes('sm-tinted')
+                with ui.column().classes('sm-kept-col min-w-0 gap-2'):
+                    self.kept_pages()
+        handlers = {'status': self.live_status, 'page': self.live_page_changed, 'ink': self.live.ink}
+        for kind, handler in handlers.items():
+            tablet.listeners[kind].add(handler)
+        ui.context.client.on_delete(lambda: [tablet.listeners[kind].discard(handler)
+                                             for kind, handler in handlers.items()])
+        self.live_status()
+
+    def live_status(self) -> None:
+        connected = tablet.state['connected']
+        self.live_col.set_visibility(connected)
+        self.live_badge.set_text('● Live' if connected else '')
+        if connected:
+            self.live_page_changed()
+        self.kept_pages.refresh()
+
+    def live_page_changed(self) -> None:
+        doc, page = tablet.state['doc'], tablet.state['page']
+        if not doc:
+            self.live_title.set_text('Open a notebook on your tablet' if tablet.state['ready']
+                                     else 'Getting your notebooks from the tablet…')
+            self.keep_live.set_visibility(False)
             return
-        answer = await self.ask_explanation('Edit explanation', current, can_delete=True)
-        text = storage.read_notes(self.path)  # read again: it may have changed meanwhile
-        if not answer or not answer.strip() or key not in notes.explanations(text):
+        try:
+            width, height = remarkable.page_size(*remarkable.read_page(tablet.MIRROR / doc / f'{page}.rm'))
+        except Exception:  # not copied yet
+            width, height = remarkable.PAPER
+        self.live.show(f'/tablet/page.svg?doc={doc}&page={page}&v={tablet.state["stamp"]}', width, height)
+        self.live_title.set_text(f'{tablet.state["name"]} · page {tablet.state["n"]}')
+        kept = remarkable.linked(self.path)
+        self.keep_live.set_visibility(not kept or kept['doc'] != doc)
+
+    def handwriting_source(self) -> str:
+        if tablet.state['connected']:
+            return 'Live from your tablet: pages are saved here a few seconds after you stop writing.'
+        if remarkable.DESKTOP.is_dir():
+            return ('Pages come through the reMarkable app on this computer, a little after you write. Keep the app '
+                    'open, or connect your tablet in Settings to see your writing live.')
+        return 'Install the reMarkable app on this computer, or connect your tablet in Settings (on the Topics page).'
+
+    @ui.refreshable_method
+    def kept_pages(self) -> None:
+        notebook = remarkable.linked(self.path)
+        if not notebook:
+            ui.label('Keep a reMarkable notebook here, and its pages show up while you write.').classes('sm-secondary')
+            ui.button('Keep a Notebook Here…', icon='sym_r_add', on_click=self.choose_notebook) \
+                .props('unelevated rounded no-caps')
+            ui.label(self.handwriting_source()).classes('sm-tertiary text-xs leading-snug')
             return
-        if answer == DELETE:
-            storage.write_notes(self.path, notes.remove_explanation(text, key))
-        else:
-            storage.write_notes(self.path, notes.set_explanation(text, key, answer))
-        self.notes_section.refresh()
+        kept = remarkable.pages(self.path)
+        with ui.row().classes('w-full items-center no-wrap gap-2'):
+            ui.icon('sym_r_book_2').classes('sm-section-icon')
+            ui.label(notebook['name']).classes('text-[17px] font-semibold truncate')
+            ui.label(count(len(kept), 'page')).classes('sm-secondary text-sm')
+            ui.space()
+            with ui.button(icon='sym_r_more_horiz').props('flat round dense color=primary'):
+                with ui.menu():
+                    ui.menu_item('Keep Another Notebook…', on_click=self.choose_notebook)
+                    ui.menu_item('Stop Keeping It Here', on_click=self.stop_keeping).classes('text-negative')
+        ui.label(self.handwriting_source()).classes('sm-tertiary text-xs leading-snug')
+        if not kept:
+            ui.label('Its pages come in a moment…').classes('sm-secondary text-sm')
+        with ui.element('div').classes('sm-pages w-full'):
+            for page in kept:
+                with ui.element('div').classes('sm-page-thumb').on('click', lambda page=page: self.show_page(page)):
+                    ui.element('img').props(f'src="/handwriting/{self.path}/{page["id"]}.svg?v={page["stamp"]}" '
+                                            f'loading="lazy" alt="Page {page["n"]}" draggable="false"')
+                    ui.label(f'Page {page["n"]}').classes('sm-page-number')
+
+    async def choose_notebook(self) -> None:
+        root = tablet.root() or remarkable.DESKTOP
+        books = await run.io_bound(remarkable.notebooks, root)
+        if not books:
+            ui.notify('No reMarkable notebooks found. ' + self.handwriting_source(), multi_line=True)
+            return
+        with ui.dialog() as dialog, ui.card().classes('w-full max-w-lg p-0 gap-0'):
+            ui.label('Keep a Notebook Here').classes('text-[19px] font-semibold px-5 pt-4 pb-1')
+            ui.label('Its pages show up here while you write, ready to make digital.') \
+                .classes('sm-secondary text-sm px-5 pb-2')
+            with ui.scroll_area().classes('w-full h-[60vh]'), ui.list().props('separator').classes('w-full'):
+                for book in books:
+                    with ui.item(on_click=lambda book=book: dialog.submit(book)).classes('px-5'):
+                        with ui.item_section().props('avatar'):
+                            ui.icon('sym_r_book_2').classes('sm-section-icon')
+                        with ui.item_section():
+                            ui.item_label(book['name']).classes('font-medium')
+                            when = datetime.fromtimestamp(book['changed']).strftime('%d %b %Y') if book['changed'] else ''
+                            ui.item_label(' · '.join(filter(None, [book['folder'], count(book['pages'], 'page'), when]))) \
+                                .props('caption')
+            with ui.row().classes('w-full justify-end px-3 py-2'):
+                ui.button('Cancel', on_click=lambda: dialog.submit(None)).props('flat no-caps')
+        book = await ask(dialog)
+        if not book:
+            return
+        remarkable.link(self.path, book)
+        self.kept_pages.refresh()
+        await run.io_bound(remarkable.sync, self.path, root)
+        self.kept_pages.refresh()
+        if tablet.state['connected']:
+            self.live_page_changed()
+
+    async def keep_open_notebook(self) -> None:
+        books = [book for book in remarkable.notebooks(tablet.MIRROR) if book['id'] == tablet.state['doc']]
+        if books:
+            remarkable.link(self.path, books[0])
+            await run.io_bound(remarkable.sync, self.path, tablet.MIRROR)
+            self.kept_pages.refresh()
+            self.live_page_changed()
+
+    async def stop_keeping(self) -> None:
+        if await confirm('Stop keeping this notebook here?',
+                         'Its pages here go to the .trash folder of your notes. The notebook stays on your tablet, '
+                         'and the notes you made from it stay too.', 'Stop Keeping'):
+            remarkable.unlink(self.path)
+            self.kept_pages.refresh()
+            if tablet.state['connected']:
+                self.live_page_changed()
+
+    async def show_page(self, page: dict) -> None:
+        kept = remarkable.pages(self.path)
+        at = {'n': next((n for n, item in enumerate(kept) if item['id'] == page['id']), 0)}
+        with ui.dialog().props('maximized') as dialog, ui.card().classes('sm-page-viewer w-full p-0 gap-0'):
+            with ui.row().classes('sm-sheet-bar w-full items-center no-wrap px-2'):
+                ui.button(icon='sym_r_close', on_click=lambda: dialog.submit(None)).props('flat round')
+                back = ui.button(icon='sym_r_chevron_left', on_click=lambda: turn(-1)).props('flat round')
+                title = ui.label().classes('text-[17px] font-semibold')
+                forward = ui.button(icon='sym_r_chevron_right', on_click=lambda: turn(1)).props('flat round')
+                ui.space()
+                ui.button('Make Digital', icon='sym_r_auto_awesome', on_click=lambda: dialog.submit(kept[at['n']])) \
+                    .props('unelevated rounded no-caps').classes('sm-digital') \
+                    .tooltip('The AI writes this page into your notes as clean text, with its drawings as figures')
+            with ui.element('div').classes('sm-page-scroll w-full'):
+                picture = ui.element('img').props('draggable="false" alt=""').classes('sm-page-big')
+
+        def turn(step: int) -> None:
+            at['n'] = max(0, min(len(kept) - 1, at['n'] + step))
+            shown = kept[at['n']]
+            picture.props(f'src="/handwriting/{self.path}/{shown["id"]}.svg?v={shown["stamp"]}"')
+            title.set_text(f'Page {shown["n"]} of {len(kept)}')
+            back.set_enabled(at['n'] > 0)
+            forward.set_enabled(at['n'] < len(kept) - 1)
+
+        turn(0)
+        chosen = await ask(dialog)
+        if chosen:
+            await self.assistant.make_digital(chosen, remarkable.linked(self.path) or {})
 
     # ---------- photos and files ----------
 
@@ -887,8 +1147,7 @@ class PartPage:
             await upload.save(storage.new_file_path(self.path, upload.name))
         ui.notify(f'Added {count(len(e.files), "file")}. You can also place them on the board (Library → Files).',
                   type='positive', multi_line=True)
-        self.files_section.refresh()
-        self.board.set_media(self.media())
+        self.files_changed()
 
     async def show_image(self, file: Path) -> None:
         url = file_url(self.path, file)
@@ -908,8 +1167,7 @@ class PartPage:
     async def delete_file(self, file: Path) -> None:
         if await confirm(f'Move “{file.name}” to the trash?'):
             storage.trash(file)
-            self.files_section.refresh()
-            self.board.set_media(self.media())
+            self.files_changed()
 
     # ---------- the part itself ----------
 
@@ -940,7 +1198,8 @@ if __name__ in {'__main__', '__mp_main__'}:
             print(f'Added {shortcut}')
         sys.exit()
     window = '--server' not in sys.argv and desktop.can_open_window()  # its own window, or only the server
+    port = int(sys.argv[sys.argv.index('--port') + 1]) if '--port' in sys.argv else PORT
     if window:
         app.native.window_args.update(maximized=True, min_size=(800, 560), text_select=True, background_color='#F5F5F7')
-    ui.run(host=HOST, port=PORT if not window or desktop.port_free(HOST, PORT) else None, title='StudyMap',
+    ui.run(host=HOST, port=port if not window or desktop.port_free(HOST, port) else None, title='StudyMap',
            favicon=desktop.ICON, reload=False, show=False, native=window, window_size=(1360, 860) if window else None)

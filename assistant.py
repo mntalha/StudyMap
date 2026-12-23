@@ -5,12 +5,14 @@ make_tools() offers it to the AI as tools; AssistantPanel is the chat on the boa
 """
 import asyncio
 import json
+import re
 import time
 from collections.abc import Callable
 from html import escape
 from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
+from xml.etree import ElementTree
 
 from copilot import define_tool
 from copilot.session_events import (AssistantMessageData, AssistantMessageDeltaData, SessionErrorData,
@@ -23,11 +25,26 @@ import board as canvas
 import desktop
 import layers
 import notes
+import remarkable
 import storage
 
 EMPTY = {'nodes': [], 'edges': []}
 VISION = {'.png', '.jpg', '.jpeg', '.webp', '.gif'}  # image types the AI can look at
 COSTS = {'low': 'Low cost', 'medium': 'Medium cost', 'high': 'High cost', 'very_high': 'Very high cost'}
+DIGITAL = '''Make the attached page digital: page {n} of my handwritten reMarkable notebook “{name}”.
+1. Read it carefully, word by word. Write only what is on the page, in my words and order: no explanations or facts
+   I didn't write. Fix only obvious spelling. Mark words you can't read as [?].
+2. Draw each drawing or diagram again with make_drawing, as a clean, labeled figure with my labels.
+3. Then add everything to the notes of this part with one write_notes (mode append), as clean Markdown: a heading
+   for the page's topic, short paragraphs and lists, tables for grids, math as $...$ or $$...$$, and the line from
+   make_drawing where each drawing belongs.
+4. Tell me in one or two sentences what you added, and anything you couldn't read.'''
+TO_BLOCKS = '''Turn the figure {name} (board node {node}) into blocks on this board.
+1. Find out what it shows: look in the file with find_in_file and read_file for the layers or steps, their order and
+   their sizes.
+2. Add them with add_blocks as one connected flow: the closest layer types, with the figure's settings. Without
+   after/before they go under everything. Don't change or remove the figure.
+3. Tell me in two sentences what you built, and what the figure shows that blocks can't.'''
 PART_HELP = ('Leave empty for the board the user is looking at. Or the name (or id) of a block or frame on it, '
              'to work inside that block’s own part; use "Block/Inner block" to go deeper.')
 LayerKind = Literal[tuple(layers.LAYERS)]  # type: ignore[valid-type]
@@ -35,6 +52,40 @@ LayerKind = Literal[tuple(layers.LAYERS)]  # type: ignore[valid-type]
 
 class ToolError(Exception):
     """Something the AI asked for can't be done. The message goes back to the AI."""
+
+
+SVG = 'http://www.w3.org/2000/svg'
+SVG_BANNED = {'script', 'foreignObject', 'iframe', 'object', 'embed', 'image', 'audio', 'video', 'a', 'animate',
+              'animateMotion', 'animateTransform', 'set', 'handler', 'listener'}
+
+
+def clean_svg(text: str) -> str:
+    """A drawing the AI made, without anything that could run or load from the web."""
+    try:
+        drawing = ElementTree.fromstring(text.strip())
+    except ElementTree.ParseError as error:
+        raise ToolError(f'That is not valid SVG: {error}')
+    if drawing.tag.rsplit('}', 1)[-1] != 'svg':
+        raise ToolError('A drawing must be one <svg> element.')
+    for parent in list(drawing.iter()):
+        for child in list(parent):
+            local = child.tag.rsplit('}', 1)[-1]
+            if local in SVG_BANNED or (local == 'style' and re.search(r'@import|url\(\s*[\'"]?(?!#)', child.text or '')):
+                parent.remove(child)
+    for element in drawing.iter():
+        for name, value in list(element.attrib.items()):
+            local = name.rsplit('}', 1)[-1].lower()
+            if local.startswith('on') or (local == 'href' and not value.startswith('#')) \
+                    or re.search(r'url\(\s*[\'"]?(?!#)|javascript:', value, re.IGNORECASE):
+                del element.attrib[name]
+    ElementTree.register_namespace('', SVG)
+    if not drawing.tag.startswith('{'):  # written without its namespace: a browser would not show it as a picture
+        drawing.set('xmlns', SVG)
+    box = (drawing.get('viewBox') or '').replace(',', ' ').split()
+    if len(box) == 4:  # shown at the size it was drawn for, so its labels are readable
+        drawing.set('width', box[2])
+        drawing.set('height', box[3])
+    return ElementTree.tostring(drawing, encoding='unicode')
 
 
 # ---------- what the tools accept ----------
@@ -111,6 +162,28 @@ class WriteNotesParams(BaseModel):
 
 class ReadFileParams(BaseModel):
     name: str = Field(description='File name in the part’s files, like "transformer_steps.html".')
+    part: str = part_field()
+
+
+class DrawingParams(BaseModel):
+    title: str = Field(description='A short name, like "Parts of a violin". It names the file and describes the '
+                                   'picture.')
+    svg: str = Field(description='One complete <svg> with viewBox="0 0 800 H": shapes, paths and text only (no scripts, '
+                                 'links, images or web fonts). Clean and labeled, like a textbook figure: labels 16 to '
+                                 '20 px in #1d1d1f, lines 2 px, soft fills, room around everything.')
+    part: str = part_field()
+
+
+class FindParams(BaseModel):
+    name: str = Field(description='File name in the part’s files, like "transformer_steps.html".')
+    text: str = Field(description='Text to look for (not case-sensitive).')
+    part: str = part_field()
+
+
+class EditFileParams(BaseModel):
+    name: str = Field(description='File name in the part’s files, like "transformer_steps.html".')
+    old: str = Field(description='Text now in the file, exactly, long enough to be found only once.')
+    new: str = Field(description='The text to put in its place.')
     part: str = part_field()
 
 
@@ -306,19 +379,73 @@ class PartAccess:
                                        replace=existing is not None)
         if existing is None:
             self.created.append((path, file))
-        url = f'/files/{path}/{quote(file.name)}'
-        node = next((node for node in board['nodes'] if node['type'] == 'html'
-                     and node['data'].get('url', '').split('?')[0] == url), None)
-        if node is not None:
-            node['data'] = {**node['data'], 'url': f'{url}?v={time.time_ns()}'}  # shows the new version
-            node_id = node['id']
-        else:
-            node_id = canvas.add_media(board, {'media': 'html', 'url': url, 'name': file.name, 'kind': 'html'},
-                                       near or None)
+        node_id = self._show_figure(path, board, file, near)
         self._save(path, board, [node_id])
         self.on_change(path, 'files', [])
         self.log('code', f'{"Updated" if existing else "Made"} the figure {file.name}{self._where(path, part_title)}')
         return f'Saved {file.name}; it is on the board as {node_id}.'
+
+    @staticmethod
+    def _show_figure(path: str, board: dict, file: Path, near: str = '') -> str:
+        """The board node of an HTML figure, told to show its new version (or a new node). Returns its id."""
+        url = f'/files/{path}/{quote(file.name)}'
+        node = next((node for node in board['nodes'] if node['type'] == 'html'
+                     and node['data'].get('url', '').split('?')[0] == url), None)
+        if node is None:
+            return canvas.add_media(board, {'media': 'html', 'url': url, 'name': file.name, 'kind': 'html'},
+                                    near or None)
+        node['data'] = {**node['data'], 'url': f'{url}?v={time.time_ns()}'}
+        return node['id']
+
+    def drawing(self, title: str, svg: str, part: str = '') -> str:
+        clean = clean_svg(svg)
+        path, part_title, _ = self._open(part)
+        file = storage.write_text_file(path, f'{storage.slugify(title)}.svg', clean)
+        self.created.append((path, file))
+        self.on_change(path, 'files', [])
+        self.log('draw', f'Drew {file.name}{self._where(path, part_title)}')
+        alt = ' '.join(title.replace('[', '(').replace(']', ')').split())
+        return (f'Saved {file.name}. Put this line in the notes where the drawing goes:\n'
+                f'![{alt}](files/{quote(file.name)})')
+
+    def _text_file(self, name: str, part: str) -> tuple[str, Path]:
+        path, _ = self.resolve(part)
+        file = storage.file_path(path, name) if storage.exists(path) else None
+        if file is None:
+            names = ', '.join(item.name for item in storage.files(path)) if storage.exists(path) else ''
+            raise ToolError(f'There is no file “{name}”. Files: {names or "none"}.')
+        if storage.kind(file) == 'pdf' or (storage.kind(file) == 'image' and file.suffix.lower() != '.svg'):
+            raise ToolError('That file is not text. The user can attach photos to a message for you to see.')
+        return path, file
+
+    def find_in_file(self, name: str, text: str, part: str = '') -> str:
+        _, file = self._text_file(name, part)
+        content = file.read_text(encoding='utf-8', errors='replace')
+        found = [match.start() for match in re.finditer(re.escape(text), content, re.IGNORECASE)]
+        if not found:
+            return f'“{text}” is not in {file.name}.'
+        shown = []  # each place with what is around it (figures are often one long line)
+        for at in found[:12]:
+            line = content.count('\n', 0, at) + 1
+            shown.append(f'line {line}: …{content[max(0, at - 250):at + len(text) + 250]}…')
+        more = f'\n… and {len(found) - 12} more places' if len(found) > 12 else ''
+        return f'{len(found)} place(s) in {file.name}:\n' + '\n---\n'.join(shown) + more
+
+    def edit_file(self, name: str, old: str, new: str, part: str = '') -> str:
+        path, file = self._text_file(name, part)
+        text = file.read_text(encoding='utf-8', errors='replace')
+        found = text.count(old) if old else 0
+        if found != 1:
+            raise ToolError('That text is not in the file: copy it exactly, with find_in_file.' if not found else
+                            f'That text is in the file {found} times: include more around it, so it is found once.')
+        _, part_title, board = self._open(part)
+        self.replaced.append((path, file, text))
+        storage.write_text_file(path, file.name, text.replace(old, new, 1), replace=True)
+        if file.suffix.lower() in {'.html', '.htm'}:
+            self._save(path, board, [self._show_figure(path, board, file)])
+        self.on_change(path, 'files', [])
+        self.log('edit', f'Changed {file.name}{self._where(path, part_title)}')
+        return f'Changed {file.name}.'
 
     def read_notes(self, part: str = '') -> str:
         path, title = self.resolve(part)
@@ -336,13 +463,7 @@ class PartAccess:
         return f'Saved the notes of “{title}” ({len(text)} characters).'
 
     def read_file(self, name: str, part: str = '') -> str:
-        path, _ = self.resolve(part)
-        file = storage.file_path(path, name) if storage.exists(path) else None
-        if file is None:
-            names = ', '.join(item.name for item in storage.files(path)) if storage.exists(path) else ''
-            raise ToolError(f'There is no file “{name}”. Files: {names or "none"}.')
-        if storage.kind(file) in {'image', 'pdf'}:
-            raise ToolError('That file is not text. The user can attach photos to a message for you to see.')
+        _, file = self._text_file(name, part)
         text = file.read_text(encoding='utf-8', errors='replace')
         if file.suffix.lower() == '.ipynb':
             try:
@@ -366,7 +487,7 @@ class PartAccess:
             else:
                 storage.write_board(path, before['board'], keep_history=True)
                 storage.write_notes(path, before['notes'])
-        for path, file, text in self.replaced:
+        for path, file, text in reversed(self.replaced):  # newest first, so the oldest version is what stays
             storage.write_text_file(path, file.name, text, replace=True)
         for path, file in self.created:
             if file.exists():
@@ -444,12 +565,31 @@ def make_tools(access: PartAccess) -> list:
         return run(access.write_notes, params.markdown, params.mode, params.part)
 
     @define_tool(name='read_file', skip_permission=True,
-                 description='Read a text file of a part: an HTML figure, code or a notebook.')
+                 description='Read a text file of a part: an HTML figure, an SVG drawing, code or a notebook. '
+                             'For a big file, use find_in_file instead.')
     async def read_file(params: ReadFileParams) -> str:
         return run(access.read_file, params.name, params.part)
 
+    @define_tool(name='find_in_file', skip_permission=True,
+                 description='Find text in a text file of a part (like a big HTML figure): the places, with line '
+                             'numbers and the lines around them.')
+    async def find_in_file(params: FindParams) -> str:
+        return run(access.find_in_file, params.name, params.text, params.part)
+
+    @define_tool(name='edit_file', skip_permission=True,
+                 description='Change a text file of a part, like an HTML figure: replace one exact piece of it. '
+                             'Find the piece first with find_in_file. The board shows the new version.')
+    async def edit_file(params: EditFileParams) -> str:
+        return run(access.edit_file, params.name, params.old, params.new, params.part)
+
+    @define_tool(name='make_drawing', skip_permission=True,
+                 description='Save a clean SVG drawing in the part’s files. It returns a Markdown line that shows the '
+                             'drawing in the notes: put it in the notes with write_notes.')
+    async def make_drawing(params: DrawingParams) -> str:
+        return run(access.drawing, params.title, params.svg, params.part)
+
     return [look_at_part, add_blocks, remove_items, change_block, connect_blocks, disconnect_blocks, add_note,
-            make_visual, read_notes, write_notes, read_file]
+            make_visual, read_notes, write_notes, read_file, find_in_file, edit_file, make_drawing]
 
 
 def instructions() -> str:
@@ -485,6 +625,11 @@ How to help:
   fetch, no localStorage (it runs in a sandboxed frame). Clean Apple-like look: system-ui font, white or #f5f5f7
   background, rounded cards, soft colors, #0071e3 for highlights. Make it interactive when that helps understanding
   (sliders, step buttons, hover). Keep it under 150 KB and readable at 560 × 400 pixels.
+- To change part of an existing figure, use find_in_file and then edit_file on just that piece; rewrite a whole
+  figure with make_visual(replace_file=...) only when it is small. When the user points at something in a figure,
+  the message says what it is: find it in the file's source, then change it.
+- Drawings in notes (make_drawing): a clean SVG like a textbook figure, with labels, arrows and soft colors; then put
+  the line it returns into the notes.
 - Removing or renaming changes the user's work: do it only when asked. The user can undo your changes.
 - Answer in short, plain sentences and small lists: the user is a visual learner. End with one line saying what you
   changed.
@@ -514,6 +659,7 @@ class AssistantPanel:
         self.done: asyncio.Event | None = None
         self.undo_button: ui.button | None = None
         self.undone = False  # the user undid the AI's last changes
+        self.pointed: dict | None = None  # a part of a figure the user pointed at, for the next message
         self.login: ai.SignIn | None = None  # signing in: waiting for the code to be entered on GitHub
         with ui.element('div').classes('sm-ai sm-glass') as self.root:
             with ui.row().classes('sm-ai-head w-full items-center no-wrap gap-1'):
@@ -690,7 +836,10 @@ class AssistantPanel:
         if text:
             await self.ask(text)
 
-    async def ask(self, text: str) -> None:
+    async def ask(self, text: str, files: list[Path] | None = None, shown: str = '',
+                  pictures: list[str] | None = None) -> None:
+        """Send a message. `files` are pictures for the AI (else the attached photos); `shown` is what the chat
+        shows instead of `text`, and `pictures` the web addresses of the pictures it shows."""
         if self.busy:
             return
         self.set_busy(True)
@@ -698,13 +847,20 @@ class AssistantPanel:
         try:
             if not await self.ensure_session():
                 return
+            try:
+                await self.page.notes_editor.flush()  # the AI reads the notes as they are on screen
+            except TimeoutError:
+                pass
             if not self.started:
                 self.log_box.clear()
                 self.started = True
             self.input.value = ''
-            files, self.attached = self.attached, []
-            self.show_chips()
-            self.user_bubble(text, files)
+            if files is None:
+                files, self.attached = self.attached, []
+                self.show_chips()
+                pictures = [f'/files/{self.page.path}/{quote(file.name)}' for file in files]
+            shown = shown or text
+            self.user_bubble(shown, pictures or [])
             if self.undo_button is not None:
                 self.undo_button.disable()
             self.access.begin()
@@ -715,8 +871,14 @@ class AssistantPanel:
             sent = True
             undone = '\n(The user pressed Undo: your previous changes were taken back.)' if self.undone else ''
             self.undone = False
+            if self.pointed:  # the message is about a part of a figure
+                part = self.pointed
+                text = (f'I point at a part of the figure {part["name"]} (board node {part["node"]}). Its text: '
+                        f'“{part["text"][:300]}”. Where it is: {part["path"]}. Its HTML on screen: '
+                        f'{part["html"][:1500]}\nFind it in the file and change it as I ask: {text}')
+                self.unpoint()
             await self.session.send(f'{self.context()}{undone}\n\n{text}', attachments=attachments or None,
-                                    display_prompt=text)
+                                    display_prompt=shown)
             await asyncio.wait_for(self.done.wait(), timeout=900)
         except asyncio.TimeoutError:
             self.problem('The AI took too long, so it was stopped.')
@@ -798,11 +960,42 @@ class AssistantPanel:
         self.flush()
         self.reply, self.reply_text = None, ''
 
-    def user_bubble(self, text: str, files: list[Path]) -> None:
+    def user_bubble(self, text: str, pictures: list[str]) -> None:
         with self.log_box, ui.element('div').classes('sm-ai-user'):
-            for file in files:
-                ui.image(f'/files/{self.page.path}/{quote(file.name)}').classes('sm-ai-user-photo')
+            for url in pictures:
+                ui.image(url).classes('sm-ai-user-photo')
             ui.label(text).classes('sm-ai-user-text')
+
+    async def make_digital(self, page: dict, notebook: dict) -> None:
+        """A handwritten page becomes clean notes, with its drawings as figures."""
+        self.show(True)
+        self.page.board.run_method('setAiOpen', True)
+        name = notebook.get('name', 'notebook')
+        await self.ask(DIGITAL.format(n=page['n'], name=name),
+                       files=[remarkable.page_file(self.page.path, page['id'], '.png')],
+                       shown=f'Make page {page["n"]} of “{name}” digital',
+                       pictures=[f'/handwriting/{self.page.path}/{page["id"]}.svg?v={page["stamp"]}'])
+
+    def point(self, part: dict) -> None:
+        """You pointed at a part of a figure: what you write next is about that part."""
+        self.pointed = part
+        self.show(True)
+        self.page.board.run_method('setAiOpen', True)
+        self.show_chips()
+        self.input.props('placeholder="What should change here?"')
+        self.input.run_method('focus')
+
+    def unpoint(self) -> None:
+        self.pointed = None
+        self.input.props('placeholder="Ask, or tell me what to change…"')
+        self.show_chips()
+
+    async def to_blocks(self, figure: dict) -> None:
+        """Rebuild an HTML figure as blocks on the board."""
+        self.show(True)
+        self.page.board.run_method('setAiOpen', True)
+        await self.ask(TO_BLOCKS.format(name=figure['name'], node=figure['node']), files=[],
+                       shown=f'Turn “{figure["name"]}” into blocks')
 
     def activity(self, icon: str, text: str) -> None:
         self.end_reply()
@@ -889,6 +1082,11 @@ class AssistantPanel:
     def show_chips(self) -> None:
         self.chips.clear()
         with self.chips:
+            if self.pointed:
+                label = ' '.join(self.pointed.get('text', '').split())[:40] or self.pointed.get('path', '').split(' > ')[-1]
+                ui.chip(f'{self.pointed["name"]}: “{label}”', icon='sym_r_ads_click', removable=True,
+                        on_value_change=self.unpoint).props('dense outline color=primary') \
+                    .tooltip('The part of the figure you pointed at')
             for file in self.attached:
                 ui.chip(file.name, icon='sym_r_image', removable=True,
                         on_value_change=lambda file=file: self.detach(file)).props('dense outline color=primary')
