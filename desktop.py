@@ -91,6 +91,39 @@ def has_window() -> bool:
     return app.native.main_window is not None
 
 
+def remarkable_app() -> Path | None:
+    """The reMarkable app on this computer, if it is installed."""
+    places = [Path(os.environ[name]) / 'reMarkable' / 'reMarkable.exe'
+              for name in ('ProgramFiles', 'ProgramFiles(x86)') if os.environ.get(name)]
+    if os.environ.get('LOCALAPPDATA'):
+        places.append(Path(os.environ['LOCALAPPDATA']) / 'Programs' / 'reMarkable' / 'reMarkable.exe')
+    places.append(Path('/Applications/reMarkable.app'))
+    return next((place for place in places if place.exists()), None)
+
+
+def remarkable_running() -> bool:
+    """Whether the reMarkable app is open (it brings new pages from the reMarkable cloud only then)."""
+    if remarkable_app() is None:
+        return False
+    if os.name == 'nt':
+        result = subprocess.run(['tasklist', '/FI', 'IMAGENAME eq reMarkable.exe', '/NH', '/FO', 'CSV'],
+                                capture_output=True, text=True, creationflags=NO_WINDOW, check=False)
+        return '"remarkable.exe"' in result.stdout.lower()
+    return subprocess.run(['pgrep', '-x', 'reMarkable'], capture_output=True, check=False).returncode == 0
+
+
+def open_remarkable() -> bool:
+    """Open the reMarkable app. False if it isn't installed."""
+    program = remarkable_app()
+    if program is None:
+        return False
+    if os.name == 'nt':
+        os.startfile(program)
+    else:
+        subprocess.Popen(['open', str(program)])
+    return True
+
+
 async def pick_folder(start: Path) -> str | None:
     """Windows' own folder picker. None if you cancel it."""
     import webview

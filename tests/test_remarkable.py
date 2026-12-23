@@ -70,6 +70,20 @@ def test_a_kept_notebook_follows_the_tablet(root):
     assert storage.parts_with('handwriting') == [] and remarkable.pages(path) == []
 
 
+def test_the_page_written_on_last_is_shown_live(root):
+    add(root, 'old', 'Old notes', 'DocumentType', pages=['p1'], modified=1_000)
+    add(root, 'violin', 'Violin', 'DocumentType', pages=['p1', 'p2', 'p3'], modified=2_000)
+    add(root, 'paper', 'A paper', 'DocumentType', pages=['p1'], file_type='pdf', modified=9_000)  # not handwriting
+    content = json.loads((root / 'violin.content').read_text())
+    content['cPages']['pages'][0]['modifed'] = '1200'  # the tablet's spelling
+    content['cPages']['pages'][1]['modifed'] = '1500'
+    (root / 'violin.content').write_text(json.dumps(content))
+    page = remarkable.latest(root)
+    assert (page['name'], page['page'], page['n'], page['pages'], page['changed']) == ('Violin', 'p2', 2, 3, 1.5)
+    assert page['empty']  # nothing written on it yet
+    assert remarkable.latest(root / 'nothing here') == {}
+
+
 def test_a_page_is_drawn_as_on_the_tablet():
     def line(tool, color, *points):
         return si.Line(color=si.PenColor[color], tool=si.Pen[tool], thickness_scale=1.0, starting_length=0.0,

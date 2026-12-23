@@ -7,15 +7,16 @@ make figures and turn your handwriting into clean notes.
 ![The board of a Transformer topic: blocks with their shapes, green lines where the shapes fit, a figure and notes, and the selected Transformer block's settings, shapes and notes on the right](docs/screenshot.png)
 
 ```
-Topic: Transformer
- ┌ Board ──────────────────────────────────────────────────────────────┐
- │ [Tokens] → [Embedding] → [Transformer block ×12] → [LM head]        │
- │     green line = the shapes fit      red line + ⚑ = something wrong │
- │ [photo of my notes]  [my HTML figure]  [sticky note: $QK^T$]         │
- └─────────────────────────────────────────────────────────────────────┘
- Notes          write right here, like on a page (saved as you type)
- Handwriting    your reMarkable notebook, as you write  →  Make Digital  →  clean notes
- Photos & Files everything you added, in one place
+Topic: Transformer                                          (the whole window)
+ ┌ Board ─────────────────────────────────────────────────┐ ┌ reMarkable ── ● Live ┐
+ │ [Tokens] → [Embedding] → [Transformer block ×12] → …   │ │ ┌──────────────────┐ │
+ │  green line = the shapes fit   red line + ⚑ = wrong     │ │ │ the page you are │ │
+ │ [photo of my notes] [my HTML figure] [sticky: $QK^T$]   │ │ │ writing on       │ │
+ └─────────────────────────────────────────────────────────┘ │ └──────────────────┘ │
+ ┌ Notes ── write right here, like on a page ─────────────┐ │ [✨ Make Digital]     │
+ └─────────────────────────────────────────────────────────┘ │ kept here: ▢ ▢ ▢ ▢   │
+ ┌ Photos & Files ── everything you added ────────────────┐ └──────────────────────┘
+ └─────────────────────────────────────────────────────────┘   (stays in view as you scroll)
 
  Tap a block    → it lifts, and its notes show on the right
  Double-click   → open the block: its own notes, files and board (as deep as you like)
@@ -63,7 +64,7 @@ The window shows the app with Microsoft Edge WebView2 (part of Windows), just li
 | Copy and paste | Ctrl+C / Ctrl+V (also between boards), Ctrl+D to duplicate, Delete to remove. |
 | Make your own parts | Use **Custom layer** (write its output shape) or change any block, then tap the bookmark button: it goes to **My parts** in the Library. A frame saves with everything inside it. |
 | Write notes | **Notes** under the board: just type, like on a page; it saves as you type. Type **/** for headings, lists, tables, math and pictures, or paste a picture. Select a sentence and tap **Explain More** to hide an explanation behind a **+**. |
-| Keep handwriting | **Handwriting**, under the notes: see [Handwriting from your reMarkable](#handwriting-from-your-remarkable). |
+| Keep handwriting | **reMarkable**, on the right of every part: see [Handwriting from your reMarkable](#handwriting-from-your-remarkable). |
 | Get help from the AI | **Ask AI** on the board: see below. |
 
 ## The AI assistant
@@ -93,19 +94,21 @@ The AI only gets StudyMap's own tools: it can read and change this topic's board
 
 ## Handwriting from your reMarkable
 
-Write on the tablet as usual; the pages show up in the part that keeps the notebook.
+Write on the tablet as usual. The **reMarkable** panel, on the right of every part, shows the page you wrote on last,
+and follows you as you write.
 
 ```
- Without Developer Mode   tablet → reMarkable cloud → reMarkable app on this computer → StudyMap   a little after you write
- With Developer Mode      tablet → USB cable or Wi-Fi → StudyMap                                live, as you write
+ Without Developer Mode   tablet → reMarkable cloud → reMarkable app on this computer → StudyMap   when the app syncs
+ With Developer Mode      tablet → USB cable or Wi-Fi → StudyMap                                live, every stroke
 ```
 
-1. In a part, under **Handwriting**, tap **Keep a Notebook Here…** and choose the notebook. (When the tablet is
-   connected, **Keep This Notebook Here** takes the one open on it.)
-2. Tap a page to see it large. **Make Digital** has the AI write it into the notes. Check what it wrote: it can misread
-   handwriting, and the stronger models (top of the chat) read better.
+The dot at the top says how it comes in: **Live** (the tablet itself), **Synced** (through the reMarkable app, a few
+seconds after you write) or **Paused** (the reMarkable app is closed: tap **Open App**).
 
-Without Developer Mode, keep the reMarkable app open on this computer: it brings the pages from the cloud.
+1. **Make Digital** has the AI write the page into the notes, with your drawings as clean figures. Check what it
+   wrote: it can misread handwriting, and the stronger models (top of the chat) read better. Tap the page to see it large.
+2. **Keep Here** keeps that notebook's pages in this part, as a strip of pages under it (or use **…** › Keep a
+   Notebook Here… to choose another one). Tap a kept page to see it large and make it digital.
 
 ### Live writing, with Developer Mode
 
@@ -117,7 +120,8 @@ with its pens and colors, takes their place. StudyMap only reads from the tablet
    **Settings › Storage › USB web interface**, open http://10.11.99.1 in a browser and download each notebook.
 2. On the tablet: **Settings › General › Software**, tap the version, then **Advanced › Developer mode**. It restarts
    empty; sign in again and let it sync.
-3. With the cable plugged in, in StudyMap: the gear on the Topics page › **Connect Tablet…**, and type the password from
+3. With the cable plugged in, in StudyMap: the gear on the Topics page › **Connect Tablet…** (or **Go Live…** in the
+   reMarkable panel), and type the password from
    the tablet's **Settings › General › Help › About › Copyrights and licenses** (under GPLv3 Compliance). StudyMap uses
    it once to add its own key, and doesn't keep it. With **Also over Wi-Fi** on, the cable isn't needed after that.
 

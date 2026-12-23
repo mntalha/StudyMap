@@ -60,6 +60,59 @@ def page_ids(root: Path, doc: str) -> list[str]:
     return [page for page in content.get('pages') or [] if isinstance(page, str)]  # older tablet software
 
 
+def _number(value) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def latest(root: Path = DESKTOP) -> dict:
+    """The page written on last: {'doc', 'page', 'name', 'n', 'pages', 'changed', 'stamp'}, or {} if there is none.
+    `changed` is when the tablet changed it; `stamp` changes when a newer copy of it arrives here."""
+    if not root.is_dir():
+        return {}
+    docs = []
+    for meta in root.glob('*.metadata'):
+        data = _json(meta)
+        if data.get('type') == 'DocumentType' and not data.get('deleted') and data.get('parent') != 'trash':
+            docs.append((_number(data.get('lastModified')), meta.stem, data))
+    for modified, doc, data in sorted(docs, key=lambda item: item[0], reverse=True):
+        content = _json(root / f'{doc}.content')
+        order = page_ids(root, doc)
+        if content.get('fileType') != 'notebook' or not order:
+            continue  # a PDF or a book: only handwritten notebooks
+        pages = content.get('cPages') if isinstance(content.get('cPages'), dict) else {}
+        times = {item.get('id'): _number(item.get('modifed') or item.get('modified'))  # sic: the tablet's spelling
+                 for item in pages.get('pages', []) if isinstance(item, dict)}
+        opened = pages.get('lastOpened', {}).get('value') if isinstance(pages.get('lastOpened'), dict) else None
+        page = max(order, key=lambda item: times.get(item, 0)) if any(times.get(item) for item in order) else \
+            opened if opened in order else order[-1]
+        file = root / doc / f'{page}.rm'
+        return {'doc': doc, 'page': page, 'name': data.get('visibleName') or 'Notebook', 'n': order.index(page) + 1,
+                'pages': len(order), 'changed': (times.get(page) or modified) / 1000,
+                'stamp': file.stat().st_mtime if file.exists() else 0.0, 'empty': not has_ink(file)}
+    return {}
+
+
+_inked: dict[Path, tuple[float, bool]] = {}
+
+
+def has_ink(file: Path) -> bool:
+    """Whether anything is written on a page (remembered until the page changes)."""
+    if not file.exists():
+        return False
+    stamp = file.stat().st_mtime
+    if file in _inked and _inked[file][0] == stamp:
+        return _inked[file][1]
+    try:
+        inked = bool(read_page(file)[0])
+    except Exception:  # being saved right now: there is something on it
+        inked = True
+    _inked[file] = (stamp, inked)
+    return inked
+
+
 def notebooks(root: Path = DESKTOP) -> list[dict]:
     """Handwritten notebooks, newest first: [{'id', 'name', 'folder', 'pages', 'changed'}]."""
     items = {meta.stem: _json(meta) for meta in root.glob('*.metadata')} if root.is_dir() else {}

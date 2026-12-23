@@ -25,7 +25,6 @@ import board as canvas
 import desktop
 import layers
 import notes
-import remarkable
 import storage
 
 EMPTY = {'nodes': [], 'edges': []}
@@ -966,15 +965,13 @@ class AssistantPanel:
                 ui.image(url).classes('sm-ai-user-photo')
             ui.label(text).classes('sm-ai-user-text')
 
-    async def make_digital(self, page: dict, notebook: dict) -> None:
-        """A handwritten page becomes clean notes, with its drawings as figures."""
+    async def make_digital(self, n: int, name: str, picture: Path, url: str) -> None:
+        """A handwritten page (picture: a PNG of it; url: how it is shown) becomes clean notes, with its drawings as
+        figures."""
         self.show(True)
         self.page.board.run_method('setAiOpen', True)
-        name = notebook.get('name', 'notebook')
-        await self.ask(DIGITAL.format(n=page['n'], name=name),
-                       files=[remarkable.page_file(self.page.path, page['id'], '.png')],
-                       shown=f'Make page {page["n"]} of “{name}” digital',
-                       pictures=[f'/handwriting/{self.page.path}/{page["id"]}.svg?v={page["stamp"]}'])
+        await self.ask(DIGITAL.format(n=n, name=name), files=[picture], shown=f'Make page {n} of “{name}” digital',
+                       pictures=[url])
 
     def point(self, part: dict) -> None:
         """You pointed at a part of a figure: what you write next is about that part."""

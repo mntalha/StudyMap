@@ -96,25 +96,66 @@ def serve_page(path: str, name: str) -> FileResponse:
 
 
 async def watch_handwriting() -> None:
-    """Every 2 seconds: new and changed reMarkable pages go into the parts that keep their notebook."""
+    """Every 2 seconds: new and changed reMarkable pages go into the parts that keep their notebook, and the page
+    written on last (as the reMarkable app on this computer has it) shows on the right of every part."""
+    rounds = 0
     while True:
         await asyncio.sleep(2)
         try:
             changed = await run.io_bound(remarkable.sync_all, tablet.root() or remarkable.DESKTOP)
+            latest = {} if tablet.state['connected'] else await run.io_bound(remarkable.latest, remarkable.DESKTOP)
+            app_open = live_state['app'] if rounds % 3 else await run.io_bound(desktop.remarkable_running)
         except Exception as error:  # keep watching; a bad page must not stop it
             print(f'Reading reMarkable pages failed: {error}')
             continue
+        finally:
+            rounds += 1
         remarkable.tell(changed or [])
+        if (latest, app_open) != (live_state['page'], live_state['app']):
+            live_state.update(page=latest, app=app_open)
+            tell_live()
 
 
-@app.get('/tablet/page.svg')
-def tablet_page(doc: str, page: str) -> Response:
-    """The page open on the tablet, as it was last saved."""
+# The page you write on, shown live on the right of each part: from the tablet itself (Developer Mode), or else
+# the page written on last as the reMarkable app on this computer has it (a few seconds after you write).
+live_state: dict = {'page': {}, 'app': False}  # app: whether the reMarkable app is open
+live_listeners: set = set()
+
+
+def tell_live() -> None:
+    for listener in list(live_listeners):
+        try:
+            listener()
+        except Exception as error:  # a page that was just closed
+            print(f'live listener failed: {error}')
+
+
+def live_root() -> Path:
+    return tablet.MIRROR if tablet.state['connected'] else remarkable.DESKTOP
+
+
+def live_page() -> dict:
+    """{'doc', 'page', 'name', 'n', 'pages', 'changed', 'stamp'} of the page to show live, or {}."""
+    if not tablet.state['connected']:
+        return live_state['page']
+    state = tablet.state
+    if not state['doc']:
+        return {}
+    return {key: state[key] for key in ('doc', 'page', 'name', 'n', 'pages', 'stamp')} | {'changed': state['stamp']}
+
+
+def live_url(page: dict) -> str:
+    return f'/live/page.svg?doc={page["doc"]}&page={page["page"]}&v={page["stamp"]}'
+
+
+@app.get('/live/page.svg')
+def live_page_picture(doc: str, page: str) -> Response:
+    """The page shown live, as it was last saved."""
     if not re.fullmatch(r'[\w-]{1,64}', doc) or not re.fullmatch(r'[\w-]{1,64}', page):
         raise HTTPException(status_code=404)
     try:
-        svg = remarkable.page_svg(*remarkable.read_page(tablet.MIRROR / doc / f'{page}.rm'))
-    except Exception:  # not copied yet
+        svg = remarkable.page_svg(*remarkable.read_page(live_root() / doc / f'{page}.rm'))
+    except Exception:  # not copied yet, or being saved right now
         svg = remarkable.page_svg([], remarkable.PAPER)
     return Response(svg, media_type='image/svg+xml', headers={'X-Content-Type-Options': 'nosniff',
                                                               'Cache-Control': 'no-cache',
@@ -193,6 +234,18 @@ def shorten(text: str, size: int = 90) -> str:
 
 def count(n: int, word: str) -> str:
     return f'{n} {word}' if n == 1 else f'{n} {word}s'
+
+
+def ago(when: float) -> str:
+    """'just now', '5 min ago', '3 h ago', or the date."""
+    seconds = datetime.now().timestamp() - when
+    if seconds < 60:
+        return 'just now'
+    if seconds < 3600:
+        return f'{int(seconds // 60)} min ago'
+    if seconds < 86400:
+        return f'{int(seconds // 3600)} h ago'
+    return datetime.fromtimestamp(when).strftime('%d %b %Y')
 
 
 def shape_row(caption: str, shape: str) -> str:
@@ -282,7 +335,7 @@ def home() -> None:
                 ui.label('Start with a topic, like “Transformer”.').classes('text-[19px] font-semibold')
                 ui.label('List its main parts and you get a board with a block for each. Tap a block to add notes, '
                          'photos and files to that part.').classes('sm-secondary max-w-md')
-        with ui.element('div').classes('w-full grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4'):
+        with ui.element('div').classes('sm-topics w-full'):
             for topic in topics:
                 topic_card(topic)
 
@@ -491,10 +544,15 @@ class PartPage:
                         ui.menu_item('Show in File Explorer',
                                      on_click=lambda: desktop.show_folder(storage.part_dir(self.path)))
                         ui.menu_item('Move to Trash', on_click=self.move_to_trash).classes('text-negative')
-            self.board_section()
-            self.notes_section()
-            self.handwriting_section()
-            self.files_section()
+            with ui.element('div').classes('sm-part'):  # the board, notes and files; the reMarkable on the right
+                with ui.element('div').classes('sm-part-board'):
+                    self.board_section()
+                with ui.element('div').classes('sm-part-side'):
+                    self.remarkable_panel()
+                with ui.element('div').classes('sm-part-notes'):
+                    self.notes_section()
+                with ui.element('div').classes('sm-part-files'):
+                    self.files_section()
         refresh = self.kept_pages.refresh  # new pages from the tablet show up here
         remarkable.listeners.setdefault(path, set()).add(refresh)
         ui.context.client.on_delete(lambda: remarkable.listeners.get(path, set()).discard(refresh))
@@ -939,98 +997,166 @@ class PartPage:
         ui.notify('Added. It shows as a footnote here, and as a + where the notes are read.', type='positive',
                   multi_line=True)
 
-    # ---------- handwriting from the reMarkable: live, and the pages kept here ----------
+    # ---------- the reMarkable, on the right: the page you write on (live), and the pages kept here ----------
 
-    def handwriting_section(self) -> None:
-        with ui.card().classes('sm-card w-full gap-3'):
-            with section_header('sym_r_stylus_note', 'Handwriting'):
-                self.live_badge = ui.label().classes('sm-live-badge')
-            with ui.element('div').classes('sm-hand w-full'):
-                with ui.column().classes('sm-live-col gap-2') as self.live_col:
-                    self.live_title = ui.label().classes('sm-secondary text-sm')
-                    self.live = LivePage()
-                    self.keep_live = ui.button('Keep This Notebook Here', icon='sym_r_add',
-                                               on_click=self.keep_open_notebook).props('flat no-caps').classes('sm-tinted')
-                with ui.column().classes('sm-kept-col min-w-0 gap-2'):
-                    self.kept_pages()
-        handlers = {'status': self.live_status, 'page': self.live_page_changed, 'ink': self.live.ink}
+    def remarkable_panel(self) -> None:
+        with ui.card().classes('sm-card sm-side w-full gap-0'):
+            with section_header('sym_r_stylus_note', 'reMarkable'):
+                self.live_pill = ui.label().classes('sm-pill')
+            with ui.column().classes('sm-side-live w-full') as self.live_area:
+                self.live = LivePage().on('open', self.open_live_page)
+                with ui.row().classes('w-full items-baseline no-wrap gap-2'):
+                    self.live_title = ui.label().classes('sm-live-title truncate')
+                    ui.space()
+                    self.live_when = ui.label().classes('sm-tertiary text-xs whitespace-nowrap')
+                with ui.row().classes('w-full no-wrap gap-2') as self.live_actions:
+                    self.make_digital = ui.button('Make Digital', icon='sym_r_auto_awesome', on_click=self.digital_live) \
+                        .props('unelevated rounded no-caps').classes('sm-digital grow') \
+                        .tooltip('The AI writes this page into your notes as clean text, with its drawings as figures')
+                    self.keep_live = ui.button('Keep Here', icon='sym_r_add', on_click=self.keep_open_notebook) \
+                        .props('flat no-caps').classes('sm-tinted').tooltip('Keep this notebook’s pages in this part')
+                with ui.row().classes('sm-live-hint w-full items-center no-wrap gap-3') as self.live_hint:
+                    self.live_hint_text = ui.label().classes('grow')
+                    self.open_app = ui.button('Open App', on_click=self.open_remarkable_app) \
+                        .props('flat dense no-caps').classes('sm-tinted')
+                    self.go_live = ui.button('Go Live…', on_click=connect_tablet).props('flat dense no-caps') \
+                        .classes('sm-tinted').tooltip('See every stroke as you write: connect the tablet itself')
+            with ui.column().classes('sm-side-empty w-full items-center text-center gap-2') as self.live_empty:
+                ui.icon('sym_r_stylus_note').classes('sm-empty-icon')
+                ui.label('Your reMarkable, live').classes('text-[17px] font-semibold')
+                ui.label('Install the reMarkable app on this computer to see the page you write on here, or connect '
+                         'the tablet itself.').classes('sm-secondary text-sm')
+                ui.button('Connect Tablet…', on_click=connect_tablet).props('unelevated rounded no-caps')
+            with ui.column().classes('sm-kept w-full gap-2'):
+                self.kept_pages()
+        handlers = {'status': self.show_live, 'page': self.show_live, 'ink': self.live.ink}
         for kind, handler in handlers.items():
             tablet.listeners[kind].add(handler)
-        ui.context.client.on_delete(lambda: [tablet.listeners[kind].discard(handler)
-                                             for kind, handler in handlers.items()])
-        self.live_status()
+        live_listeners.add(self.show_live)
 
-    def live_status(self) -> None:
+        def forget() -> None:
+            for kind, handler in handlers.items():
+                tablet.listeners[kind].discard(handler)
+            live_listeners.discard(self.show_live)
+
+        ui.context.client.on_delete(forget)
+        ui.timer(30, self.show_live)  # so "2 min ago" stays right
+        self.show_live()
+
+    def show_live(self) -> None:
+        """The panel shows the tablet live, or the page written on last, or how to start."""
+        page = live_page()
         connected = tablet.state['connected']
-        self.live_col.set_visibility(connected)
-        self.live_badge.set_text('● Live' if connected else '')
+        app_installed = remarkable.DESKTOP.is_dir()
+        anything = connected or bool(page) or app_installed or tablet.configured()
+        self.live_empty.set_visibility(not anything)
+        self.live_area.set_visibility(anything)
         if connected:
-            self.live_page_changed()
-        self.kept_pages.refresh()
+            pill, state = 'Live', 'live'
+        elif live_state['app']:
+            pill, state = 'Synced', 'sync'
+        else:
+            pill, state = 'Paused', 'off'
+        self.live_pill.set_text(pill if anything else '')
+        self.live_pill.classes(replace=f'sm-pill sm-pill-{state}' if anything else 'sm-pill')
+        if page:
+            pages = f' of {page["pages"]}' if page.get('pages') else ''
+            self.live_title.set_text(f'{page["name"]} · Page {page["n"]}{pages}')
+            self.live_when.set_text('' if connected else f'Edited {ago(page["changed"])}')
+            self.live.show(live_url(page), 'Nothing written on this page yet' if page.get('empty') else '')
+        else:
+            blank = ('Open a notebook on your tablet' if tablet.state['ready'] else 'Getting your notebooks…') \
+                if connected else 'No handwritten notebook yet'
+            self.live_title.set_text(blank)
+            self.live_when.set_text('')
+            self.live.show('', blank)
+        self.live_actions.set_visibility(bool(page))
+        self.make_digital.set_visibility(bool(page) and not page.get('empty'))
+        kept = remarkable.linked(self.path)
+        self.keep_live.set_visibility(bool(page) and (not kept or kept['doc'] != page['doc']))
+        if connected:
+            hint = ''
+        elif live_state['app']:
+            hint = 'New writing comes in a few seconds after you write, through the reMarkable app.'
+        elif app_installed:
+            hint = 'The reMarkable app is closed, so new writing can’t come in.'
+        else:
+            hint = 'Waiting for your tablet: plug it in or wake it up.'
+        self.live_hint.set_visibility(bool(hint))
+        self.live_hint_text.set_text(hint)
+        self.open_app.set_visibility(not connected and not live_state['app'] and desktop.remarkable_app() is not None)
+        self.go_live.set_visibility(not connected and live_state['app'] and not tablet.configured())
 
-    def live_page_changed(self) -> None:
-        doc, page = tablet.state['doc'], tablet.state['page']
-        if not doc:
-            self.live_title.set_text('Open a notebook on your tablet' if tablet.state['ready']
-                                     else 'Getting your notebooks from the tablet…')
-            self.keep_live.set_visibility(False)
+    async def open_remarkable_app(self) -> None:
+        if not desktop.open_remarkable():
+            ui.notify('The reMarkable app isn’t installed. Get it at my.remarkable.com.', type='warning')
+            return
+        live_state['app'] = True
+        tell_live()
+        ui.notify('Opening the reMarkable app. Keep it open: your writing comes in a few seconds after you write.',
+                  multi_line=True)
+
+    async def digital_live(self) -> None:
+        """Make Digital on the page shown live."""
+        page, root = live_page(), live_root()
+        if not page:
             return
         try:
-            width, height = remarkable.page_size(*remarkable.read_page(tablet.MIRROR / doc / f'{page}.rm'))
-        except Exception:  # not copied yet
-            width, height = remarkable.PAPER
-        self.live.show(f'/tablet/page.svg?doc={doc}&page={page}&v={tablet.state["stamp"]}', width, height)
-        self.live_title.set_text(f'{tablet.state["name"]} · page {tablet.state["n"]}')
-        kept = remarkable.linked(self.path)
-        self.keep_live.set_visibility(not kept or kept['doc'] != doc)
+            lines, paper = await run.io_bound(remarkable.read_page, root / page['doc'] / f'{page["page"]}.rm')
+        except Exception:  # being saved right now
+            ui.notify('This page is being saved right now. Try again in a moment.')
+            return
+        if not lines:
+            ui.notify('This page is still empty.')
+            return
+        picture = storage.APP_FOLDER / 'live' / f'{page["page"]}.png'
+        picture.parent.mkdir(parents=True, exist_ok=True)
+        await run.io_bound(remarkable.page_png, lines, paper, picture)
+        await self.assistant.make_digital(page['n'], page['name'], picture, live_url(page))
 
-    def handwriting_source(self) -> str:
-        if tablet.state['connected']:
-            return 'Live from your tablet: pages are saved here a few seconds after you stop writing.'
-        if remarkable.DESKTOP.is_dir():
-            return ('Pages come through the reMarkable app on this computer, a little after you write. Keep the app '
-                    'open, or connect your tablet in Settings to see your writing live.')
-        return 'Install the reMarkable app on this computer, or connect your tablet in Settings (on the Topics page).'
+    async def open_live_page(self) -> None:
+        page = live_page()
+        if page and await self.view_pages([{'url': live_url(page), 'title': f'{page["name"]} · Page {page["n"]}'}], 0):
+            await self.digital_live()
 
     @ui.refreshable_method
     def kept_pages(self) -> None:
         notebook = remarkable.linked(self.path)
-        if not notebook:
-            ui.label('Keep a reMarkable notebook here, and its pages show up while you write.').classes('sm-secondary')
-            ui.button('Keep a Notebook Here…', icon='sym_r_add', on_click=self.choose_notebook) \
-                .props('unelevated rounded no-caps')
-            ui.label(self.handwriting_source()).classes('sm-tertiary text-xs leading-snug')
-            return
-        kept = remarkable.pages(self.path)
         with ui.row().classes('w-full items-center no-wrap gap-2'):
-            ui.icon('sym_r_book_2').classes('sm-section-icon')
-            ui.label(notebook['name']).classes('text-[17px] font-semibold truncate')
-            ui.label(count(len(kept), 'page')).classes('sm-secondary text-sm')
+            ui.label('Kept in this part').classes('sm-panel-caption')
             ui.space()
             with ui.button(icon='sym_r_more_horiz').props('flat round dense color=primary'):
                 with ui.menu():
-                    ui.menu_item('Keep Another Notebook…', on_click=self.choose_notebook)
-                    ui.menu_item('Stop Keeping It Here', on_click=self.stop_keeping).classes('text-negative')
-        ui.label(self.handwriting_source()).classes('sm-tertiary text-xs leading-snug')
+                    ui.menu_item('Keep Another Notebook…' if notebook else 'Keep a Notebook Here…',
+                                 on_click=self.choose_notebook)
+                    if notebook:
+                        ui.menu_item('Stop Keeping It Here', on_click=self.stop_keeping).classes('text-negative')
+        if not notebook:
+            ui.label('No notebook yet. Keep one here, and its pages stay with this part.') \
+                .classes('sm-tertiary text-[13px] leading-snug')
+            return
+        kept = remarkable.pages(self.path)
+        ui.label(f'{notebook["name"]} · {count(len(kept), "page")}').classes('text-[15px] font-medium truncate w-full')
         if not kept:
             ui.label('Its pages come in a moment…').classes('sm-secondary text-sm')
-        with ui.element('div').classes('sm-pages w-full'):
+            return
+        with ui.element('div').classes('sm-strip w-full'):
             for page in kept:
                 with ui.element('div').classes('sm-page-thumb').on('click', lambda page=page: self.show_page(page)):
                     ui.element('img').props(f'src="/handwriting/{self.path}/{page["id"]}.svg?v={page["stamp"]}" '
                                             f'loading="lazy" alt="Page {page["n"]}" draggable="false"')
-                    ui.label(f'Page {page["n"]}').classes('sm-page-number')
+                    ui.label(str(page['n'])).classes('sm-page-number')
 
     async def choose_notebook(self) -> None:
-        root = tablet.root() or remarkable.DESKTOP
+        root = live_root()
         books = await run.io_bound(remarkable.notebooks, root)
         if not books:
-            ui.notify('No reMarkable notebooks found. ' + self.handwriting_source(), multi_line=True)
+            ui.notify('No reMarkable notebooks found. Open the reMarkable app on this computer, or connect the tablet '
+                      'in Settings.', multi_line=True)
             return
         with ui.dialog() as dialog, ui.card().classes('w-full max-w-lg p-0 gap-0'):
             ui.label('Keep a Notebook Here').classes('text-[19px] font-semibold px-5 pt-4 pb-1')
-            ui.label('Its pages show up here while you write, ready to make digital.') \
-                .classes('sm-secondary text-sm px-5 pb-2')
+            ui.label('Its pages stay with this part, ready to make digital.').classes('sm-secondary text-sm px-5 pb-2')
             with ui.scroll_area().classes('w-full h-[60vh]'), ui.list().props('separator').classes('w-full'):
                 for book in books:
                     with ui.item(on_click=lambda book=book: dialog.submit(book)).classes('px-5'):
@@ -1044,22 +1170,27 @@ class PartPage:
             with ui.row().classes('w-full justify-end px-3 py-2'):
                 ui.button('Cancel', on_click=lambda: dialog.submit(None)).props('flat no-caps')
         book = await ask(dialog)
-        if not book:
+        if book:
+            await self.keep(book, root)
+
+    async def keep_open_notebook(self) -> None:
+        page, root = live_page(), live_root()
+        books = [book for book in await run.io_bound(remarkable.notebooks, root) if book['id'] == page.get('doc')]
+        if books:
+            await self.keep(books[0], root)
+
+    async def keep(self, book: dict, root: Path) -> None:
+        kept = remarkable.linked(self.path)
+        if kept and kept['doc'] != book['id'] and not await confirm(
+                f'Keep “{book["name"]}” here instead of “{kept["name"]}”?',
+                f'The pages of “{kept["name"]}” here go to the .trash folder of your notes. The notebook stays on your '
+                'tablet, and the notes you made from it stay too.', 'Keep Instead'):
             return
         remarkable.link(self.path, book)
         self.kept_pages.refresh()
         await run.io_bound(remarkable.sync, self.path, root)
         self.kept_pages.refresh()
-        if tablet.state['connected']:
-            self.live_page_changed()
-
-    async def keep_open_notebook(self) -> None:
-        books = [book for book in remarkable.notebooks(tablet.MIRROR) if book['id'] == tablet.state['doc']]
-        if books:
-            remarkable.link(self.path, books[0])
-            await run.io_bound(remarkable.sync, self.path, tablet.MIRROR)
-            self.kept_pages.refresh()
-            self.live_page_changed()
+        self.show_live()
 
     async def stop_keeping(self) -> None:
         if await confirm('Stop keeping this notebook here?',
@@ -1067,12 +1198,11 @@ class PartPage:
                          'and the notes you made from it stay too.', 'Stop Keeping'):
             remarkable.unlink(self.path)
             self.kept_pages.refresh()
-            if tablet.state['connected']:
-                self.live_page_changed()
+            self.show_live()
 
-    async def show_page(self, page: dict) -> None:
-        kept = remarkable.pages(self.path)
-        at = {'n': next((n for n, item in enumerate(kept) if item['id'] == page['id']), 0)}
+    async def view_pages(self, pages: list[dict], at: int) -> dict | None:
+        """Pages ({'url', 'title'}) shown large, turned with ‹ ›. Returns the page to make digital, if asked."""
+        shown = {'n': at}
         with ui.dialog().props('maximized') as dialog, ui.card().classes('sm-page-viewer w-full p-0 gap-0'):
             with ui.row().classes('sm-sheet-bar w-full items-center no-wrap px-2'):
                 ui.button(icon='sym_r_close', on_click=lambda: dialog.submit(None)).props('flat round')
@@ -1080,49 +1210,61 @@ class PartPage:
                 title = ui.label().classes('text-[17px] font-semibold')
                 forward = ui.button(icon='sym_r_chevron_right', on_click=lambda: turn(1)).props('flat round')
                 ui.space()
-                ui.button('Make Digital', icon='sym_r_auto_awesome', on_click=lambda: dialog.submit(kept[at['n']])) \
+                ui.button('Make Digital', icon='sym_r_auto_awesome', on_click=lambda: dialog.submit(pages[shown['n']])) \
                     .props('unelevated rounded no-caps').classes('sm-digital') \
                     .tooltip('The AI writes this page into your notes as clean text, with its drawings as figures')
             with ui.element('div').classes('sm-page-scroll w-full'):
                 picture = ui.element('img').props('draggable="false" alt=""').classes('sm-page-big')
+        back.set_visibility(len(pages) > 1)
+        forward.set_visibility(len(pages) > 1)
 
         def turn(step: int) -> None:
-            at['n'] = max(0, min(len(kept) - 1, at['n'] + step))
-            shown = kept[at['n']]
-            picture.props(f'src="/handwriting/{self.path}/{shown["id"]}.svg?v={shown["stamp"]}"')
-            title.set_text(f'Page {shown["n"]} of {len(kept)}')
-            back.set_enabled(at['n'] > 0)
-            forward.set_enabled(at['n'] < len(kept) - 1)
+            shown['n'] = max(0, min(len(pages) - 1, shown['n'] + step))
+            picture.props(f'src="{pages[shown["n"]]["url"]}"')
+            title.set_text(pages[shown['n']]['title'])
+            back.set_enabled(shown['n'] > 0)
+            forward.set_enabled(shown['n'] < len(pages) - 1)
 
         turn(0)
-        chosen = await ask(dialog)
+        return await ask(dialog)
+
+    async def show_page(self, page: dict) -> None:
+        """A page kept in this part, large."""
+        kept = remarkable.pages(self.path)
+        name = (remarkable.linked(self.path) or {}).get('name', 'Notebook')
+        items = [{'url': f'/handwriting/{self.path}/{item["id"]}.svg?v={item["stamp"]}',
+                  'title': f'{name} · Page {item["n"]} of {len(kept)}', 'page': item} for item in kept]
+        chosen = await self.view_pages(items, next((n for n, item in enumerate(kept) if item['id'] == page['id']), 0))
         if chosen:
-            await self.assistant.make_digital(chosen, remarkable.linked(self.path) or {})
+            item = chosen['page']
+            await self.assistant.make_digital(item['n'], name, remarkable.page_file(self.path, item['id'], '.png'),
+                                              chosen['url'])
 
     # ---------- photos and files ----------
 
     @ui.refreshable_method
     def files_section(self) -> None:
         files = storage.files(self.path)
-        with ui.card().classes('sm-card w-full gap-3'):
+        with ui.card().classes('sm-card sm-files-card w-full gap-3'):
             section_header('sym_r_photo_library', 'Photos & Files')
             ui.upload(multiple=True, auto_upload=True, max_file_size=MAX_UPLOAD_MB * 1024 * 1024,
-                      label='Add photos, PDFs or HTML figures', on_multi_upload=self.save_uploads,
+                      label='Drop photos, PDFs or HTML figures here, or click +', on_multi_upload=self.save_uploads,
                       on_rejected=lambda: ui.notify(f'Files over {MAX_UPLOAD_MB} MB were skipped.', type='warning')) \
-                .props('flat').classes('w-full')
+                .props('flat').classes('sm-drop w-full')
             images = [file for file in files if storage.kind(file) == 'image']
             if images:
-                with ui.element('div').classes('w-full grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3'):
+                with ui.element('div').classes('sm-photos w-full'):
                     for file in images:
-                        ui.image(file_url(self.path, file)).props('ratio=1 fit=cover').classes('sm-photo') \
-                            .on('click', lambda file=file: self.show_image(file))
+                        with ui.element('div').classes('sm-photo').on('click', lambda file=file: self.show_image(file)):
+                            ui.image(file_url(self.path, file)).props('ratio=1.333 fit=contain no-spinner')
+                            ui.label(file.name).classes('sm-photo-name')
             for file in (file for file in files if storage.kind(file) == 'html'):
                 with ui.expansion(file.name, icon='sym_r_code', value=True).classes('sm-figure w-full'):
                     frame = ui.element('iframe').props('sandbox="allow-scripts allow-popups allow-forms allow-modals"') \
                         .classes('w-full h-[75vh] border-0 bg-white')
                     frame.props['srcdoc'] = html_doc(self.path, file)  # shown from its text: works in any browser
                     with ui.row().classes('w-full items-center px-3 py-1'):
-                        ui.link('Open Full Screen', file_url(self.path, file), new_tab=True).classes('text-sm')
+                        ui.link('Open Full Screen', file_url(self.path, file), new_tab=True).classes('sm-link-button')
                         ui.space()
                         ui.button(icon='sym_r_delete', on_click=lambda file=file: self.delete_file(file)) \
                             .props('flat round dense color=grey-7').tooltip('Move to Trash')
@@ -1130,7 +1272,7 @@ class PartPage:
                 with ui.expansion(file.name, icon='sym_r_code').classes('sm-figure w-full'):
                     ui.html(notes.to_html(code_markdown(file))).classes('sm-notes nicegui-markdown w-full px-3')
                     with ui.row().classes('w-full items-center px-3 pb-1'):
-                        ui.link('Open File', file_url(self.path, file), new_tab=True).classes('text-sm')
+                        ui.link('Open File', file_url(self.path, file), new_tab=True).classes('sm-link-button')
                         ui.space()
                         ui.button(icon='sym_r_delete', on_click=lambda file=file: self.delete_file(file)) \
                             .props('flat round dense color=grey-7').tooltip('Move to Trash')

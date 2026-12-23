@@ -36,7 +36,7 @@ PENS = {
 INK_EVERY = 0.04  # seconds between sending quick strokes to the page
 
 state = {'connected': False, 'ready': False, 'address': '', 'problem': '', 'doc': '', 'page': '', 'name': '', 'n': 0,
-         'stamp': 0.0}  # ready: the notebook list was copied once since connecting
+         'pages': 0, 'stamp': 0.0}  # ready: the notebook list was copied once since connecting
 listeners: dict[str, set[Callable]] = {'status': set(), 'page': set(), 'ink': set()}
 _open: asyncssh.SSHClientConnection | None = None  # the connection now, closed when you forget the tablet
 
@@ -266,7 +266,7 @@ def _find_open_page() -> None:
                                            key=lambda item: str(item.get('idx', {}).get('value', '')))]
     if (doc, page) != (state['doc'], state['page']):
         state.update(doc=doc, page=page, name=_json(MIRROR / f'{doc}.metadata').get('visibleName', 'Notebook'),
-                     n=order.index(page) + 1 if page in order else 0)
+                     n=order.index(page) + 1 if page in order else 0, pages=len(order))
         _page_changed()
 
 
