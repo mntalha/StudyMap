@@ -30,7 +30,7 @@ import storage
 EMPTY = {'nodes': [], 'edges': []}
 VISION = {'.png', '.jpg', '.jpeg', '.webp', '.gif'}  # image types the AI can look at
 COSTS = {'low': 'Low cost', 'medium': 'Medium cost', 'high': 'High cost', 'very_high': 'Very high cost'}
-DIGITAL = '''Make the attached page digital: page {n} of my handwritten reMarkable notebook “{name}”.
+DIGITAL = '''Make the attached page digital: {what}.
 1. Read it carefully, word by word. Write only what is on the page, in my words and order: no explanations or facts
    I didn't write. Fix only obvious spelling. Mark words you can't read as [?].
 2. Draw each drawing or diagram again with make_drawing, as a clean, labeled figure with my labels.
@@ -965,13 +965,12 @@ class AssistantPanel:
                 ui.image(url).classes('sm-ai-user-photo')
             ui.label(text).classes('sm-ai-user-text')
 
-    async def make_digital(self, n: int, name: str, picture: Path, url: str) -> None:
-        """A handwritten page (picture: a PNG of it; url: how it is shown) becomes clean notes, with its drawings as
-        figures."""
+    async def make_digital(self, what: str, short: str, picture: Path, url: str) -> None:
+        """A handwritten page becomes clean notes, with its drawings as figures. what: what the picture is, for the
+        AI; short: the same in a few words, for the chat; picture: a PNG of it; url: how it is shown."""
         self.show(True)
         self.page.board.run_method('setAiOpen', True)
-        await self.ask(DIGITAL.format(n=n, name=name), files=[picture], shown=f'Make page {n} of “{name}” digital',
-                       pictures=[url])
+        await self.ask(DIGITAL.format(what=what), files=[picture], shown=f'Make {short} digital', pictures=[url])
 
     def point(self, part: dict) -> None:
         """You pointed at a part of a figure: what you write next is about that part."""

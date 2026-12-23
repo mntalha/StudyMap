@@ -28,6 +28,7 @@ import board as canvas
 import layers
 import notes
 import remarkable
+import screen_share
 import storage
 import tablet
 from assistant import AssistantPanel
@@ -48,6 +49,12 @@ NOTE_COLORS = {'yellow': '#fff1b8', 'green': '#d4f5dd', 'blue': '#d6e8ff', 'pink
 NOTES_PLACEHOLDER = 'Write here. Type / for headings, lists, math, tables and pictures, or paste a picture.'
 BOARD_NOTE_HELP = '`**bold**` · `- list` · `` `code` `` · math: `$QK^T$`, or `$$` lines around a big formula.'
 UPLOAD_TOKEN = secrets.token_urlsafe(16)  # pictures pasted into notes come with it, so other web pages can't add files
+SHARE_STEPS = '''
+1. Open the **reMarkable app** on this computer.
+2. On the tablet, open a notebook, then **Share** (or **⋯ › Share**) › **Present with Screen Share**.
+3. Click **Accept** in the reMarkable app. Your tablet shows up live in the reMarkable panel. Keep the Screen Share
+   window open; it can stay behind other windows.
+'''
 TABLET_STEPS = '''
 1. **Back up first.** Developer Mode erases the tablet once. Only files synced to the reMarkable cloud come back
    (without Connect: only files used in the last 50 days). The README says how to save every notebook first.
@@ -116,8 +123,9 @@ async def watch_handwriting() -> None:
             tell_live()
 
 
-# The page you write on, shown live on the right of each part: from the tablet itself (Developer Mode), or else
-# the page written on last as the reMarkable app on this computer has it (a few seconds after you write).
+# The page you write on, shown live on the right of each part: from the tablet itself (Developer Mode), from the
+# reMarkable app's Screen Share window (see screen_share.py), or else the page written on last as the reMarkable app
+# on this computer has it (a few seconds after you write).
 live_state: dict = {'page': {}, 'app': False}  # app: whether the reMarkable app is open
 live_listeners: set = set()
 
@@ -164,6 +172,60 @@ def live_page_picture(doc: str, page: str) -> Response:
 
 app.on_startup(lambda: background_tasks.create(watch_handwriting(), name='studymap-handwriting'))
 app.on_startup(lambda: background_tasks.create(tablet.run_forever(), name='studymap-tablet'))
+
+
+# Screen Share: the reMarkable app shows the tablet's screen live; StudyMap copies it into the panel.
+frame_listeners: set = set()  # open panels, told about each new frame
+
+
+async def watch_screen_share() -> None:
+    """About 4 times a second while a panel is open: a new frame from the Screen Share window, if it changed.
+    Nothing but closing the app stops it: a capture that fails or hangs is simply tried again."""
+    if not screen_share.supported():
+        return
+    while not (app.is_stopping or app.is_stopped):
+        try:
+            await look_at_screen_share()
+        except asyncio.CancelledError:
+            if app.is_stopping or app.is_stopped:
+                raise
+        except Exception as error:
+            print(f'Screen Share capture failed: {error!r}')
+            await asyncio.sleep(1)
+
+
+async def look_at_screen_share() -> None:
+    if not live_listeners:
+        await asyncio.sleep(1.5)
+        return
+    seen = await asyncio.wait_for(run.io_bound(screen_share.look), timeout=5)
+    if seen == 'state':
+        tell_live()
+    elif seen == 'frame':
+        for listener in list(frame_listeners):
+            try:
+                listener()
+            except Exception as error:  # a page that was just closed
+                print(f'frame listener failed: {error}')
+    sharing = screen_share.state['on'] and not screen_share.state['minimized']
+    await asyncio.sleep(0.25 if sharing else 1.5)
+
+
+def screen_url() -> str:
+    return f'/live/screen.jpg?v={screen_share.state["n"]}'
+
+
+@app.get('/live/screen.jpg')
+def live_screen() -> Response:
+    """The tablet's screen, as Screen Share shows it now."""
+    picture = screen_share.jpeg()
+    if not picture:
+        raise HTTPException(status_code=404)
+    return Response(picture, media_type='image/jpeg', headers={'Cache-Control': 'no-store',
+                                                               'X-Content-Type-Options': 'nosniff'})
+
+
+app.on_startup(lambda: background_tasks.create(watch_screen_share(), name='studymap-screen-share'))
 
 
 @app.post('/upload/{path:path}')
@@ -421,9 +483,43 @@ def tablet_status() -> str:
     return 'Not connected'
 
 
+async def go_live() -> None:
+    """The two ways to see your writing as you write: Screen Share (easy) and Developer Mode (advanced)."""
+    with ui.dialog() as dialog, ui.card().classes('sm-settings w-full max-w-lg p-5 gap-3'):
+        ui.label('See your writing live').classes('text-[22px] font-bold')
+        with ui.column().classes('sm-option w-full gap-2'):
+            with ui.row().classes('items-center no-wrap gap-2'):
+                ui.icon('sym_r_screen_share').classes('sm-section-icon')
+                ui.label('Screen Share').classes('text-[17px] font-semibold')
+                ui.label('Easiest').classes('sm-tag')
+            ui.markdown(SHARE_STEPS).classes('sm-steps text-sm')
+            if desktop.remarkable_app() and not desktop.remarkable_running():
+                ui.button('Open the reMarkable App', on_click=lambda: dialog.submit('app')) \
+                    .props('unelevated rounded no-caps')
+        with ui.column().classes('sm-option w-full gap-2'):
+            with ui.row().classes('items-center no-wrap gap-2'):
+                ui.icon('sym_r_developer_mode_tv').classes('sm-section-icon')
+                ui.label('Developer Mode').classes('text-[17px] font-semibold')
+                ui.label('Advanced').classes('sm-tag sm-tag-gray')
+            ui.label('Every stroke, straight from the tablet over USB or Wi-Fi, without the reMarkable app. Turning '
+                     'it on erases the tablet once, so back it up first.').classes('sm-secondary text-sm')
+            ui.button('Set Up…', on_click=lambda: dialog.submit('tablet')).props('flat rounded no-caps') \
+                .classes('sm-tinted self-start')
+        with ui.row().classes('w-full justify-end'):
+            ui.button('Done', on_click=lambda: dialog.submit(None)).props('flat no-caps')
+    answer = await ask(dialog)
+    if answer == 'app':
+        desktop.open_remarkable()
+        ui.notify('Opening the reMarkable app. Now start Screen Share on the tablet and click Accept.', multi_line=True)
+    elif answer == 'tablet':
+        await connect_tablet()
+
+
 async def connect_tablet() -> None:
     with ui.dialog() as dialog, ui.card().classes('sm-settings w-full max-w-lg p-5 gap-3'):
         ui.label('Connect your reMarkable').classes('text-[22px] font-bold')
+        ui.label('This is for Developer Mode only. To just see your writing live, Screen Share is easier: the '
+                 'reMarkable panel › Go Live….').classes('sm-live-hint text-sm')
         ui.markdown(TABLET_STEPS).classes('sm-steps text-sm')
         address = ui.input('Address', value=tablet.USB).props('outlined dense').classes('w-full')
         password = ui.input('Password (from step 3)', password=True, password_toggle_button=True) \
@@ -1019,73 +1115,98 @@ class PartPage:
                     self.live_hint_text = ui.label().classes('grow')
                     self.open_app = ui.button('Open App', on_click=self.open_remarkable_app) \
                         .props('flat dense no-caps').classes('sm-tinted')
-                    self.go_live = ui.button('Go Live…', on_click=connect_tablet).props('flat dense no-caps') \
-                        .classes('sm-tinted').tooltip('See every stroke as you write: connect the tablet itself')
+                    self.restore = ui.button('Restore', on_click=screen_share.restore) \
+                        .props('flat dense no-caps').classes('sm-tinted')
+                    self.go_live = ui.button('Go Live…', on_click=go_live).props('flat dense no-caps') \
+                        .classes('sm-tinted').tooltip('See your writing as you write')
             with ui.column().classes('sm-side-empty w-full items-center text-center gap-2') as self.live_empty:
                 ui.icon('sym_r_stylus_note').classes('sm-empty-icon')
                 ui.label('Your reMarkable, live').classes('text-[17px] font-semibold')
                 ui.label('Install the reMarkable app on this computer to see the page you write on here, or connect '
                          'the tablet itself.').classes('sm-secondary text-sm')
-                ui.button('Connect Tablet…', on_click=connect_tablet).props('unelevated rounded no-caps')
+                ui.button('Go Live…', on_click=go_live).props('unelevated rounded no-caps')
             with ui.column().classes('sm-kept w-full gap-2'):
                 self.kept_pages()
+        self.mode = ''  # what the live sheet shows: 'screen' (Screen Share), 'page' (a saved page) or ''
         handlers = {'status': self.show_live, 'page': self.show_live, 'ink': self.live.ink}
         for kind, handler in handlers.items():
             tablet.listeners[kind].add(handler)
         live_listeners.add(self.show_live)
+        frame_listeners.add(self.show_frame)
 
         def forget() -> None:
             for kind, handler in handlers.items():
                 tablet.listeners[kind].discard(handler)
             live_listeners.discard(self.show_live)
+            frame_listeners.discard(self.show_frame)
 
         ui.context.client.on_delete(forget)
         ui.timer(30, self.show_live)  # so "2 min ago" stays right
         self.show_live()
 
+    def show_frame(self) -> None:
+        if self.mode == 'screen':
+            self.live.show(screen_url())
+
     def show_live(self) -> None:
-        """The panel shows the tablet live, or the page written on last, or how to start."""
+        """The panel shows the tablet live (connected, or through Screen Share), or the page written on last, or how
+        to start."""
         page = live_page()
         connected = tablet.state['connected']
+        sharing = screen_share.state['on'] and not connected
+        minimized = sharing and screen_share.state['minimized']
         app_installed = remarkable.DESKTOP.is_dir()
-        anything = connected or bool(page) or app_installed or tablet.configured()
+        anything = connected or sharing or bool(page) or app_installed or tablet.configured()
         self.live_empty.set_visibility(not anything)
         self.live_area.set_visibility(anything)
-        if connected:
+        if connected or (sharing and not minimized):
             pill, state = 'Live', 'live'
-        elif live_state['app']:
+        elif live_state['app'] and not minimized:
             pill, state = 'Synced', 'sync'
         else:
             pill, state = 'Paused', 'off'
         self.live_pill.set_text(pill if anything else '')
         self.live_pill.classes(replace=f'sm-pill sm-pill-{state}' if anything else 'sm-pill')
-        if page:
+        frame = bool(screen_share.jpeg())
+        if sharing:
+            self.mode = 'screen'
+            self.live_title.set_text('Screen Share')
+            self.live_when.set_text('Minimized' if minimized else 'Live from your tablet')
+            self.live.show(screen_url() if frame else '', '' if frame else 'Waiting for your tablet’s screen…')
+        elif page:
+            self.mode = 'page'
             pages = f' of {page["pages"]}' if page.get('pages') else ''
             self.live_title.set_text(f'{page["name"]} · Page {page["n"]}{pages}')
             self.live_when.set_text('' if connected else f'Edited {ago(page["changed"])}')
             self.live.show(live_url(page), 'Nothing written on this page yet' if page.get('empty') else '')
         else:
+            self.mode = ''
             blank = ('Open a notebook on your tablet' if tablet.state['ready'] else 'Getting your notebooks…') \
                 if connected else 'No handwritten notebook yet'
             self.live_title.set_text(blank)
             self.live_when.set_text('')
             self.live.show('', blank)
-        self.live_actions.set_visibility(bool(page))
-        self.make_digital.set_visibility(bool(page) and not page.get('empty'))
+        self.live_actions.set_visibility(sharing or bool(page))
+        self.make_digital.set_visibility(frame if sharing else bool(page) and not page.get('empty'))
         kept = remarkable.linked(self.path)
-        self.keep_live.set_visibility(bool(page) and (not kept or kept['doc'] != page['doc']))
-        if connected:
+        self.keep_live.set_visibility(not sharing and bool(page) and (not kept or kept['doc'] != page['doc']))
+        if connected or (sharing and not minimized):
             hint = ''
+        elif minimized:
+            hint = 'The Screen Share window is minimized, so StudyMap can’t see it. Restore it: it can stay behind ' \
+                   'other windows.'
         elif live_state['app']:
-            hint = 'New writing comes in a few seconds after you write, through the reMarkable app.'
+            hint = 'New writing comes in a few seconds after you write. To see it as you write, use Screen Share.'
         elif app_installed:
             hint = 'The reMarkable app is closed, so new writing can’t come in.'
         else:
             hint = 'Waiting for your tablet: plug it in or wake it up.'
         self.live_hint.set_visibility(bool(hint))
         self.live_hint_text.set_text(hint)
-        self.open_app.set_visibility(not connected and not live_state['app'] and desktop.remarkable_app() is not None)
-        self.go_live.set_visibility(not connected and live_state['app'] and not tablet.configured())
+        self.open_app.set_visibility(not connected and not sharing and not live_state['app']
+                                     and desktop.remarkable_app() is not None)
+        self.restore.set_visibility(minimized)
+        self.go_live.set_visibility(not connected and not sharing and live_state['app'])
 
     async def open_remarkable_app(self) -> None:
         if not desktop.open_remarkable():
@@ -1097,7 +1218,18 @@ class PartPage:
                   multi_line=True)
 
     async def digital_live(self) -> None:
-        """Make Digital on the page shown live."""
+        """Make Digital on what the live sheet shows."""
+        if self.mode == 'screen':
+            screen = screen_share.picture()
+            if screen is None:
+                return
+            picture = storage.APP_FOLDER / 'live' / 'screen.png'
+            picture.parent.mkdir(parents=True, exist_ok=True)
+            await run.io_bound(screen.save, picture)
+            await self.assistant.make_digital(
+                'what is on my reMarkable’s screen right now (a picture of the tablet’s screen: leave out its own '
+                'buttons and menus)', 'the reMarkable screen', picture, screen_url())
+            return
         page, root = live_page(), live_root()
         if not page:
             return
@@ -1112,11 +1244,18 @@ class PartPage:
         picture = storage.APP_FOLDER / 'live' / f'{page["page"]}.png'
         picture.parent.mkdir(parents=True, exist_ok=True)
         await run.io_bound(remarkable.page_png, lines, paper, picture)
-        await self.assistant.make_digital(page['n'], page['name'], picture, live_url(page))
+        await self.assistant.make_digital(f'page {page["n"]} of my handwritten reMarkable notebook “{page["name"]}”',
+                                          f'page {page["n"]} of “{page["name"]}”', picture, live_url(page))
 
     async def open_live_page(self) -> None:
-        page = live_page()
-        if page and await self.view_pages([{'url': live_url(page), 'title': f'{page["name"]} · Page {page["n"]}'}], 0):
+        if self.mode == 'screen':
+            shown = [{'url': screen_url(), 'title': 'Screen Share'}]
+        elif self.mode == 'page':
+            page = live_page()
+            shown = [{'url': live_url(page), 'title': f'{page["name"]} · Page {page["n"]}'}] if page else []
+        else:
+            shown = []
+        if shown and await self.view_pages(shown, 0):
             await self.digital_live()
 
     @ui.refreshable_method
@@ -1237,8 +1376,9 @@ class PartPage:
         chosen = await self.view_pages(items, next((n for n, item in enumerate(kept) if item['id'] == page['id']), 0))
         if chosen:
             item = chosen['page']
-            await self.assistant.make_digital(item['n'], name, remarkable.page_file(self.path, item['id'], '.png'),
-                                              chosen['url'])
+            await self.assistant.make_digital(f'page {item["n"]} of my handwritten reMarkable notebook “{name}”',
+                                              f'page {item["n"]} of “{name}”',
+                                              remarkable.page_file(self.path, item['id'], '.png'), chosen['url'])
 
     # ---------- photos and files ----------
 

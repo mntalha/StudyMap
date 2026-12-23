@@ -98,12 +98,17 @@ Write on the tablet as usual. The **reMarkable** panel, on the right of every pa
 and follows you as you write.
 
 ```
- Without Developer Mode   tablet → reMarkable cloud → reMarkable app on this computer → StudyMap   when the app syncs
- With Developer Mode      tablet → USB cable or Wi-Fi → StudyMap                                live, every stroke
+ Screen Share (easiest)   tablet → reMarkable app's Screen Share window → StudyMap                 live, as you write
+ Synced                   tablet → reMarkable cloud → reMarkable app on this computer → StudyMap   when the app syncs
+ Developer Mode           tablet → USB cable or Wi-Fi → StudyMap                                live, every stroke
 ```
 
-The dot at the top says how it comes in: **Live** (the tablet itself), **Synced** (through the reMarkable app, a few
-seconds after you write) or **Paused** (the reMarkable app is closed: tap **Open App**).
+**Screen Share, to see your writing live:** open the reMarkable app on this computer; on the tablet, open a notebook,
+then **Share** › **Present with Screen Share**; click **Accept** in the reMarkable app. The panel shows your tablet
+live. Keep the Screen Share window open (not minimized); it can be small, or on another screen.
+
+The dot at the top says how it comes in: **Live** (Screen Share, or the tablet itself), **Synced** (through the
+reMarkable app, a few seconds after you write) or **Paused** (the reMarkable app is closed: tap **Open App**).
 
 1. **Make Digital** has the AI write the page into the notes, with your drawings as clean figures. Check what it
    wrote: it can misread handwriting, and the stronger models (top of the chat) read better. Tap the page to see it large.
@@ -185,6 +190,7 @@ variable, if set, wins over the chosen folder.
 | `remarkable.py` | reMarkable notebooks: reads them, draws their pages, keeps a notebook's pages in a part |
 | `tablet.py` | the tablet with Developer Mode: connecting, copying its notebooks, and the pen as you write |
 | `live_page.py`, `static/live.js` | the page you are writing on, live |
+| `screen_share.py` | your tablet's screen, copied from the reMarkable app's Screen Share window |
 | `storage.py` | folders and files, and which folder your notes are in |
 | `static/` | the look (CSS, the Inter font), the app icon, and a small browser helper for "explain more" |
 | `flow/` | Vue Flow, bundled into one file (licenses in `flow/LICENSES.txt`) |

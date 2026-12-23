@@ -74,8 +74,9 @@ def _explain(error: Exception) -> str:
     if isinstance(error, asyncssh.PermissionDenied):
         return 'The tablet said no: check the password (Settings › General › Help › About › Copyrights and licenses).'
     if isinstance(error, (OSError, asyncio.TimeoutError)):
-        return ('Could not reach the tablet. Is Developer Mode on, the tablet awake, and the USB cable plugged in? '
-                f'({error})')
+        detail = f' ({error})' if str(error) else ''
+        return ('Could not reach the tablet. This needs Developer Mode on the tablet, the tablet awake and the USB '
+                f'cable plugged in.{detail} Without Developer Mode, use Screen Share to see your writing live.')
     return str(error)
 
 

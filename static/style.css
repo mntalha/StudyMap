@@ -992,6 +992,16 @@ body {
   color: var(--sm-tertiary);
 }
 .sm-live-title { font-size: 15px; font-weight: 600; min-width: 0; }
+.sm-option { padding: 14px 16px; border-radius: 16px; background: var(--sm-fill); }
+.sm-tag {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(52, 199, 89, 0.14);
+  color: #248a3d;
+  font-size: 12px;
+  font-weight: 600;
+}
+.sm-tag-gray { background: rgba(0, 0, 0, 0.06); color: var(--sm-secondary); }
 .sm-live-hint {
   padding: 8px 8px 8px 12px;
   border-radius: 12px;
