@@ -1,0 +1,5 @@
+nicegui>=4.2
+markdown2>=2.5
+latex2mathml>=3.81
+microsoft-copilot-sdk>=2.0.16
+pywebview>=6.2
