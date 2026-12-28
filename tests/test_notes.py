@@ -53,3 +53,19 @@ def test_excerpt_is_plain_text_without_hidden_explanations():
     assert notes.excerpt(text) == 'Attention Each token looks at the others. uses softmax'
     assert notes.excerpt('**Pre-norm**: first') == 'Pre-norm: first'
     assert notes.excerpt('word ' * 100, size=20) == 'word word word word…'
+
+
+def test_a_step_section_is_added_replaced_and_removed():
+    text = 'Adds where each token sits.\n\n- **Code:** `x + pe`\n'
+    text = notes.with_section(text, 'Step 2 · the sine', 'pos 0 is all zeros')
+    assert text.endswith('### Step 2 · the sine\npos 0 is all zeros\n')
+    text = notes.with_section(text, 'Step 3 · add', 'same shape')
+    text = notes.with_section(text, 'Step 2 · the sine', 'even dims: sin\nodd dims: cos')
+    assert notes.section(text, 'Step 2 · the sine') == 'even dims: sin\nodd dims: cos'
+    assert notes.section(text, 'Step 3 · add') == 'same shape'
+    text = notes.with_section(text, 'Step 2 · the sine', '')
+    assert notes.section(text, 'Step 2 · the sine') == '' and text.startswith('Adds where each token sits.')
+    assert notes.with_section('', 'Step 1 · x', '') == ''
+    top, steps = notes.above_steps(text)
+    assert top.startswith('Adds where') and top.endswith('`x + pe`') and steps.startswith('### Step 3 · add')
+    assert notes.above_steps('### Step 1 · x\nhi\n') == ('', '### Step 1 · x\nhi')

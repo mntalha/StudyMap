@@ -53,9 +53,9 @@ The window shows the app with Microsoft Edge WebView2 (part of Windows), just li
 | Start from a whole model | Library → **Ready-made**: GPT, ViT, small CNN, a Transformer or ResNet block from the inside. |
 | Connect blocks | Drag from the dot on the right of one block to the dot on the left of the next. |
 | Check the shapes | Lines turn **green** when the shapes fit, **red** (and the block gets a ⚑ flag) when they don't. The top bar says how many problems there are; tap it to jump to the first one. Tap a line to see why. |
-| Change a block | Tap it. The panel on the right has its name, type and settings (like `heads` or `kernel`), its input and output shapes, and the notes of its part. |
+| Change a block | Tap it. The panel on the right has its name, type and settings (like `heads` or `kernel`), its input and output shapes, and **My notes**: write right there (the pencil changes them). They are the notes of the block's part. |
 | Go deeper | Double-click a block, or tap **Open**. Each block is a part with its own notes, files and board. To go back, use **‹** on the board or the path above the title: you land where you were, with the block selected. |
-| See the big picture or the details | Each block shows its input and output shapes. Zoom out: big names and shapes. Zoom in: hints, the start of each block's notes, a small picture of its own board, and the shape on each line. |
+| See the big picture or the details | Each block shows what matters about it, even zoomed out: “×12 layers · 12 heads · width 768 · MLP 3,072”, “16×16 patches”, “64 filters 3×3”. And its input and output shapes (after a run, the real ones). Zoom in: hints, the start of each block's notes, a small picture of its own board. |
 | Group blocks | Add a **Frame** (toolbar) and drag blocks into it; they move with it. Give it a name and a repeat count (×12). |
 | Name a part of an image | Drop a Frame on the image. It moves with the image and opens a part, like a block. |
 | Add notes on the board | The note button in the toolbar, then double-click the note to write (Markdown and math). |
@@ -82,20 +82,27 @@ that ran get a blue dot.
  [ ▶ Run ] [ Step by Step ]  Run A · “The cat sat on the” · loss 4.68 [Forward|Backward]  [ GPT-2 ▾ ] [ ⬡ StudyMap ▾ ]
 
  Step by Step                                               vs. Run A ▾   ▶ Run
-  Sample      [ The cat sat on the                ]
-     ↓
-  Transformer block                 ‹ Layer 1 of 12 ›   Code   ▶ Run
-   IN (1, 5, 768) ▦   →   OUT (1, 5, 768) ▦   12% changed since Run A
-   Backward · ∂loss/∂out ▦        its weights: qkv ▬▬▬  fc ▬▬  …
-   Inside, step by step
-    ·  its sizes              B = 1 · T = 5 · d = 768 · h = 12
-    1  normalize each token   a = F.layer_norm(x, …)              a (1, 5, 768) ▦   ∂loss/∂a ▦
-    …
+ (1 Text) (2 Tokenizer) (3 Token embedding) (4 Positional encoding) (5 Transformer block ✎) (6 LayerNorm) …
+ ┌ A · Whole model ┐ ┌ B · Inside the block ┐ ┌ C · Inside attention · 12 heads ┐ ┌ D · Inside feed-forward ┐
+ │ 3 Token embed.  │ │ 1 normalize each token│ │ Head 1   Head 2   Head 3   Head 4│ │ LayerNorm               │
+ │   ↓ (1, 5, 768) │ │ 2 queries, keys, values│ │ Q K V    Q K V    …   +8 more │ │ Linear W_in 768 → 3072  │
+ │ 5 Transformer   │ │   (1, 12, 5, 64)      │ │ Q·Kᵀ÷√64 Mask Softmax  ▦ (real)│ │ GELU                    │
+ │   ×12 · 12 heads│ │ 3 how well each token…│ │ × V                            │ │ Linear W_out 3072 → 768 │
+ └─────────────────┘ └───────────────────────┘ │ Concat heads → 768 · Linear W_o│ └─────────────────────────┘
+ 5.4 · where each token looks (rows sum to 1)                 ‹ Layer 1 of 12 ›   Code   ▶ Run
+   att = scores.softmax(dim=-1)        att (1, 12, 5, 5) ▦     ∂loss/∂att ▦
+   ✎ My notes on this step: Rows sum to 1: each token spreads its attention.
+ ← Back                                  Step 22 of 40                                  Next →
 ```
 
-- **Step by Step** (above the board, or **Run This Part** on a block): the sample, then every block in order, with
-  what goes in, what comes out and the steps inside it, each with its real numbers. A Transformer block runs 12 times;
-  ‹ › go through its layers. **Run** on a block runs it (and what feeds it) again and marks what changed.
+- **Step by Step** (above the board, or **Run This Part** on a block) walks through the model like a drawn explainer.
+  The numbered strip at the top is every block in the order it runs. **A** is the whole model, top to bottom, with each
+  block's settings and the shape between blocks; **B** is inside the block you are on: the steps of its code, each with
+  the shape it makes; for a Transformer block, **C** draws its attention head by head (with each head's real attention
+  after a run) and **D** its feed-forward. Tap any box to go to that step. Below: the step itself, with its code and
+  real numbers (and gradients), and **your notes on it**. **Back** and **Next** go through every block and every step
+  inside it. A Transformer block runs 12 times; ‹ › go through its layers. **Run** runs the block (and what feeds it)
+  again and marks what changed.
 - **Loss and backpropagation.** A board with a loss block (Cross-entropy, Detection loss, or any block named “… loss”)
   also goes **backward**: every value gets its gradient (how the loss changes with it), and every weight its gradient
   size. **Backward** (above the board) shows the gradients on the blocks. In the loss, positions without an answer get
@@ -235,7 +242,7 @@ StudyMap/
   transformer/
     part.json            the name
     board.json           the board: blocks, lines, notes, images, frames
-    notes.md             your notes
+    notes.md             your notes (a block's notes on its steps: under “### Step 3 · …”)
     files/               photos, PDFs, HTML figures, code
     handwriting/         pictures of the pages of the reMarkable notebook kept here
     parts/transformer-block/   one block of the board, with the same layout inside

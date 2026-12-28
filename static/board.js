@@ -210,6 +210,10 @@ export default {
         .map(([name, value]) => `${name.replace(/_/g, " ")} ${value}`)
         .join(" · ");
     },
+    sameWords(a, b) {
+      const plain = (text) => String(text || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+      return plain(a) === plain(b) || plain(b).includes(plain(a));
+    },
     onImage(node) {
       // a frame drawn on an image names a part of it: its name sits inside, small
       const graphNode = this.flow.findNode(node.id);
@@ -767,18 +771,21 @@ export default {
             <div v-else class="fl-layer" :class="layerClass(node)">
               <div class="fl-caption">
                 <span class="material-symbols-rounded fl-icon">{{ spec(node).icon }}</span>
-                <span class="fl-caption-text">{{ spec(node).caption }}</span>
+                <span v-if="!sameWords(spec(node).caption, node.data.name)" class="fl-caption-text">{{ spec(node).caption }}</span>
                 <span v-if="info(node).error" class="material-symbols-rounded fl-flag">flag</span>
                 <span v-else-if="info(node).shape && !info(node).warning" class="material-symbols-rounded fl-tick">check_circle</span>
               </div>
               <div class="fl-name">{{ node.data.name }}</div>
+              <div v-if="(info(node).facts || []).length" class="fl-facts">
+                <span v-for="fact in info(node).facts" :key="fact" class="fl-fact">{{ fact }}</span>
+              </div>
               <div v-if="info(node).sample" class="fl-sample" :title="'The sample that goes in: ' + info(node).sample.text">
                 <img v-if="info(node).sample.img" :src="info(node).sample.img" draggable="false" alt="" />
                 <span v-else>{{ info(node).sample.text }}</span>
               </div>
               <div class="fl-hint">{{ spec(node).hint }}</div>
-              <div v-if="paramText(node)" class="fl-params">{{ paramText(node) }}</div>
-              <div v-if="info(node).shape || (info(node).inputs || []).length" class="fl-io">
+              <div v-if="paramText(node) && !(info(node).facts || []).length" class="fl-params">{{ paramText(node) }}</div>
+              <div v-if="!(info(node).run && !info(node).run.error) && ((info(node).shape && info(node).shape !== 'text') || (info(node).inputs || []).length)" class="fl-io">
                 <div v-for="(shape, n) in info(node).inputs || []" :key="'in' + n" class="fl-io-row fl-io-in">
                   <span class="fl-io-key">in</span><span class="fl-io-val">{{ shape }}</span>
                 </div>

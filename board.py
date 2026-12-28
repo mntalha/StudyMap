@@ -93,7 +93,15 @@ def clean_board(raw) -> dict | None:
         if node['type'] in {'image', 'html', 'file'} and not str(node['data'].get('url', '')).startswith('/files/'):
             continue  # files on a board always come from a part's files/ folder
         nodes.append({key: node[key] for key in NODE_KEYS if node.get(key) is not None})
-    ids = {node['id'] for node in nodes}
+    ids, every = set(), {node['id'] for node in nodes}
+    for node in nodes:  # two items with one id would act as one: the later one gets its own
+        if node['id'] in ids:
+            base, number = node['id'], 2
+            while f'{base}-{number}' in every:
+                number += 1
+            node['id'] = f'{base}-{number}'
+            every.add(node['id'])
+        ids.add(node['id'])
     for node in nodes:
         if node.get('parentNode') not in ids:
             node.pop('parentNode', None)

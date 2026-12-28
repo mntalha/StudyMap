@@ -34,7 +34,7 @@ import storage
 import tablet
 from assistant import AssistantPanel
 from board import Board, clean_board, logic, preview_svg, typed
-from lab import LabPanel
+from lab import LabPanel, notes_box
 from live_page import LivePage
 
 HOST = '127.0.0.1'  # this computer only; README.md explains how to open it on your phone
@@ -1054,19 +1054,26 @@ class PartPage:
         self.status_view.set_content(''.join(rows))
 
     def part_preview(self, name: str) -> None:
-        """What the block's own part holds, so its notes and photos show right here."""
+        """What the block's own part holds: its notes, written right here (they live in the part's notes.md), and its
+        photos."""
         child = self.child(name)
-        text = storage.read_notes(child) if storage.exists(child) else ''
-        images = [file for file in storage.files(child) if storage.kind(file) == 'image'][:6]
-        if text.strip():
-            ui.html(notes.render(text, f'/files/{child}/')).classes('sm-notes nicegui-markdown sm-panel-notes w-full')
+        images = [file for file in storage.files(child) if storage.kind(file) == 'image'][:6] \
+            if storage.exists(child) else []
+        notes_box(lambda: storage.read_notes(child) if storage.exists(child) else '',
+                  lambda text: self.save_block_notes(child, name, text), f'/files/{child}/', 'My notes',
+                  'Write what you learn about this block…')
         if images:
             with ui.element('div').classes('sm-panel-photos w-full'):
                 for file in images:
                     ui.image(file_url(child, file)).props('ratio=1 fit=cover')
-        if not text.strip() and not images:
-            ui.label('Nothing inside yet. Open it to write notes, add photos, or build its own board.') \
-                .classes('sm-tertiary text-[13px] leading-snug')
+
+    def save_block_notes(self, child: str, name: str, text: str) -> None:
+        if text == (storage.read_notes(child) if storage.exists(child) else ''):
+            return
+        storage.ensure_part(child, name)
+        storage.write_notes(child, text)
+        self.status = self.check()  # the block shows the start of its notes
+        self.board.set_status(self.status)
 
     # ---------- notes: one note on the board, kept in notes.md (which the AI and Make Digital write too) ----------
 

@@ -95,6 +95,26 @@ def test_step_by_step_splits_a_transformer_block_at_its_numbered_comments_with_e
     assert list(heads) == ['q', 'k', 'v'] and heads['q']['shape'] == [1, 2, 4, 4]  # (B, h, T, d/h), after the split
 
 
+def test_the_walk_goes_through_each_block_then_its_steps_and_the_drawings_point_at_them():
+    board = layers._chain([('tensor', 'In', {'shape': '(B, 4, 8)'}),
+                           ('transformer', 'Block', {'heads': 2, 'mlp_ratio': 4, 'repeat': 2, 'causal': 'yes'})])
+    record = {'result': runner.run(job(board), lambda text: None)}
+    stops = lab.tour_stops(board, record)
+    assert stops[0] == ('n0', None) and stops[stops.index(('n1', None)) + 1:] == [('n1', n) for n in range(10)]
+    node, block = lab.graph(board)[0]['n1'], record['result']['nodes']['n1']
+    found = lab.block_steps(node, record)
+    at = lab.inside_steps(node, found, lab.INSIDE_ATTENTION)
+    assert found[at['softmax']]['title'].startswith('where each token looks')
+    assert found[lab.inside_steps(node, found, lab.INSIDE_FFN)['widen']]['title'].startswith('feed-forward')
+    looked = next(value for _, value in lab.step_values(block, 0, found[at['softmax']]) if value['kind'] == 'grid')
+    assert len(lab.head_pictures(looked)) == 2  # where each head looked
+    assert lab.facts(node, '(B, 4, 8)') == ['×2 layers', '2 heads', 'width 8', 'MLP 32', 'masked']
+    linear = {'id': 'l', 'data': {'kind': 'linear', 'name': 'Projector', 'params': {'out_features': 512}}}
+    assert lab.facts(linear) == ['→ 512']
+    assert lab.facts({**linear, 'data': {**linear['data'], 'name': 'Linear 512'}}) == []  # its name says it
+    assert lab.inside_steps({**node, 'data': {**node['data'], 'code': 'def f(x): ...'}}, found, lab.INSIDE_FFN) == {}
+
+
 def vision_language_board() -> dict:
     return layers._graph([('img', 'image', 'Image', 0, 0, {'height': 32, 'width': 32}),
                           ('patch', 'patch_embed', 'Patches', 300, 0, {'patch': 16, 'dim': 16}),

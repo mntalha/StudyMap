@@ -46,6 +46,15 @@ def test_only_board_things_are_saved():
     assert clean_board(None) is None
 
 
+def test_two_items_with_one_id_get_their_own():
+    raw = {'nodes': [layer('ppo', 'PPO loss'), {'id': 'ppo', 'type': 'note', 'position': {'x': 0, 'y': 0},
+                                                 'data': {'text': 'PPO in one line'}}, layer('ppo-2', 'Other')],
+           'edges': [{'id': 'e1', 'source': 'ppo-2', 'target': 'ppo'}]}
+    board = clean_board(raw)
+    assert [node['id'] for node in board['nodes']] == ['ppo', 'ppo-3', 'ppo-2']
+    assert board['edges'][0]['target'] == 'ppo'  # the connection stays on the first
+
+
 def test_moving_a_block_needs_no_new_check_but_renaming_does():
     board = {'nodes': [layer('a', 'Linear')], 'edges': []}
     moved = {'nodes': [layer('a', 'Linear', x=500)], 'edges': []}

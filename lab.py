@@ -4,8 +4,8 @@ The sample is on the board's input block (a sentence, or a photo). ▶ Run (abov
 runner.py, which runs every block's PyTorch code in a process of its own, on the GPU, in the Python environment you
 picked (envs.py). This file starts that process, keeps each part's runs (A, B, C…), draws their numbers as pictures,
 compares two runs, and shows it all: the run bar, a block's numbers on the board and in the inspector, the Step by Step
-sheet (every block in order, with the steps inside it), the "Look Inside" sheet (Code: the value after every line, and
-editing it), and the Compare sheet.
+sheet (the model as drawings A–D, walked step by step with Back and Next, with your notes on each step), the "Look
+Inside" sheet (Code: the value after every line, and editing it), and the Compare sheet.
 """
 import ast
 import asyncio
@@ -31,6 +31,7 @@ from pygments.lexers import PythonLexer
 import envs
 import gates
 import layers
+import notes
 import storage
 
 HERE = Path(__file__).parent
@@ -193,6 +194,59 @@ def graph(board: dict) -> tuple[dict, list[tuple[str, str]], list[str]]:
 def params(node: dict) -> dict:
     data = node['data']
     return {**layers.LAYERS[data['kind']].params, **data.get('params', {})}
+
+
+def facts(node: dict, shape: str = '') -> list[str]:
+    """The settings that matter, in a few words, for the block on the board: “×12 layers”, “12 heads”, “width 768”.
+    shape: its checked output shape, for sizes set to auto."""
+    p, kind = params(node), node['data']['kind']
+    sizes = layers.parse_shape(shape) if shape.startswith('(') else ()
+    width = p.get('dim') if isinstance(p.get('dim'), int) else sizes[-1] if sizes and isinstance(sizes[-1], int) else None
+
+    def number(value) -> str:
+        return f'{value:,}' if isinstance(value, int) else str(value)
+
+    found = []
+    if kind == 'transformer':
+        found = [f'×{p["repeat"]} layers' if p.get('repeat', 1) != 1 else '1 layer', f'{p["heads"]} heads']
+        if width:
+            found += [f'width {number(width)}', f'MLP {number(width * p.get("mlp_ratio", 4))}']
+        found += ['masked'] if p.get('causal') == 'yes' else []
+    elif kind == 'mha':
+        found = [f'{p["heads"]} heads'] + ([f'width {number(width)}'] if width else []) + \
+            (['masked'] if p.get('causal') == 'yes' else [])
+    elif kind == 'embedding':
+        found = [f'{number(p["vocab"])} tokens × {number(p["dim"])}']
+    elif kind == 'patch_embed':
+        found = [f'{p["patch"]}×{p["patch"]} patches', f'width {number(p["dim"])}']
+    elif kind == 'conv2d':
+        found = [f'{p["out_channels"]} filters {p["kernel"]}×{p["kernel"]}'] + \
+            ([f'stride {p["stride"]}'] if p.get('stride', 1) != 1 else [])
+    elif kind == 'linear':
+        found = [f'→ {number(p["out_features"])}']
+    elif kind == 'ffn' and width:
+        found = [f'{number(width)} → {number(p["hidden"])} → {number(width)}']
+    elif kind == 'lm_head':
+        found = [f'{number(p["vocab"])} scores']
+    elif kind == 'classifier':
+        found = [f'{number(p["classes"])} classes']
+    elif kind in {'det_tokens', 'take_last'}:
+        found = [f'{p["count"]} queries' if kind == 'det_tokens' else f'last {p["count"]}']
+    elif kind == 'positional':
+        found = [str(p.get('type', 'sine'))]
+    elif kind == 'image':
+        found = [f'{p["height"]}×{p["width"]}', f'{p["channels"]} channel' + ('s' if p['channels'] != 1 else '')]
+    elif kind == 'maxpool':
+        found = [f'{p["kernel"]}×{p["kernel"]}']
+    elif kind == 'cross_entropy' and str(p.get('target', 'auto')) != 'auto':
+        found = [f'target {p["target"]}']
+    def numbers(text: str) -> set[str]:
+        return set(re.findall(r'\d+', text.replace(',', '')))
+
+    named = numbers(str(node['data'].get('name', '')))
+    if kind in {'linear', 'lm_head', 'classifier', 'det_tokens', 'take_last'}:  # “Linear 512”: no “→ 512”
+        found = [fact for fact in found if not numbers(fact) <= named]
+    return found
 
 
 def trained_fit(board: dict) -> dict | None:
@@ -391,14 +445,15 @@ def percent(value: float) -> str:
 
 
 def view_html(view: dict | None, width: int = 360, height: int = 220, scale=None, rows: bool = True,
-              compact: bool = False) -> str:
+              compact: bool = False, shape: bool = True) -> str:
     """A value as HTML: its shape, its picture (or tokens, or best guesses) and a few of its numbers.
-    compact: only the shape and the picture (for the inspector and Compare)."""
+    compact: only the shape and the picture (for the inspector and Compare); shape: False when it shows already."""
     if not view:
         return '<span class="lb-none">—</span>'
     kind = view.get('kind')
     parts = []
-    head = [f'<span class="lb-shape">{escape(shape_text(view))}</span>'] if view.get('shape') is not None else []
+    head = [f'<span class="lb-shape">{escape(shape_text(view))}</span>'] \
+        if shape and view.get('shape') is not None else []
     if view.get('note') and not compact:
         head.append(f'<span class="lb-note">showing {escape(view["note"])}</span>')
     if kind == 'text':
@@ -620,6 +675,85 @@ def summary_text(result: dict) -> tuple[str, list[tuple[str, float]]]:
 
 
 # ---------- on the page ----------
+
+# ----- Step by Step: the walk, and what its drawings stand for -----
+
+# which step of the built-in code each box of the attention (C) and feed-forward (D) drawings stands for
+INSIDE_ATTENTION = {'transformer': {'qkv': 2, 'scores': 3, 'softmax': 4, 'concat': 5, 'proj': 6},
+                    'mha': {'qkv': 1, 'scores': 2, 'softmax': 3, 'concat': 4, 'proj': 5}}
+INSIDE_FFN = {'transformer': {'norm': 7, 'widen': 8, 'narrow': 9}, 'ffn': {'widen': 1, 'narrow': 2}}
+
+
+def block_source(node: dict, block: dict | None) -> str:
+    """A block's code: as it ran, else its own, else the built-in code of its kind."""
+    return (block or {}).get('source') or node['data'].get('code') or default_code(node['data']['kind'])
+
+
+def block_steps(node: dict, record: dict | None) -> list[dict]:
+    """The steps inside a block (from its code), when it has more than one."""
+    block = record['result']['nodes'].get(node['id']) if record else None
+    found = steps(block_source(node, block))
+    return found if len(found) >= 2 else []
+
+
+def tour_stops(board: dict, record: dict | None) -> list[tuple[str, int | None]]:
+    """Where Back and Next go: each block in the order it runs (node id, None), then each step inside it."""
+    nodes, _, order = graph(board)
+    stops = []
+    for node_id in order:
+        stops.append((node_id, None))
+        stops += [(node_id, n) for n in range(len(block_steps(nodes[node_id], record)))]
+    return stops
+
+
+def inside_steps(node: dict, found: list[dict], table: dict) -> dict[str, int]:
+    """Which step (its index in found) each box of a drawing stands for. Only for the built-in code."""
+    if node['data'].get('code'):
+        return {}
+    index = {step['number']: n for n, step in enumerate(found)}
+    return {box: index[number] for box, number in table.get(node['data']['kind'], {}).items() if number in index}
+
+
+def head_pictures(view: dict | None, count: int = 4) -> list[str]:
+    """Where each head's tokens looked (rows: tokens, blue: where they look), from a run's (heads, T, T) values."""
+    if not view or view.get('kind') != 'grid':
+        return []
+    data = np.asarray(view['data'], np.float32)
+    return [picture({'kind': 'heat', 'data': data[n]}, 84, 84, scale=(0.0, 1.0))['url']
+            for n in range(min(count, len(data)))]
+
+
+def notes_box(read, save, files: str, title: str, placeholder: str) -> None:
+    """Notes written right where you are: shown as text (the pencil changes them), or while empty, a box to write in.
+    read() gives the text; save(text) keeps it, when you leave the box."""
+    box = ui.column().classes('w-full gap-1 sm-block-notes')
+
+    def show(editing: bool) -> None:
+        box.clear()
+        text = read()
+        with box:
+            with ui.row().classes('w-full items-center no-wrap gap-1'):
+                ui.icon('sym_r_edit_note').classes('sm-block-notes-icon')
+                ui.label(title).classes('sm-block-notes-title grow')
+                if text.strip() and not editing:
+                    ui.button(icon='sym_r_edit', on_click=lambda: show(True)) \
+                        .props('flat round dense size=sm color=primary').tooltip('Write here')
+            if text.strip() and not editing:
+                ui.html(notes.render(text, files)).classes('sm-notes nicegui-markdown sm-panel-notes w-full')
+                return
+            area = ui.textarea(value=text, placeholder=placeholder) \
+                .props('outlined autogrow dense').classes('w-full sm-block-notes-input')
+
+            def done() -> None:
+                save(area.value)
+                if area.value.strip():
+                    show(False)
+            area.on('blur', done)
+            if editing:
+                area.run_method('focus')
+
+    show(False)
+
 
 class LabPanel:
     """The run bar above a part's board, and everything that shows a run (see the module doc)."""
@@ -901,6 +1035,7 @@ class LabPanel:
             info = nodes.setdefault(node_id, {})
             for key in ('sample', 'run', 'ran'):
                 info.pop(key, None)
+            info['facts'] = facts(node, info.get('shape', ''))
             if text_node and node_id == text_node['id']:
                 info['sample'] = {'text': f'“{self.text}”'}
             elif node['data']['kind'] == 'image':
@@ -911,6 +1046,8 @@ class LabPanel:
             if not block:
                 continue
             info['ran'] = True
+            if node['data']['kind'] in {'text', 'image'} and not block.get('error'):
+                continue  # its sample shows already: the run would show it again
             out = block.get('output')
             gradient = backward and block.get('grad')
             if gradient:
@@ -1082,7 +1219,8 @@ class LabPanel:
                 ins = ' + '.join(shape_text(item) for item in block.get('inputs', [])) or 'the sample'
                 ui.label(f'{ins} → {shape_text(block.get("output")) or "?"}').classes('lb-shape')
                 if block.get('output'):
-                    ui.html(view_html(block['output'], 260, 80, rows=False, compact=True)).classes('w-full')
+                    ui.html(view_html(block['output'], 260, 80, rows=False, compact=True, shape=False)) \
+                        .classes('w-full')
                 if block.get('grad'):
                     ui.label('Backward · ∂loss/∂out').classes('sm-panel-caption sm-grad-name mt-1')
                     ui.html(view_html(block['grad'], 260, 70, rows=False, compact=True)).classes('w-full')
@@ -1234,10 +1372,11 @@ class LabPanel:
     # ----- Step by Step: the sample, then each block, with what happens inside it -----
 
     async def open_steps(self, focus: str | None = None, run_now: bool = False) -> None:
-        """Every block in the order it runs: what goes in, the steps inside it (its code, with the real numbers after
-        each step) and what comes out. Run again (after a change) to see what changed: it is compared with the run
-        before. focus: a block to scroll to; run_now: run first."""
-        state = {'b': None, 'layer': {}, 'focus': focus, 'open': {focus} if focus else set()}
+        """The model as a walk through drawings: A the whole model, B inside the block you are on, C inside its
+        attention (head by head), D inside its feed-forward. Below them: that step with its real numbers and code, and
+        your notes on it. Back and Next go through every block, and every step inside it.
+        focus: a block to start at; run_now: run first."""
+        state = {'b': None, 'layer': {}, 'at': (focus, None)}
         with self.host, ui.dialog().props('maximized') as dialog, ui.card().classes('sm-inside w-full p-0 gap-0'):
             with ui.row().classes('sm-sheet-bar w-full items-center no-wrap px-2 gap-2'):
                 ui.button(icon='sym_r_close', on_click=dialog.close).props('flat round')
@@ -1246,7 +1385,11 @@ class LabPanel:
                     subtitle = ui.label('').classes('sm-tertiary text-xs truncate')
                 ui.space()
                 controls = ui.row().classes('items-center no-wrap gap-2')
-            body = ui.column().classes('sm-inside-body w-full gap-0')
+            body = ui.column().classes('sm-inside-body sm-tour w-full gap-3')
+
+        def go(stop: tuple) -> None:
+            state['at'] = stop
+            draw()
 
         def draw() -> None:
             controls.clear()
@@ -1279,40 +1422,38 @@ class LabPanel:
                 self.settings(trained_fit(self.page.board_data))
                 ui.button('Run', icon='sym_r_play_arrow', on_click=lambda: again(None)) \
                     .props('unelevated rounded no-caps').classes('sm-run')
-            nodes, _, order = graph(self.page.board_data)
+            board = self.page.board_data
+            nodes, _, order = graph(board)
+            stops = tour_stops(board, record)
+            if state['at'] not in stops:
+                node_id = state['at'][0] if state['at'][0] in nodes else (order[0] if order else None)
+                state['at'] = (node_id, None)
             with body:
-                with ui.column().classes('sm-sbs-card w-full gap-2'):
-                    with ui.row().classes('w-full items-center no-wrap gap-3'):
-                        with ui.element('div').classes('sm-chip-icon fl-c-gray'):
-                            ui.icon('sym_r_input')
-                        with ui.column().classes('gap-0'):
-                            ui.label('Sample').classes('text-[17px] font-semibold')
-                            ui.label('What goes in. Change it, press Enter, and every block runs on it.') \
-                                .classes('sm-tertiary text-xs')
-                    self.sample_editor(lambda: again(None), big=True)
-                    if record and record.get('checks'):
-                        ui.label('Data check').classes('sm-sbs-key mt-1')
-                        for check in record['checks']:
-                            ui.label(check).classes('sm-gate ' + ('sm-gate-stop' if check.startswith('✋')
-                                                                  else 'sm-gate-warn'))
-                for node_id in order:
-                    ui.icon('sym_r_south').classes('sm-sbs-link')
-                    self.step_card(nodes[node_id], record, other, state, again, draw)
                 if not order:
                     ui.label('Add blocks to the board first.').classes('sm-live-hint')
-            if state['focus']:
-                ui.run_javascript(f'setTimeout(() => document.getElementById("step-{state["focus"]}")'
-                                  f'?.scrollIntoView({{block: "start", behavior: "smooth"}}), 150)')
-                state['focus'] = None
+                    return
+                node_id, sub = state['at']
+                node = nodes[node_id]
+                kind = node['data']['kind']
+                found = block_steps(node, record)
+                block = record['result']['nodes'].get(node_id) if record else None
+                repeats = len((block or {}).get('layers', []))
+                layer = min(state['layer'].get(node_id, 0), max(repeats - 1, 0))
+                self.tour_strip(order, nodes, node_id, go)
+                with ui.element('div').classes('sm-tour-drawings w-full'):
+                    self.drawing_model(order, nodes, record, node_id, go)
+                    self.drawing_inside(node, block, found, layer, sub, go)
+                    if kind in INSIDE_ATTENTION:
+                        self.drawing_attention(node, block, found, layer, sub, go)
+                    if kind in INSIDE_FFN:
+                        self.drawing_ffn(node, block, found, sub, go)
+                self.tour_detail(node, order, record, other, found, layer, repeats, sub, stops, state, go, again)
 
         async def again(node_id: str | None) -> None:
             before = self.current()
-            if node_id:
-                state['open'].add(node_id)
             record = await (self.run(part=node_id) if node_id else self.run(everything=True))
             if record and before:
                 state['b'] = before['name']  # what changed since the last run
-            state['focus'] = node_id
             if not dialog.is_deleted:
                 draw()
 
@@ -1323,81 +1464,266 @@ class LabPanel:
         await dialog
         self.sheet_progress = None
 
-    def step_card(self, node: dict, record: dict | None, other: dict | None, state: dict, again, draw) -> None:
+    # the drawings of Step by Step
+
+    def tour_strip(self, order: list[str], nodes: dict, current: str, go) -> None:
+        """The blocks in the order they run, numbered: tap one to go there. ✎ marks a block with your step notes."""
+        with ui.row().classes('sm-tour-strip w-full no-wrap gap-1'):
+            for n, node_id in enumerate(order):
+                node = nodes[node_id]
+                written = '### Step ' in self.block_notes(node)
+                with ui.row().classes('sm-tour-pill no-wrap items-center gap-1'
+                                      + (' sm-tour-on' if node_id == current else '')) \
+                        .on('click', lambda node_id=node_id: go((node_id, None))):
+                    ui.label(str(n + 1)).classes('sm-tour-num')
+                    ui.label(node['data'].get('name') or layers.LAYERS[node['data']['kind']].caption) \
+                        .classes('sm-tour-pill-name')
+                    if written:
+                        ui.icon('sym_r_edit_note').classes('sm-tour-noted').tooltip('You wrote notes on its steps')
+
+    def drawing_model(self, order: list[str], nodes: dict, record: dict | None, current: str, go) -> None:
+        """A: the whole model, top to bottom, with its settings and the shape that comes out of each block."""
+        status = self.page.status.get('nodes', {})
+        with ui.column().classes('sm-tour-drawing gap-0'):
+            ui.label('A · The whole model').classes('sm-tour-title')
+            for n, node_id in enumerate(order):
+                node = nodes[node_id]
+                spec = layers.LAYERS.get(node['data']['kind'], layers.LAYERS['custom'])
+                block = record['result']['nodes'].get(node_id) if record else None
+                designed = status.get(node_id, {}).get('shape', '')
+                with ui.row().classes('sm-tour-box w-full no-wrap items-center gap-2'
+                                      + (' sm-tour-on' if node_id == current else '')
+                                      + (' sm-tour-bad' if block and block.get('error') else '')) \
+                        .on('click', lambda node_id=node_id: go((node_id, None))):
+                    ui.label(str(n + 1)).classes('sm-tour-num')
+                    with ui.column().classes('gap-0 min-w-0'):
+                        ui.label(node['data'].get('name') or spec.caption).classes('sm-tour-name')
+                        settings = ' · '.join(facts(node, designed))
+                        if settings:
+                            ui.label(settings).classes('sm-tour-facts')
+                shape = shape_text(block.get('output')) if block and block.get('output') else designed
+                if shape and shape != 'text' and n < len(order) - 1:
+                    ui.label(f'↓ {shape}').classes('sm-tour-shape')
+
+    def drawing_inside(self, node: dict, block: dict | None, found: list[dict], layer: int, sub: int | None,
+                       go) -> None:
+        """B: inside the block you are on: its steps (from its code), each with the shape it makes."""
+        spec = layers.LAYERS.get(node['data']['kind'], layers.LAYERS['custom'])
+        name = node['data'].get('name') or spec.caption
+        code = block_source(node, block).split('\n')
+        with ui.column().classes('sm-tour-drawing gap-0'):
+            ui.label(f'B · Inside {name}').classes('sm-tour-title')
+            ins = ' + '.join(shape_text(item) for item in (block or {}).get('inputs', []) if shape_text(item))
+            if ins:
+                ui.label(f'in {ins}').classes('sm-tour-shape')
+            if not found:
+                with ui.row().classes('sm-tour-box w-full no-wrap items-center gap-2'
+                                      + (' sm-tour-on' if sub is None else '')) \
+                        .on('click', lambda: go((node['id'], None))):
+                    ui.label(spec.hint).classes('sm-tour-name')
+            for n, step in enumerate(found):
+                made = next((shape_text(value) for _, value in reversed(step_values(block, layer, step))
+                             if value.get('shape')), '')
+                title = step['title'] or code[step['lines'][0] - 1].split('#')[0].strip()
+                with ui.row().classes('sm-tour-box w-full no-wrap items-center gap-2'
+                                      + (' sm-tour-on' if n == sub else '')) \
+                        .on('click', lambda n=n: go((node['id'], n))):
+                    ui.label(str(step['number']) if step['number'] else '·').classes('sm-tour-num')
+                    with ui.column().classes('gap-0 min-w-0'):
+                        ui.label(title).classes('sm-tour-name')
+                        if made:
+                            ui.label(made).classes('sm-tour-facts sm-tour-mono')
+            out = shape_text(block.get('output')) if block and block.get('output') else ''
+            if out:
+                ui.label(f'out {out}').classes('sm-tour-shape')
+
+    @staticmethod
+    def tour_op(label: str, node_id: str, step: int | None, sub: int | None, go, extra: str = ''):
+        """One box of a drawing, going to the step inside the block it stands for."""
+        box = ui.label(label).classes('sm-tour-op' + extra + (' sm-tour-on' if step is not None and step == sub else ''))
+        if step is not None:
+            box.classes('sm-tour-link').on('click', lambda: go((node_id, step)))
+        return box
+
+    def drawing_attention(self, node: dict, block: dict | None, found: list[dict], layer: int, sub: int | None,
+                          go) -> None:
+        """C: inside attention, head by head: Q K V → Q·Kᵀ ÷ √d → mask → softmax → × V, then the heads are joined
+        and mixed by W_o. After a run, each head shows where its tokens really looked."""
+        p, kind = params(node), node['data']['kind']
+        heads = p['heads'] if isinstance(p.get('heads'), int) and p['heads'] > 0 else 1
+        width = (block or {}).get('inputs', [{}])[0].get('shape', [None])[-1] if block and block.get('inputs') else \
+            p.get('dim') if isinstance(p.get('dim'), int) else None
+        size = width // heads if isinstance(width, int) else None
+        causal = p.get('causal') == 'yes' or (p.get('causal') == 'auto' and 'text' in self.inputs())
+        at = inside_steps(node, found, INSIDE_ATTENTION)
+        looked = next((value for _, value in step_values(block, layer, found[at['softmax']])
+                       if value.get('kind') == 'grid'), None) if 'softmax' in at else None
+        pictures = head_pictures(looked)
+        shown = min(heads, 4)
+        with ui.column().classes('sm-tour-drawing gap-1'):
+            ui.label(f'C · Inside attention · {heads} heads').classes('sm-tour-title')
+            if size:
+                ui.label(f'each head works on {size} of the {width} numbers').classes('sm-tour-shape')
+            with ui.row().classes('sm-tour-heads no-wrap gap-2'):
+                for head in range(shown):
+                    with ui.column().classes('sm-tour-head gap-1'):
+                        ui.label(f'Head {head + 1}').classes('sm-tour-head-name')
+                        self.tour_op('Q  K  V', node['id'], at.get('qkv'), sub, go)
+                        self.tour_op(f'Q·Kᵀ ÷ √{size or "d"}', node['id'], at.get('scores'), sub, go)
+                        if causal:
+                            self.tour_op('Mask', node['id'], at.get('scores'), sub, go, ' sm-tour-mask')
+                        self.tour_op('Softmax', node['id'], at.get('softmax'), sub, go)
+                        if head < len(pictures):
+                            ui.html(f'<img class="sm-tour-att" src="{pictures[head]}" alt="" '
+                                    f'title="Head {head + 1}: each row is a token, the blue where it looks">')
+                        self.tour_op('× V', node['id'], at.get('concat'), sub, go)
+                if heads > shown:
+                    ui.label(f'+{heads - shown} more heads').classes('sm-tour-more')
+            self.tour_op(f'Concat heads → {width}' if width else 'Concat heads', node['id'], at.get('concat'), sub,
+                         go, ' sm-tour-wide')
+            self.tour_op('Linear W_o' + (' + add back' if kind == 'transformer' else ''), node['id'], at.get('proj'),
+                         sub, go, ' sm-tour-wide')
+
+    def drawing_ffn(self, node: dict, block: dict | None, found: list[dict], sub: int | None, go) -> None:
+        """D: inside the feed-forward: each token on its own, made wider, through GELU, and back."""
+        p, kind = params(node), node['data']['kind']
+        width = (block or {}).get('inputs', [{}])[0].get('shape', [None])[-1] if block and block.get('inputs') else \
+            p.get('dim') if isinstance(p.get('dim'), int) else None
+        hidden = p.get('hidden') if kind == 'ffn' else \
+            width * p['mlp_ratio'] if isinstance(width, int) and isinstance(p.get('mlp_ratio'), (int, float)) else None
+        hidden = int(hidden) if isinstance(hidden, (int, float)) else None
+        at = inside_steps(node, found, INSIDE_FFN)
+        with ui.column().classes('sm-tour-drawing gap-1'):
+            ui.label('D · Inside feed-forward').classes('sm-tour-title')
+            ui.label('each token on its own').classes('sm-tour-shape')
+            if kind == 'transformer':
+                self.tour_op('LayerNorm', node['id'], at.get('norm'), sub, go, ' sm-tour-wide')
+            self.tour_op(f'Linear W_in  {width} → {hidden}' if width and hidden else 'Linear W_in (wider)',
+                         node['id'], at.get('widen'), sub, go, ' sm-tour-wide')
+            self.tour_op('GELU', node['id'], at.get('widen'), sub, go, ' sm-tour-wide')
+            self.tour_op(f'Linear W_out  {hidden} → {width}' if width and hidden else 'Linear W_out (back)',
+                         node['id'], at.get('narrow'), sub, go, ' sm-tour-wide')
+            if kind == 'transformer':
+                self.tour_op('+ add back (residual)', node['id'], at.get('narrow'), sub, go, ' sm-tour-wide')
+
+    # the step you are on
+
+    def block_notes(self, node: dict) -> str:
+        child = self.page.child(node['data'].get('name') or layers.LAYERS[node['data']['kind']].caption)
+        return storage.read_notes(child) if storage.exists(child) else ''
+
+    def tour_detail(self, node: dict, order: list[str], record: dict | None, other: dict | None, found: list[dict],
+                    layer: int, repeats: int, sub: int | None, stops: list, state: dict, go, again) -> None:
         node_id, kind = node['id'], node['data']['kind']
         spec = layers.LAYERS.get(kind, layers.LAYERS['custom'])
+        name = node['data'].get('name') or spec.caption
         block = record['result']['nodes'].get(node_id) if record else None
         partner = other['result']['nodes'].get(node_id) if other else None
-        source = (block or {}).get('source') or node['data'].get('code') or default_code(kind)
-        repeats = len((block or {}).get('layers', []))
-        layer = min(state['layer'].get(node_id, 0), max(repeats - 1, 0))
+        step = found[sub] if sub is not None else None
+        number = order.index(node_id) + 1
+        position = stops.index((node_id, sub))
 
-        def turn(step: int) -> None:
-            state['layer'][node_id] = max(0, min(repeats - 1, layer + step))
-            state['open'].add(node_id)
-            draw()
+        def turn(change: int) -> None:
+            state['layer'][node_id] = max(0, min(repeats - 1, layer + change))
+            go((node_id, sub))
 
-        with ui.column().classes('sm-sbs-card w-full gap-3').props(f'id=step-{node_id}'):
+        with ui.column().classes('sm-tour-detail w-full gap-3'):
             with ui.row().classes('w-full items-center no-wrap gap-3'):
                 with ui.element('div').classes(f'sm-chip-icon fl-c-{spec.color}'):
                     ui.icon(f'sym_r_{spec.icon}')
                 with ui.column().classes('gap-0 min-w-0 grow'):
-                    ui.label(node['data'].get('name') or spec.caption).classes('text-[17px] font-semibold truncate')
-                    ui.label(f'{spec.caption} · {spec.hint}').classes('sm-tertiary text-xs truncate')
+                    if step:
+                        ui.label(f'{number}.{step["number"]} · {step["title"] or "this line"}') \
+                            .classes('text-[17px] font-semibold')
+                        ui.label(f'Inside {name}').classes('sm-tertiary text-xs')
+                    else:
+                        ui.label(f'{number} · {name}').classes('text-[17px] font-semibold')
+                        ui.label(f'{spec.caption} · {spec.hint}').classes('sm-tertiary text-xs')
                 if repeats > 1:
                     ui.button(icon='sym_r_chevron_left', on_click=lambda: turn(-1)).props('flat round dense') \
                         .set_enabled(layer > 0)
                     ui.label(f'Layer {layer + 1} of {repeats}').classes('text-sm font-medium whitespace-nowrap')
                     ui.button(icon='sym_r_chevron_right', on_click=lambda: turn(1)).props('flat round dense') \
                         .set_enabled(layer < repeats - 1)
-                if node['data'].get('code'):
-                    ui.label('Your own code').classes('sm-tag')
                 ui.button('Code', icon='sym_r_code',
                           on_click=lambda: self.open_inside(node_id, record and record['name'], other and other['name'])) \
                     .props('flat dense no-caps').classes('sm-tinted') \
                     .tooltip('Line by line, with the numbers after each line; edit it there')
                 ui.button('Run', icon='sym_r_play_arrow', on_click=lambda: again(node_id)) \
                     .props('flat dense no-caps').classes('sm-tinted') \
-                    .tooltip('Run again (after changing it) and see what changed here')
+                    .tooltip('Run this block (and what comes before it) and see what changed')
+            holder = self.input_node('text')
+            if step is None and (kind == 'image' or (holder and holder['id'] == node_id)):
+                self.sample_editor(lambda: again(None), big=True)
+                if record and record.get('checks'):
+                    for check in record['checks']:
+                        ui.label(check).classes('sm-gate ' + ('sm-gate-stop' if check.startswith('✋')
+                                                              else 'sm-gate-warn'))
             if not block:
                 ui.label('▶ Run to see what goes in, what happens inside and what comes out.') \
                     .classes('sm-tertiary text-sm')
-                return
-            if block.get('error'):
+            elif block.get('error'):
                 where = f' (line {block["line"]})' if block.get('line') else ''
                 ui.label(f'It stopped{where}: {block["error"]}').classes('sm-error-box')
                 self.library_button(block['error'])
-            with ui.row().classes('w-full items-start no-wrap gap-4'):
-                with ui.column().classes('sm-sbs-side gap-1'):
-                    ui.label('In').classes('sm-sbs-key')
-                    ui.html(''.join(view_html(item, 320, 120, rows=False, compact=True) for item in block['inputs'])
-                            or '<span class="sm-tertiary text-sm">the sample</span>')
-                ui.icon('sym_r_arrow_forward').classes('sm-sbs-arrow')
-                with ui.column().classes('sm-sbs-side gap-1'):
-                    with ui.row().classes('items-center no-wrap gap-2'):
-                        ui.label('Out').classes('sm-sbs-key')
-                        if partner:
-                            self.change_badge(change(partner.get('output'), block.get('output')), other['name'])
-                    ui.html(view_html(block.get('output'), 320, 120, rows=False, compact=True))
-            if block.get('grad') or any(block.get('weight_grads') or []):
-                self.backward_row(block, layer)
-            if is_loss(node['data']) and record['result'].get('backward'):
-                ui.label('Backpropagation starts here: the loss is one number, and its gradient flows back through '
-                         'every block (Backward, above the board). Grey chips with −100 have no right answer, like '
-                         'image tokens: they are left out of the loss, so nothing is learned from them.') \
-                    .classes('sm-live-hint')
-            found = steps(source)
-            if len(found) < 2:
-                return
-            lines = [re.sub(r'\s*<span class="c1">.*?</span>', '', line) for line in code_lines(source)]
-            ran = set(block['layers'][layer]) if block.get('layers') else set()
-            opened = node_id in state['open'] or bool(found and found[0].get('numbered'))
-            with ui.expansion(f'Inside, step by step ({len(found)})', value=opened,
-                              on_value_change=lambda e: state['open'].add(node_id) if e.value
-                              else state['open'].discard(node_id)) \
-                    .classes('sm-sbs-inside w-full'):
-                for step in found:
-                    self.step_row(step, block, partner, layer, lines, ran, other)
+            elif step:
+                lines = [re.sub(r'\s*<span class="c1">.*?</span>', '', line)
+                         for line in code_lines(block_source(node, block))]
+                ran = set(block['layers'][layer]) if block.get('layers') else set()
+                self.step_row(step, block, partner, layer, lines, ran, other)
+            else:
+                with ui.row().classes('w-full items-start no-wrap gap-4'):
+                    with ui.column().classes('sm-sbs-side gap-1'):
+                        ui.label('In').classes('sm-sbs-key')
+                        ui.html(''.join(view_html(item, 320, 120, rows=False, compact=True)
+                                        for item in block['inputs']) or '<span class="sm-tertiary text-sm">the sample</span>')
+                    ui.icon('sym_r_arrow_forward').classes('sm-sbs-arrow')
+                    with ui.column().classes('sm-sbs-side gap-1'):
+                        with ui.row().classes('items-center no-wrap gap-2'):
+                            ui.label('Out').classes('sm-sbs-key')
+                            if partner:
+                                self.change_badge(change(partner.get('output'), block.get('output')), other['name'])
+                        ui.html(view_html(block.get('output'), 320, 120, rows=False, compact=True))
+                if block.get('grad') or any(block.get('weight_grads') or []):
+                    self.backward_row(block, layer)
+                if is_loss(node['data']) and record['result'].get('backward'):
+                    ui.label('Backpropagation starts here: the loss is one number, and its gradient flows back through '
+                             'every block (Backward, above the board). Grey chips with −100 have no right answer, '
+                             'like image tokens: they are left out of the loss, so nothing is learned from them.') \
+                        .classes('sm-live-hint')
+            self.step_notes(node, step)
+            with ui.row().classes('sm-tour-nav w-full items-center no-wrap'):
+                ui.button('Back', icon='sym_r_arrow_back', on_click=lambda: go(stops[position - 1])) \
+                    .props('flat rounded no-caps').set_enabled(position > 0)
+                ui.space()
+                ui.label(f'Step {position + 1} of {len(stops)}').classes('sm-tertiary text-sm')
+                ui.space()
+                ui.button('Next', on_click=lambda: go(stops[position + 1])) \
+                    .props('unelevated rounded no-caps icon-right=sym_r_arrow_forward') \
+                    .set_enabled(position < len(stops) - 1)
+
+    def step_notes(self, node: dict, step: dict | None) -> None:
+        """Your notes on the step you are on. They live in the block's notes: on a step inside it, under
+        '### Step N · its title'; on the block itself, the notes above those."""
+        name = node['data'].get('name') or layers.LAYERS[node['data']['kind']].caption
+        child = self.page.child(name)
+        heading = f'Step {step["number"]} · {step["title"]}'.rstrip(' ·') if step else None
+
+        def read() -> str:
+            text = self.block_notes(node)
+            return notes.section(text, heading) if heading else notes.above_steps(text)[0]
+
+        def save(value: str) -> None:
+            text = self.block_notes(node)
+            if heading:
+                new = notes.with_section(text, heading, value)
+            else:
+                new = '\n\n'.join(part for part in (value.strip(), notes.above_steps(text)[1]) if part)
+                new = new + '\n' if new else ''
+            self.page.save_block_notes(child, name, new)
+
+        notes_box(read, save, f'/files/{child}/', 'My notes on this step' if step else f'My notes on {name}',
+                  'Write what you understood, or what is still unclear…')
 
     def step_row(self, step: dict, block: dict, partner: dict | None, layer: int, lines: list[str], ran: set,
                  other: dict | None) -> None:

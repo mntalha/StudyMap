@@ -187,6 +187,20 @@ body {
 .fl-flag { color: #ff3b30; font-size: 17px !important; }
 .fl-tick { color: #34c759; font-size: 16px !important; }
 .fl-name { font-size: 15px; font-weight: 600; line-height: 1.25; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+/* the settings that matter (×12 layers · 12 heads · width 768): always shown, even far away */
+.fl-facts { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
+.fl-fact {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 13%, #fff);
+  color: color-mix(in srgb, var(--accent) 70%, #1d1d1f);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.55;
+  white-space: nowrap;
+}
+.zoom-far .fl-fact { font-size: 17px; padding: 2px 10px; }
+.zoom-tiny .fl-facts { display: none; }
 .fl-hint, .fl-params { font-size: 12px; line-height: 1.35; color: var(--sm-secondary); }
 /* the shapes going in and coming out; they grow a little when zoomed out (--inv), so they stay readable */
 .fl-io {
@@ -759,6 +773,11 @@ body {
 .sm-panel-notes img { max-width: 100%; border-radius: 8px; }
 .sm-panel-photos { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
 .sm-panel-photos .q-img { border-radius: 8px; }
+/* the block's notes, written right in the panel */
+.sm-block-notes { margin-top: 2px; }
+.sm-block-notes-icon { font-size: 18px; color: var(--sm-accent); }
+.sm-block-notes-title { font-size: 12px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--sm-secondary); }
+.sm-block-notes-input textarea { font-size: 14px; line-height: 1.45; min-height: 64px; }
 .sm-color-dot { width: 26px !important; height: 26px !important; min-width: 0 !important; min-height: 0 !important; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.1) !important; }
 .sm-color-on { box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--sm-accent) !important; }
 
@@ -1384,6 +1403,94 @@ a.sm-link-button:hover { background: rgba(0, 113, 227, 0.16); }
 .sm-loss { background: #fff0ef; color: #c4150c; }
 .sm-direction { flex: none; border-radius: 10px; background: #fff; }
 .sm-direction .q-btn { min-height: 30px; padding: 0 12px; font-size: 13px; }
+
+/* ---------- Step by Step: the steps strip, the drawings A–D, and the step you are on ---------- */
+.sm-tour { padding-top: 12px; }
+.sm-tour > * { flex-shrink: 0; }
+.sm-tour-strip { overflow-x: auto; padding: 2px 2px 6px; scrollbar-width: thin; }
+.sm-tour-pill {
+  flex: none;
+  padding: 4px 12px 4px 5px;
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.08);
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+.sm-tour-pill:hover { background: #f5f5f7; }
+.sm-tour-pill-name { font-size: 13px; font-weight: 500; white-space: nowrap; }
+.sm-tour-noted { font-size: 16px; color: var(--sm-accent); }
+.sm-tour-num {
+  flex: none;
+  display: grid;
+  place-items: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--sm-accent-tint);
+  color: var(--sm-accent);
+  font-size: 12px;
+  font-weight: 700;
+}
+.sm-tour-on .sm-tour-num { background: var(--sm-accent); color: #fff; }
+.sm-tour-pill.sm-tour-on { background: var(--sm-accent-tint); box-shadow: 0 0 0 1.5px var(--sm-accent); }
+.sm-tour-drawings { display: flex; gap: 14px; align-items: flex-start; overflow-x: auto; padding-bottom: 4px; }
+.sm-tour-drawing {
+  flex: 0 0 auto;
+  width: 250px;
+  max-height: 62vh;
+  overflow-y: auto;
+  padding: 14px 14px 16px;
+  border-radius: 18px;
+  background: #fff;
+  box-shadow: 0 0.5px 0 rgba(0, 0, 0, 0.04), 0 6px 20px rgba(0, 0, 0, 0.05);
+}
+.sm-tour-title { margin-bottom: 8px; font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--sm-secondary); }
+.sm-tour-box {
+  padding: 7px 10px;
+  border-radius: 12px;
+  background: var(--sm-fill);
+  cursor: pointer;
+  transition: background 0.15s ease, box-shadow 0.15s ease;
+}
+.sm-tour-box:hover { background: #ececf0; }
+.sm-tour-box.sm-tour-on { background: var(--sm-accent-tint); box-shadow: 0 0 0 1.5px var(--sm-accent); }
+.sm-tour-box.sm-tour-bad { box-shadow: 0 0 0 1.5px #ff3b30; }
+.sm-tour-name { font-size: 13.5px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+.sm-tour-facts { font-size: 11.5px; line-height: 1.35; color: var(--sm-secondary); }
+.sm-tour-mono { font-family: var(--sm-mono); }
+.sm-tour-shape { align-self: center; margin: 3px 0; font-family: var(--sm-mono); font-size: 11.5px; color: var(--sm-tertiary); white-space: nowrap; }
+/* C and D: the operations inside, as small boxes; heads side by side */
+.sm-tour-drawing:has(.sm-tour-heads) { width: auto; min-width: 250px; }
+.sm-tour-heads { align-items: flex-start; }
+.sm-tour-head { width: 92px; align-items: stretch; }
+.sm-tour-head-name { text-align: center; font-size: 11.5px; font-weight: 700; color: var(--sm-secondary); }
+.sm-tour-op {
+  padding: 5px 6px;
+  border-radius: 9px;
+  background: var(--sm-fill);
+  text-align: center;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.sm-tour-op.sm-tour-link { cursor: pointer; }
+.sm-tour-op.sm-tour-link:hover { background: #ececf0; }
+.sm-tour-op.sm-tour-on { background: var(--sm-accent-tint); box-shadow: 0 0 0 1.5px var(--sm-accent); color: var(--sm-accent); font-weight: 600; }
+.sm-tour-mask { background: #fff4e5; color: #93600a; }
+.sm-tour-wide { margin-top: 4px; }
+.sm-tour-drawing > .sm-tour-op { align-self: stretch; }
+.sm-tour-att { display: block; width: 92px; height: 92px; border-radius: 8px; image-rendering: pixelated; box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.1); }
+.sm-tour-more { align-self: center; padding: 0 4px; font-size: 12px; font-weight: 600; color: var(--sm-tertiary); white-space: nowrap; }
+.sm-tour-detail {
+  padding: 16px 18px;
+  border-radius: 18px;
+  background: #fff;
+  box-shadow: 0 0.5px 0 rgba(0, 0, 0, 0.04), 0 6px 20px rgba(0, 0, 0, 0.05);
+}
+.sm-tour-nav { padding-top: 6px; border-top: 0.5px solid rgba(0, 0, 0, 0.08); }
 
 /* ---------- the data check (gates.py): before a sample goes into the model ---------- */
 .sm-gate { padding: 7px 12px; border-radius: 10px; font-size: 13.5px; line-height: 1.4; }

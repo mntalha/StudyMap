@@ -215,3 +215,36 @@ def remove_explanation(text: str, key: str) -> str:
     start, end = _blocks(lines)[key]
     del lines[start:end]
     return _outside_code('\n'.join(lines), lambda line: line.replace(f'[^{key}]', ''))
+
+
+def _section_span(lines: list[str], heading: str) -> tuple[int, int] | None:
+    """Where a '### heading' section is: from its heading up to the next heading of its level or higher."""
+    start = next((n for n, line in enumerate(lines) if line.strip() == f'### {heading}'), None)
+    if start is None:
+        return None
+    end = next((n for n in range(start + 1, len(lines)) if re.match(r'#{1,3} ', lines[n])), len(lines))
+    return start, end
+
+
+def section(text: str, heading: str) -> str:
+    """The text under '### heading' in some notes (a step's notes in its block's notes), or ''."""
+    lines = text.split('\n')
+    span = _section_span(lines, heading)
+    return '\n'.join(lines[span[0] + 1:span[1]]).strip() if span else ''
+
+
+def with_section(text: str, heading: str, body: str) -> str:
+    """The notes with '### heading' holding body: replaced, added at the end, or removed when body is empty."""
+    lines = text.rstrip('\n').split('\n') if text.strip() else []
+    span = _section_span(lines, heading)
+    new = [f'### {heading}', *body.strip().split('\n'), ''] if body.strip() else []
+    if span:
+        lines[span[0]:span[1]] = new
+    elif new:
+        lines += ([''] if lines and lines[-1].strip() else []) + new
+    return '\n'.join(lines).rstrip('\n') + '\n' if lines else ''
+
+def above_steps(text: str) -> tuple[str, str]:
+    """A block's notes split where its step notes start ('### Step …'): its own notes, and the steps' notes."""
+    match = re.search(r'^### Step ', text, re.M)
+    return (text[:match.start()].strip(), text[match.start():].strip()) if match else (text.strip(), '')
