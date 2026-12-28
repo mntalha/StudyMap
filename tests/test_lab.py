@@ -77,3 +77,19 @@ def test_numbers_become_colors_blue_below_zero_orange_above():
     pixels = lab.colors(np.array([[-1.0, 0.0, 1.0, -np.inf]]))[0]
     assert tuple(pixels[0]) == (10, 132, 255) and tuple(pixels[1]) == (255, 255, 255)
     assert tuple(pixels[2]) == (255, 149, 0) and tuple(pixels[3]) == (229, 229, 234)  # -inf: masked
+
+
+def test_step_by_step_splits_a_transformer_block_at_its_numbered_comments_with_each_steps_values():
+    found = lab.steps(lab.default_code('transformer'))
+    assert [step['number'] for step in found] == list(range(10))  # its sizes, then 1 … 9
+    assert found[1]['title'] == 'normalize each token' and found[9]['title'].startswith('narrow back and add')
+    plain = lab.steps(lab.default_code('layernorm'))  # no numbers: a step per line, named by its comment
+    assert [step['title'] for step in plain[:2]] == ["each token's average feature", 'and how spread out its features are']
+    board = layers._chain([('tensor', 'In', {'shape': '(B, 4, 8)'}),
+                           ('transformer', 'Block', {'heads': 2, 'mlp_ratio': 4, 'repeat': 2})])
+    block = runner.run(job(board), lambda text: None)['nodes']['n1']
+    assert block['error'] is None and len(block['layers']) == 2
+    sizes = {name: value['text'] for name, value in lab.step_values(block, 0, found[0])}
+    assert sizes == {'B': '1', 'T': '4', 'd': '8', 'h': '2'}
+    heads = dict(lab.step_values(block, 1, found[2]))  # 2. queries, keys and values, in the second layer
+    assert list(heads) == ['q', 'k', 'v'] and heads['q']['shape'] == [1, 2, 4, 4]  # (B, h, T, d/h), after the split

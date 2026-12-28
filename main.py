@@ -25,6 +25,7 @@ from pygments.formatters import HtmlFormatter
 
 import ai
 import board as canvas
+import envs
 import layers
 import notes
 import remarkable
@@ -464,6 +465,14 @@ async def settings() -> None:
                       on_click=lambda: dialog.submit('tablet')).props('unelevated rounded no-caps')
             if tablet.configured():
                 ui.button('Forget Tablet', on_click=lambda: dialog.submit('forget')).props('flat rounded no-caps')
+        ui.label('Python environment').classes('sm-panel-caption mt-3')
+        with ui.row().classes('sm-folder w-full items-center no-wrap gap-3'):
+            ui.icon('sym_r_deployed_code').classes('sm-folder-icon')
+            ui.label(f'Blocks run in “{envs.chosen()["name"]}”').classes('grow min-w-0 text-[15px]')
+        ui.label('Make your own environments and add libraries to them, to import in a block’s code.') \
+            .classes('sm-secondary text-sm')
+        ui.button('Environments & Libraries…', icon='sym_r_tune', on_click=lambda: dialog.submit('envs')) \
+            .props('unelevated rounded no-caps').classes('self-start')
         with ui.row().classes('w-full justify-end'):
             ui.button('Done', on_click=lambda: dialog.submit(None)).props('flat no-caps')
     answer = await ask(dialog)
@@ -471,6 +480,8 @@ async def settings() -> None:
         await change_folder()
     elif answer == 'tablet':
         await connect_tablet()
+    elif answer == 'envs':
+        await envs.manager()
     elif answer == 'forget' and await confirm('Forget your tablet?', 'StudyMap stops connecting to it. You can '
                                               'connect it again any time.', 'Forget'):
         tablet.forget()
@@ -708,12 +719,12 @@ class PartPage:
         return status
 
     def board_section(self) -> None:
+        self.lab = LabPanel(self)
         self.status = self.check()
         back = {'title': storage.title(self.parent), 'url': f'/t/{self.parent}'} if self.parent else None
         with ui.card().classes('sm-card sm-board-card w-full gap-2'):
             with section_header('sym_r_dashboard', 'Board'):
                 ui.label('Tap a block to see its notes · double-click to open it').classes('sm-tertiary text-xs gt-xs')
-            self.lab = LabPanel(self)
             self.lab.bar()
             self.board = Board(self.board_data, self.status, layers.library(storage.read_presets()), self.media(),
                                self.path, back).classes('w-full')

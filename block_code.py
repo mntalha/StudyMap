@@ -5,6 +5,7 @@ Each function is one kind of block. It takes the block's inputs (x, or several),
   w       its weights, like w['W']: trained ones (GPT-2, ViT) or small random ones
   sample  what you run: sample.text, sample.image, sample.ids (the token ids), sample.is_text
 You can change a block's code on the board (Look Inside › Edit Code); this file keeps the originals.
+Numbered comments (# 1. normalize each token) split a block into the steps Step by Step shows.
 """
 import math
 
@@ -74,16 +75,16 @@ def positional(x, p, w):
 def mha(x, p, w, sample):
     B, T, d = x.shape
     h = p['heads']                                              # h heads, each looks at d/h features
-    q, k, v = (x @ w['qkv'] + w['qkv_b']).split(d, dim=-1)      # queries, keys and values
-    q = q.view(B, T, h, d // h).transpose(1, 2)                 # split into heads: (B, h, T, d/h)
+    q, k, v = (x @ w['qkv'] + w['qkv_b']).split(d, dim=-1)      # 1. queries, keys and values
+    q = q.view(B, T, h, d // h).transpose(1, 2)                 #    split into heads: (B, h, T, d/h)
     k = k.view(B, T, h, d // h).transpose(1, 2)
     v = v.view(B, T, h, d // h).transpose(1, 2)
-    scores = q @ k.transpose(-2, -1) / math.sqrt(d // h)        # how well each token matches every other
-    if sample.is_text:                                          # text: a word can't look at later words
+    scores = q @ k.transpose(-2, -1) / math.sqrt(d // h)        # 2. how well each token matches every other
+    if sample.is_text:                                          #    text: a word can't look at later words
         scores = scores.masked_fill(torch.ones(T, T).triu(1).bool(), float('-inf'))
-    att = scores.softmax(dim=-1)                                # where each token looks (rows sum to 1)
-    y = (att @ v).transpose(1, 2).reshape(B, T, d)              # mix the values, join the heads
-    out = y @ w['proj'] + w['proj_b']
+    att = scores.softmax(dim=-1)                                # 3. where each token looks (rows sum to 1)
+    y = (att @ v).transpose(1, 2).reshape(B, T, d)              # 4. mix the values, join the heads
+    out = y @ w['proj'] + w['proj_b']                           # 5. one more linear layer
     return out
 
 

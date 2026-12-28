@@ -1,19 +1,21 @@
 """Running a board on a real sample, and looking inside each block, line by line.
 
-▶ Run (above each board) sends the board to runner.py, which runs every block's PyTorch code in a process of its own,
-on the GPU. This file starts that process, keeps each part's runs (A, B, C…), draws their numbers as pictures,
-compares two runs, and shows it all: the run bar, a block's numbers on the board and in the inspector, the
-"Look Inside" sheet (the code with the value after every line, and editing it), and the Compare sheet.
+The sample is on the board's input block (a sentence, or a photo). ▶ Run (above each board) sends the board to
+runner.py, which runs every block's PyTorch code in a process of its own, on the GPU, in the Python environment you
+picked (envs.py). This file starts that process, keeps each part's runs (A, B, C…), draws their numbers as pictures,
+compares two runs, and shows it all: the run bar, a block's numbers on the board and in the inspector, the Step by Step
+sheet (every block in order, with the steps inside it), the "Look Inside" sheet (Code: the value after every line, and
+editing it), and the Compare sheet.
 """
 import ast
 import asyncio
 import base64
-import importlib.util
 import io
 import os
+import re
 import secrets
 import subprocess
-import sys
+import tokenize
 from datetime import datetime
 from html import escape
 from multiprocessing.connection import Listener
@@ -26,6 +28,7 @@ from pygments import highlight
 from pygments.formatters import HtmlFormatter
 from pygments.lexers import PythonLexer
 
+import envs
 import layers
 import storage
 
@@ -50,34 +53,31 @@ RUNS: dict[str, list[dict]] = {}  # each part's runs, oldest first
 COUNTED: dict[str, int] = {}  # how many runs each part had: the next one gets the next letter
 
 
-def torch_installed() -> bool:
-    return importlib.util.find_spec('torch') is not None
-
-
 # ---------- the run worker (runner.py, in a process of its own) ----------
 
 class Worker:
-    """One PyTorch process for the whole app, started at the first run and kept (with the models it loaded)."""
+    """One PyTorch process for the whole app, started at the first run and kept (with the models it loaded).
+    It runs in the Python environment you picked (envs.py); picking another starts it again there."""
 
     def __init__(self) -> None:
         self.process: subprocess.Popen | None = None
         self.connection = None
         self.device = ''
+        self.python = ''
         self.lock = asyncio.Lock()
 
     def alive(self) -> bool:
         return self.process is not None and self.process.poll() is None and self.connection is not None
 
-    async def start(self, progress) -> None:
-        progress('Starting PyTorch…')
+    async def start(self, progress, env: dict) -> None:
+        progress('Starting PyTorch…' if env['id'] == envs.BUILT_IN else f'Starting PyTorch in “{env["name"]}”…')
         key = secrets.token_bytes(16)
         listener = Listener(('127.0.0.1', 0), authkey=key)
         storage.APP_FOLDER.mkdir(parents=True, exist_ok=True)
         log = open(storage.APP_FOLDER / 'runner.log', 'w', encoding='utf-8')  # what it printed, if it breaks
-        python = Path(sys.executable)
-        python = python.with_name('python.exe') if python.name.lower() == 'pythonw.exe' else python
-        environment = {**os.environ, 'HF_HUB_DISABLE_SYMLINKS_WARNING': '1', 'PYTHONIOENCODING': 'utf-8'}
-        self.process = subprocess.Popen([str(python), str(HERE / 'runner.py'), str(listener.address[1]), key.hex(),
+        environment = {**envs.variables(env), 'HF_HUB_DISABLE_SYMLINKS_WARNING': '1'}
+        self.python = env['python']
+        self.process = subprocess.Popen([env['python'], str(HERE / 'runner.py'), str(listener.address[1]), key.hex(),
                                          str(os.getpid())],
                                         cwd=HERE, stdout=log, stderr=subprocess.STDOUT, env=environment,
                                         creationflags=NO_WINDOW)
@@ -101,11 +101,13 @@ class Worker:
             return ''
         return lines[-1] if lines else ''
 
-    async def go(self, job: dict, progress) -> dict:
-        """Run a board; progress(text) hears what happens. Returns the result, or raises RuntimeError."""
+    async def go(self, job: dict, progress, env: dict) -> dict:
+        """Run a board in an environment; progress(text) hears what happens. Returns the result, or raises RuntimeError."""
         async with self.lock:
+            if self.alive() and self.python != env['python']:
+                self.stop()
             if not self.alive():
-                await self.start(progress)
+                await self.start(progress, env)
             try:
                 self.connection.send(job)
                 while True:
@@ -136,6 +138,7 @@ class Worker:
 
 WORKER = Worker()
 app.on_shutdown(WORKER.stop)
+envs.before_change(lambda python: WORKER.stop() if WORKER.python == python else None)  # pip can change its files
 
 
 # ---------- the board, as the worker needs it ----------
@@ -310,6 +313,8 @@ def difference(a: dict | None, b: dict | None) -> dict | None:
 
 def change(a: dict | None, b: dict | None) -> float | None:
     """How much B differs from A: 0 = the same, 1 = as big as A itself."""
+    if a and b and a.get('kind') == b.get('kind') == 'text':
+        return 0.0 if a.get('text') == b.get('text') else 1.0
     if a and b and a.get('kind') == b.get('kind') == 'top':
         return 0.0 if [label for label, _ in a['top'][-1]] == [label for label, _ in b['top'][-1]] else 1.0
     if a and b and a.get('kind') == b.get('kind') == 'tokens':
@@ -320,6 +325,21 @@ def change(a: dict | None, b: dict | None) -> float | None:
     base = np.asarray(a['data'], np.float32)
     base = np.where(np.isfinite(base), base, 0)
     return float(np.linalg.norm(diff['data']) / (np.linalg.norm(base) + 1e-9))
+
+
+def same_results(a: dict, b: dict) -> bool:
+    """Whether two runs gave every block the same output."""
+    first, second = a['result']['nodes'], b['result']['nodes']
+    if set(first) != set(second):
+        return False
+    for node_id, block in first.items():
+        mine, theirs = block.get('output'), second[node_id].get('output')
+        if mine is None and theirs is None:
+            continue
+        amount = change(theirs, mine)
+        if amount is None or amount > 1e-6:
+            return False
+    return True
 
 
 # ---------- views as HTML (the Look Inside sheet) ----------
@@ -409,6 +429,70 @@ def _statements(source: str) -> set[int]:
     return {node.lineno for node in ast.walk(function) if isinstance(node, ast.stmt) and node is not function}
 
 
+STEP = re.compile(r'(\d+)\.\s*(.*)')
+
+
+def steps(source: str) -> list[dict]:
+    """What happens inside a block, as steps: [{'number', 'title', 'lines'}].
+    A numbered comment (# 1. normalize each token) starts a step, and the lines up to the next number belong to it;
+    lines before the first number are its sizes. Without numbered comments, each line is a step, named by its comment."""
+    try:
+        function = next(node for node in ast.parse(source).body if isinstance(node, ast.FunctionDef))
+    except (SyntaxError, StopIteration):
+        return []
+    comments = {}
+    try:
+        for token in tokenize.generate_tokens(io.StringIO(source).readline):
+            if token.type == tokenize.COMMENT:
+                comments[token.start[0]] = token.string.lstrip('#').strip()
+    except (tokenize.TokenError, SyntaxError):
+        pass
+    lines = sorted({node.lineno for node in ast.walk(function)
+                    if isinstance(node, ast.stmt) and node is not function and not isinstance(node, ast.Return)})
+    numbered = any(STEP.match(comments.get(line, '')) for line in lines)
+    found: list[dict] = []
+    for line in lines:
+        match = STEP.match(comments.get(line, '')) if numbered else None
+        if match:
+            found.append({'number': int(match.group(1)), 'title': match.group(2), 'lines': [line], 'numbered': True})
+        elif numbered and found:
+            found[-1]['lines'].append(line)
+        elif numbered:
+            found.append({'number': 0, 'title': 'its sizes', 'lines': [line], 'numbered': True})
+        else:
+            found.append({'number': len(found) + 1, 'title': comments.get(line, ''), 'lines': [line], 'numbered': False})
+    return found
+
+
+def step_values(block: dict | None, layer: int, step: dict) -> list[tuple[str, dict]]:
+    """The values a step set (each name's last value), in a run."""
+    found: dict[str, dict] = {}
+    for line in step['lines']:
+        for name, value in _values(block, layer, line):
+            found.pop(name, None)
+            found[name] = value
+    return list(found.items())
+
+
+_thumbs: dict[tuple, str] = {}
+
+
+def thumbnail(path: str, size: int = 220) -> str:
+    """A photo, small, as a data URL (for its block on the board)."""
+    try:
+        key = (path, os.path.getmtime(path), size)
+        if key not in _thumbs:
+            with Image.open(path) as photo:
+                photo = photo.convert('RGB')
+                photo.thumbnail((size, size), Image.Resampling.LANCZOS)
+                buffer = io.BytesIO()
+                photo.save(buffer, 'JPEG', quality=82)
+            _thumbs[key] = 'data:image/jpeg;base64,' + base64.b64encode(buffer.getvalue()).decode()
+        return _thumbs[key]
+    except (OSError, ValueError):
+        return ''
+
+
 def block_html(a: dict | None, b: dict | None, layer: int, source: str) -> str:
     """A block's code with the value after each line: from run A, and B next to it when comparing.
     Lines that didn't run (a branch not taken) are dimmed."""
@@ -489,13 +573,84 @@ class LabPanel:
 
     def __init__(self, page) -> None:
         self.page = page
-        self.text = DEFAULT_TEXT
-        self.image = ''
         self.weights = ''  # chosen: 'random' or a trained model; '' = the best that fits
         self.running = False
         self.progress = ''
         self.shown = -1  # which run the board shows (-1: the newest)
+        self.sheet_progress = None  # the Step by Step sheet's progress, while it is open
         self.host = ui.element('div')  # the sheets live here: not in the bar or inspector, which are redrawn
+        with self.host:
+            ui.timer(0.8, self.first_run, once=True)
+
+    async def first_run(self) -> None:
+        """Opening a part runs its board once, so each block shows its real result right away."""
+        if not self.runs and graph(self.page.board_data)[0]:
+            await self.run(quiet=True)
+
+    # ----- the sample: on the board's input block (a sentence, or a photo) -----
+
+    def input_node(self, kind: str) -> dict | None:
+        nodes, _, order = graph(self.page.board_data)
+        return next((nodes[node_id] for node_id in order if nodes[node_id]['data']['kind'] == kind), None)
+
+    @property
+    def text(self) -> str:
+        node = self.input_node('tokens')
+        return node['data'].get('sample', DEFAULT_TEXT) if node else DEFAULT_TEXT
+
+    @property
+    def image(self) -> str:
+        """The photo that goes in (its file), or ''."""
+        node = self.input_node('image')
+        pictures = self.images()
+        wanted = node['data'].get('photo') if node else None
+        return next((path for path, name in pictures.items() if name == wanted), next(iter(pictures), ''))
+
+    def set_text(self, text: str) -> None:
+        node = self.input_node('tokens')
+        if node and text != self.text:
+            self.page.set_data(node['id'], {'sample': text})
+            self.show_on_board()
+
+    def set_image(self, path: str) -> None:
+        node = self.input_node('image')
+        if node and path:
+            self.page.set_data(node['id'], {'photo': Path(path).name})
+            self.show_on_board()
+
+    def sample_editor(self, on_enter=None, big: bool = False) -> None:
+        """Change the sample: the sentence, or which photo (and add one). on_enter: async, after a change."""
+        inputs = self.inputs()
+
+        async def changed(path: str | None = None) -> None:
+            if path is None:
+                self.set_text(text.value)
+            else:
+                self.set_image(path)
+            if on_enter:
+                await on_enter()
+
+        if 'tokens' in inputs:
+            with ui.row().classes('sm-sample w-full items-center no-wrap gap-1' + (' sm-sample-big' if big else '')):
+                ui.icon('sym_r_text_fields').classes('sm-sample-icon')
+                text = ui.input(value=self.text, placeholder='A sentence to run through the model') \
+                    .props('dense borderless').classes('grow')
+                text.on('blur', lambda: self.set_text(text.value))
+                text.on('keydown.enter', lambda: changed())
+        if 'image' in inputs:
+            pictures = self.images()
+            with ui.row().classes('sm-sample-photos w-full items-center gap-2'):
+                for path, name in list(pictures.items())[:12]:
+                    photo = ui.element('img') \
+                        .classes('sm-sample-photo' + (' sm-sample-photo-on' if path == self.image else '')) \
+                        .on('click', lambda path=path: changed(path))
+                    photo._props.update(src=thumbnail(path, 160), alt=name, title=name, draggable='false')
+                upload = ui.upload(auto_upload=True, on_upload=lambda e: self.add_photo(e, on_enter)) \
+                    .props('accept=image/*').classes('sm-offscreen')
+                ui.button('Add Photo…', icon='sym_r_add_photo_alternate',
+                          on_click=lambda: upload.run_method('pickFiles')).props('flat dense no-caps').classes('sm-tinted')
+        if inputs == {'tensor'}:
+            ui.label('Random numbers go in, in the shape set on the input block.').classes('sm-tertiary text-sm')
 
     # ----- runs -----
 
@@ -533,32 +688,45 @@ class LabPanel:
                            'params': params(node), 'code': node['data'].get('code') or None}
                           for node_id, node in nodes.items()]}
 
-    async def run(self) -> dict | None:
-        """Run the board on the sample; it becomes the newest run (A, B, C…)."""
+    async def run(self, quiet: bool = False) -> dict | None:
+        """Run the board on the sample; it becomes the newest run (A, B, C…). quiet: say nothing if it can't run."""
         if self.running:
-            return None
-        if not torch_installed():
-            ui.notify(f'Running blocks needs PyTorch. In a terminal, in the StudyMap folder: {INSTALL}',
-                      type='warning', multi_line=True, close_button=True, timeout=0)
             return None
         nodes, _, _ = graph(self.page.board_data)
         if not nodes:
-            ui.notify('Add some blocks to the board first.')
+            if not quiet:
+                ui.notify('Add some blocks to the board first.')
             return None
         if 'image' in self.inputs() and not self.image:
-            ui.notify('Choose a photo to run first: add one with “Add Photo…”.', type='warning')
+            if not quiet:
+                ui.notify('Choose a photo to run first: add one with “Add Photo…”.', type='warning')
             return None
         if 'tokens' in self.inputs() and not self.text.strip():
-            ui.notify('Write a sentence to run first.', type='warning')
+            if not quiet:
+                ui.notify('Write a sentence to run first.', type='warning')
+            return None
+        env = envs.chosen()
+        info = await run.io_bound(envs.look, env)
+        if info['error'] or info['missing']:
+            if quiet:
+                return None
+            if not envs.can_change(env):
+                ui.notify(f'Running blocks needs PyTorch. In a terminal, in the StudyMap folder: {INSTALL}',
+                          type='warning', multi_line=True, close_button=True, timeout=0)
+            else:
+                ui.notify(f'“{env["name"]}” ' + (info['error'] or 'needs ' + ', '.join(info['missing']) +
+                                                  ' to run boards.'), type='warning', multi_line=True)
+                await self.open_envs(env['id'])
             return None
         fit = trained_fit(self.page.board_data)
         weights = self.chosen_weights(fit)
         self.running = True
         self.set_progress('Starting…')
         try:
-            result = await WORKER.go(self.job(weights), self.set_progress)
+            result = await WORKER.go(self.job(weights), self.set_progress, env)
         except Exception as error:  # the worker broke, or could not start: say why, and stay usable
-            ui.notify(f'The run failed: {error}', type='negative', multi_line=True, close_button=True)
+            if not quiet:
+                ui.notify(f'The run failed: {error}', type='negative', multi_line=True, close_button=True)
             return None
         finally:
             self.running = False
@@ -567,6 +735,7 @@ class LabPanel:
         sample = f'“{self.text.strip()}”' if 'tokens' in self.inputs() else \
             Path(self.image).name if 'image' in self.inputs() else 'random numbers'
         record = {'name': _letters(COUNTED[self.page.path] - 1), 'sample': sample, 'weights': weights,
+                  'env': '' if env['id'] == envs.BUILT_IN else env['name'],
                   'result': result, 'logic': self.page.logic, 'when': datetime.now(),
                   'names': {node_id: node['data'].get('name', '') for node_id, node in nodes.items()}}
         runs = self.runs
@@ -581,8 +750,9 @@ class LabPanel:
 
     def set_progress(self, text: str) -> None:
         self.progress = text
-        if hasattr(self, 'progress_label') and not self.progress_label.is_deleted:
-            self.progress_label.set_text(text)
+        for label in (getattr(self, 'progress_label', None), self.sheet_progress):
+            if label is not None and not label.is_deleted:
+                label.set_text(text)
         if hasattr(self, 'run_button') and not self.run_button.is_deleted:
             if self.running:
                 self.run_button.props('loading')
@@ -592,9 +762,19 @@ class LabPanel:
     # ----- the board shows the run -----
 
     def decorate(self, status: dict) -> dict:
-        """Add the shown run's outputs to the shape checks: each block shows its real output, small."""
+        """Add the sample to the input blocks, and the shown run's outputs to the shape checks: each block shows its
+        real output, small."""
         record = self.current()
-        nodes = status.get('nodes', {})
+        nodes = status.setdefault('nodes', {})
+        board_nodes, _, _ = graph(self.page.board_data)
+        for node_id, node in board_nodes.items():
+            kind = node['data']['kind']
+            if kind == 'tokens':
+                nodes.setdefault(node_id, {})['sample'] = {'text': f'“{self.text}”'}
+            elif kind == 'image':
+                photo = self.image
+                nodes.setdefault(node_id, {})['sample'] = \
+                    {'img': thumbnail(photo), 'text': Path(photo).name} if photo else {'text': 'Add a photo to run'}
         for node_id, info in nodes.items():
             info.pop('run', None)
             block = record['result']['nodes'].get(node_id) if record else None
@@ -622,73 +802,82 @@ class LabPanel:
     def bar(self) -> None:
         if not graph(self.page.board_data)[0]:
             return
-        inputs = self.inputs()
         fit = trained_fit(self.page.board_data)
         with ui.row().classes('sm-runbar w-full items-center no-wrap gap-2'):
-            if 'tokens' in inputs:
-                with ui.row().classes('sm-sample grow items-center no-wrap gap-1'):
-                    ui.icon('sym_r_text_fields').classes('sm-sample-icon')
-                    text = ui.input(value=self.text, placeholder='A sentence to run through the model') \
-                        .props('dense borderless').classes('grow')
-                    text.on_value_change(lambda e: setattr(self, 'text', e.value))
-                    text.on('keydown.enter', self.run)
-            if 'image' in inputs:
-                pictures = self.images()
-                if self.image not in pictures:
-                    self.image = next(iter(pictures), '')
-                with ui.row().classes('sm-sample grow items-center no-wrap gap-1'):
-                    ui.icon('sym_r_image').classes('sm-sample-icon')
-                    if pictures:
-                        ui.select(pictures, value=self.image, on_change=lambda e: setattr(self, 'image', e.value)) \
-                            .props('dense borderless options-dense').classes('grow')
-                    else:
-                        ui.label('A photo to run (from this part’s Photos & Files)').classes('sm-tertiary text-sm grow')
-                    upload = ui.upload(auto_upload=True, on_upload=self.add_photo).props('accept=image/*') \
-                        .classes('sm-offscreen')
-                    ui.button('Add Photo…', on_click=lambda: upload.run_method('pickFiles')) \
-                        .props('flat dense no-caps').classes('sm-tinted')
-            if inputs == {'tensor'} or not inputs:
-                ui.label('Random numbers go in (set the shape on the input block)').classes('sm-tertiary text-sm grow')
-            options = {'random': 'Random weights'}
-            if fit and fit['ok']:
-                options = {fit['model']: MODELS[fit['model']], **options}
-            ui.select(options, value=self.chosen_weights(fit), on_change=lambda e: setattr(self, 'weights', e.value)) \
-                .props('dense borderless options-dense').classes('sm-weights')
-            if fit and not fit['ok']:
-                with ui.button(icon='sym_r_info').props('flat round dense size=sm color=grey-7'):
-                    ui.tooltip(f'Trained weights: {fit["why"]}.')
-                if fit['after']:
-                    ui.button('Add LayerNorm', icon='sym_r_add', on_click=lambda: self.add_layernorm(fit['after'])) \
-                        .props('flat dense no-caps').classes('sm-tinted') \
-                        .tooltip(f'{fit["why"]}: add it, to use the trained weights')
             self.run_button = ui.button('Run', icon='sym_r_play_arrow', on_click=self.run) \
-                .props('unelevated rounded no-caps').classes('sm-run')
+                .props('unelevated rounded no-caps').classes('sm-run') \
+                .tooltip('Run the sample through every block: each one shows what came out')
             if self.running:
                 self.run_button.props('loading')
-        with ui.row().classes('sm-runinfo w-full items-center no-wrap gap-2'):
-            self.progress_label = ui.label(self.progress).classes('sm-tertiary text-xs')
-            record = self.current()
-            if record:
-                result = record['result']
-                where = 'GPU' if 'CPU' not in result['device'] else 'CPU'
-                stale = record['logic'] != self.page.logic
-                ui.label(f'Run {record["name"]} · {record["sample"]} · {MODELS.get(record["weights"], "random weights")} · '
-                         f'{result["ms"]} ms on the {where}' + (' · the board changed since' if stale else '')) \
-                    .classes('sm-secondary text-xs truncate')
-                caption, top = summary_text(result)
-                if top:
-                    ui.label(caption + ':').classes('sm-secondary text-xs whitespace-nowrap')
-                    for label, value in top[:3]:
-                        ui.label(f'{label.strip() or repr(label)} {percent(value)}').classes('sm-guess')
-                    if record['weights'] == 'random':
-                        ui.label('(random weights: a guess)').classes('sm-tertiary text-xs whitespace-nowrap')
-                ui.space()
-                if len(self.runs) > 1:
-                    names = {n - len(self.runs): f'Run {item["name"]}' for n, item in enumerate(self.runs)}
-                    ui.select(names, value=self.shown if self.shown in names else -1, on_change=self.show_run) \
-                        .props('dense borderless options-dense').classes('sm-weights')
-                    ui.button('Compare', icon='sym_r_compare_arrows', on_click=self.open_compare) \
-                        .props('flat dense no-caps').classes('sm-tinted')
+            ui.button('Step by Step', icon='sym_r_format_list_numbered', on_click=lambda: self.open_steps()) \
+                .props('flat no-caps').classes('sm-tinted') \
+                .tooltip('Every block in order, with what happens inside it and the real numbers')
+            with ui.row().classes('grow items-center no-wrap gap-2 min-w-0'):
+                self.progress_label = ui.label(self.progress).classes('sm-tertiary text-xs')
+                record = self.current()
+                if record and not self.progress:
+                    result = record['result']
+                    where = 'GPU' if 'CPU' not in result['device'] else 'CPU'
+                    stale = record['logic'] != self.page.logic
+                    ui.label(f'Run {record["name"]} · {record["sample"]} · {result["ms"]} ms on the {where}'
+                             + (' · the board changed since' if stale else '')) \
+                        .classes('sm-secondary text-xs truncate')
+            self.settings(fit)
+            if len(self.runs) > 1:
+                names = {n - len(self.runs): f'Run {item["name"]}' for n, item in enumerate(self.runs)}
+                ui.select(names, value=self.shown if self.shown in names else -1, on_change=self.show_run) \
+                    .props('dense borderless options-dense').classes('sm-weights sm-runs') \
+                    .tooltip('Which run the board shows')
+                ui.button('Compare', icon='sym_r_compare_arrows', on_click=self.open_compare) \
+                    .props('flat dense no-caps').classes('sm-tinted')
+
+    def settings(self, fit: dict | None) -> None:
+        """Which weights, and which Python environment."""
+        options = {'random': 'Random weights'}
+        if fit and fit['ok']:
+            options = {fit['model']: MODELS[fit['model']], **options}
+        ui.select(options, value=self.chosen_weights(fit), on_change=lambda e: setattr(self, 'weights', e.value)) \
+            .props('dense borderless options-dense').classes('sm-weights')
+        if fit and not fit['ok']:
+            with ui.button(icon='sym_r_info').props('flat round dense size=sm color=grey-7'):
+                ui.tooltip(f'Trained weights: {fit["why"]}.')
+            if fit['after']:
+                ui.button('Add LayerNorm', icon='sym_r_add', on_click=lambda: self.add_layernorm(fit['after'])) \
+                    .props('flat dense no-caps').classes('sm-tinted') \
+                    .tooltip(f'{fit["why"]}: add it, to use the trained weights')
+        env = envs.chosen()
+        with ui.button(env['name'], icon='sym_r_deployed_code').props('flat dense no-caps').classes('sm-env-button'):
+            ui.tooltip('Where the blocks run: a Python environment, with its libraries')
+            with ui.menu().classes('sm-env-menu'):
+                for item in envs.every():
+                    with ui.item(on_click=lambda item=item: self.use_env(item)):
+                        with ui.item_section().props('side'):
+                            ui.icon('sym_r_check').classes('sm-env-tick' + ('' if item['id'] == env['id'] else ' invisible'))
+                        with ui.item_section():
+                            ui.item_label(item['name'])
+                            ui.item_label({'built in': 'StudyMap’s own', 'yours': 'yours'}.get(item['where'], item['where'])) \
+                                .props('caption')
+                ui.separator()
+                with ui.item(on_click=lambda: self.open_envs()):
+                    with ui.item_section().props('side'):
+                        ui.icon('sym_r_tune')
+                    with ui.item_section():
+                        ui.item_label('Environments & Libraries…')
+
+    def use_env(self, env: dict) -> None:
+        envs.choose(env['id'])
+        self.bar.refresh()
+
+    async def open_envs(self, show: str | None = None, adding: str = '') -> None:
+        with self.host:
+            await envs.manager(show, adding)
+        if not self.page.board.is_deleted:
+            self.bar.refresh()
+
+    async def add_library(self, name: str) -> None:
+        """A block's code imports a library the environment doesn't have: add it there (or in a new one)."""
+        env = envs.chosen()
+        await self.open_envs(env['id'] if envs.can_change(env) else 'new', name)
 
     def show_run(self, e) -> None:
         self.shown = e.value
@@ -700,12 +889,13 @@ class LabPanel:
     def board_changed(self) -> None:
         self.bar.refresh()
 
-    async def add_photo(self, e) -> None:
+    async def add_photo(self, e, then=None) -> None:
         file = storage.new_file_path(self.page.path, e.file.name)
         await e.file.save(file)
-        self.image = str(file)
         self.page.files_changed()
-        self.bar.refresh()
+        self.set_image(str(file))
+        if then:
+            await then()
 
     def add_layernorm(self, after: str) -> None:
         import board as canvas
@@ -722,21 +912,37 @@ class LabPanel:
         record = self.current()
         block = record['result']['nodes'].get(node['id']) if record else None
         with ui.column().classes('sm-block-run w-full gap-1'):
-            with ui.row().classes('w-full items-center no-wrap gap-2'):
-                ui.label(f'Run {record["name"]}' if block else 'Run').classes('sm-panel-caption grow')
-                ui.button('Look Inside', icon='sym_r_frame_inspect', on_click=lambda: self.open_inside(node['id'])) \
-                    .props('flat dense no-caps').classes('sm-tinted') \
-                    .tooltip('Its code, line by line, with the real numbers after each line')
+            if node['data']['kind'] in {'tokens', 'image'}:
+                ui.label('Sample').classes('sm-panel-caption')
+                self.sample_editor(self.run)
+            ui.label(f'Run {record["name"]}' if block else 'Run').classes('sm-panel-caption')
             if block:
                 if block.get('error'):
                     ui.label(block['error']).classes('text-negative text-[13px] leading-snug')
-                ins = ' + '.join(shape_text(item) for item in block.get('inputs', [])) or 'nothing'
+                    self.library_button(block['error'])
+                ins = ' + '.join(shape_text(item) for item in block.get('inputs', [])) or 'the sample'
                 ui.label(f'{ins} → {shape_text(block.get("output")) or "?"}').classes('lb-shape')
                 if block.get('output'):
                     ui.html(view_html(block['output'], 260, 80, rows=False, compact=True)).classes('w-full')
             else:
-                ui.label('▶ Run the board (above it) to see the real numbers that go in and come out.') \
+                ui.label('Run it to see the real numbers that go in and come out.') \
                     .classes('sm-secondary text-[13px] leading-snug')
+            with ui.row().classes('w-full items-center no-wrap gap-1 mt-1'):
+                ui.button('Run This Part', icon='sym_r_play_arrow',
+                          on_click=lambda: self.open_steps(node['id'], run_now=True)) \
+                    .props('unelevated rounded no-caps').classes('grow') \
+                    .tooltip('Run the board and see this block step by step: what goes in, what happens, what comes out')
+                ui.button('Code', icon='sym_r_code', on_click=lambda: self.open_inside(node['id'])) \
+                    .props('flat no-caps').classes('sm-tinted') \
+                    .tooltip('Its code, line by line, with the real numbers after each line (and edit it)')
+
+    def library_button(self, error: str | None) -> None:
+        """When a block's code imports a library its environment doesn't have: a button to add it."""
+        name = envs.missing_module(error)
+        if name:
+            ui.button(f'Add {name}', icon='sym_r_download', on_click=lambda: self.add_library(name)) \
+                .props('unelevated rounded dense no-caps').classes('self-start') \
+                .tooltip('Add this library to the Python environment the blocks run in')
 
     # ----- Look Inside: the code, line by line -----
 
@@ -804,6 +1010,7 @@ class LabPanel:
                     if block and block.get('error'):
                         where = f' (line {block["line"]})' if block.get('line') else ''
                         ui.label(f'It stopped{where}: {block["error"]}').classes('sm-error-box')
+                        self.library_button(block['error'])
                 if state['editing']:
                     editor = ui.codemirror(source(), language='Python').classes('sm-code-editor w-full')
                     with ui.row().classes('gap-2'):
@@ -812,11 +1019,20 @@ class LabPanel:
                         ui.button('Back to the Original', on_click=lambda: save('')).props('flat no-caps')
                         ui.button('Cancel', on_click=cancel).props('flat no-caps')
                     ui.label('Your code is kept with this block on the board. The variables p (settings), w (weights) '
-                             'and sample are there for you; torch, F, math and np too.').classes('sm-tertiary text-xs')
+                             'and sample are there for you; torch, F, math and np too. Import any library of the '
+                             'environment the blocks run in. Comments like “# 1. what it does” make the steps of '
+                             'Step by Step.').classes('sm-tertiary text-xs')
                 else:
-                    shown_source = (block_a or block_b or {}).get('source') or source()
-                    ui.html(block_html(block_a, block_b, state['layer'], shown_source)) \
-                        .classes('codehilite w-full')
+                    changed = block_a and block_b and block_a.get('source') != block_b.get('source')
+                    if changed:  # line numbers differ: show the newer code, with its own numbers
+                        ui.label(f'The code changed between Run {state["a"]} and Run {state["b"]}, so these are '
+                                 f'Run {state["b"]}’s lines and numbers. Step by Step compares what came out.') \
+                            .classes('sm-live-hint')
+                        ui.html(block_html(block_b, None, state['layer'], block_b['source'])).classes('codehilite w-full')
+                    else:
+                        shown_source = (block_a or block_b or {}).get('source') or source()
+                        ui.html(block_html(block_a, block_b, state['layer'], shown_source)) \
+                            .classes('codehilite w-full')
 
         def turn(step: int) -> None:
             state['layer'] = max(0, state['layer'] + step)
@@ -852,6 +1068,199 @@ class LabPanel:
         draw()
         dialog.open()
         await dialog
+
+    # ----- Step by Step: the sample, then each block, with what happens inside it -----
+
+    async def open_steps(self, focus: str | None = None, run_now: bool = False) -> None:
+        """Every block in the order it runs: what goes in, the steps inside it (its code, with the real numbers after
+        each step) and what comes out. Run again (after a change) to see what changed: it is compared with the run
+        before. focus: a block to scroll to; run_now: run first."""
+        state = {'b': None, 'layer': {}, 'focus': focus, 'open': {focus} if focus else set()}
+        with self.host, ui.dialog().props('maximized') as dialog, ui.card().classes('sm-inside w-full p-0 gap-0'):
+            with ui.row().classes('sm-sheet-bar w-full items-center no-wrap px-2 gap-2'):
+                ui.button(icon='sym_r_close', on_click=dialog.close).props('flat round')
+                with ui.column().classes('gap-0 min-w-0'):
+                    ui.label('Step by Step').classes('text-[17px] font-semibold')
+                    subtitle = ui.label('').classes('sm-tertiary text-xs truncate')
+                ui.space()
+                controls = ui.row().classes('items-center no-wrap gap-2')
+            body = ui.column().classes('sm-inside-body w-full gap-0')
+
+        def draw() -> None:
+            controls.clear()
+            body.clear()
+            record = self.current()
+            other = self.run_named(state['b'])
+            if other is None or other is record:
+                other, state['b'] = None, None
+            same = bool(record and other and same_results(record, other))
+            if record:
+                where = 'GPU' if 'CPU' not in record['result']['device'] else 'CPU'
+                subtitle.set_text(f'Run {record["name"]} · {record["sample"]} · '
+                                  f'{MODELS.get(record["weights"], "random weights")}'
+                                  + (f' · in {record["env"]}' if record.get('env') else '')
+                                  + f' · {record["result"]["ms"]} ms on the {where}'
+                                  + (f' · the same results as Run {other["name"]}' if same else
+                                     f' · compared with Run {other["name"]}' if other else ''))
+            else:
+                subtitle.set_text('Not run yet')
+            if same:
+                other = None  # nothing to point out, step by step
+            with controls:
+                self.sheet_progress = ui.label(self.progress).classes('sm-tertiary text-xs')
+                names = {item['name']: f'vs. Run {item["name"]} · {item["sample"]}' for item in self.runs
+                         if not record or item['name'] != record['name']}
+                if names:
+                    ui.select({'': 'Compare with…', **names}, value=state['b'] or '',
+                              on_change=lambda e: (state.update(b=e.value or None), draw())) \
+                        .props('dense outlined options-dense').classes('sm-pick')
+                self.settings(trained_fit(self.page.board_data))
+                ui.button('Run', icon='sym_r_play_arrow', on_click=lambda: again(None)) \
+                    .props('unelevated rounded no-caps').classes('sm-run')
+            nodes, _, order = graph(self.page.board_data)
+            with body:
+                with ui.column().classes('sm-sbs-card w-full gap-2'):
+                    with ui.row().classes('w-full items-center no-wrap gap-3'):
+                        with ui.element('div').classes('sm-chip-icon fl-c-gray'):
+                            ui.icon('sym_r_input')
+                        with ui.column().classes('gap-0'):
+                            ui.label('Sample').classes('text-[17px] font-semibold')
+                            ui.label('What goes in. Change it, press Enter, and every block runs on it.') \
+                                .classes('sm-tertiary text-xs')
+                    self.sample_editor(lambda: again(None), big=True)
+                for node_id in order:
+                    ui.icon('sym_r_south').classes('sm-sbs-link')
+                    self.step_card(nodes[node_id], record, other, state, again, draw)
+                if not order:
+                    ui.label('Add blocks to the board first.').classes('sm-live-hint')
+            if state['focus']:
+                ui.run_javascript(f'setTimeout(() => document.getElementById("step-{state["focus"]}")'
+                                  f'?.scrollIntoView({{block: "start", behavior: "smooth"}}), 150)')
+                state['focus'] = None
+
+        async def again(node_id: str | None) -> None:
+            before = self.current()
+            if node_id:
+                state['open'].add(node_id)
+            record = await self.run()
+            if record and before:
+                state['b'] = before['name']  # what changed since the last run
+            state['focus'] = node_id
+            if not dialog.is_deleted:
+                draw()
+
+        draw()
+        dialog.open()
+        if run_now:
+            await again(focus)
+        await dialog
+        self.sheet_progress = None
+
+    def step_card(self, node: dict, record: dict | None, other: dict | None, state: dict, again, draw) -> None:
+        node_id, kind = node['id'], node['data']['kind']
+        spec = layers.LAYERS.get(kind, layers.LAYERS['custom'])
+        block = record['result']['nodes'].get(node_id) if record else None
+        partner = other['result']['nodes'].get(node_id) if other else None
+        source = (block or {}).get('source') or node['data'].get('code') or default_code(kind)
+        repeats = len((block or {}).get('layers', []))
+        layer = min(state['layer'].get(node_id, 0), max(repeats - 1, 0))
+
+        def turn(step: int) -> None:
+            state['layer'][node_id] = max(0, min(repeats - 1, layer + step))
+            state['open'].add(node_id)
+            draw()
+
+        with ui.column().classes('sm-sbs-card w-full gap-3').props(f'id=step-{node_id}'):
+            with ui.row().classes('w-full items-center no-wrap gap-3'):
+                with ui.element('div').classes(f'sm-chip-icon fl-c-{spec.color}'):
+                    ui.icon(f'sym_r_{spec.icon}')
+                with ui.column().classes('gap-0 min-w-0 grow'):
+                    ui.label(node['data'].get('name') or spec.caption).classes('text-[17px] font-semibold truncate')
+                    ui.label(f'{spec.caption} · {spec.hint}').classes('sm-tertiary text-xs truncate')
+                if repeats > 1:
+                    ui.button(icon='sym_r_chevron_left', on_click=lambda: turn(-1)).props('flat round dense') \
+                        .set_enabled(layer > 0)
+                    ui.label(f'Layer {layer + 1} of {repeats}').classes('text-sm font-medium whitespace-nowrap')
+                    ui.button(icon='sym_r_chevron_right', on_click=lambda: turn(1)).props('flat round dense') \
+                        .set_enabled(layer < repeats - 1)
+                if node['data'].get('code'):
+                    ui.label('Your own code').classes('sm-tag')
+                ui.button('Code', icon='sym_r_code',
+                          on_click=lambda: self.open_inside(node_id, record and record['name'], other and other['name'])) \
+                    .props('flat dense no-caps').classes('sm-tinted') \
+                    .tooltip('Line by line, with the numbers after each line; edit it there')
+                ui.button('Run', icon='sym_r_play_arrow', on_click=lambda: again(node_id)) \
+                    .props('flat dense no-caps').classes('sm-tinted') \
+                    .tooltip('Run again (after changing it) and see what changed here')
+            if not block:
+                ui.label('▶ Run to see what goes in, what happens inside and what comes out.') \
+                    .classes('sm-tertiary text-sm')
+                return
+            if block.get('error'):
+                where = f' (line {block["line"]})' if block.get('line') else ''
+                ui.label(f'It stopped{where}: {block["error"]}').classes('sm-error-box')
+                self.library_button(block['error'])
+            with ui.row().classes('w-full items-start no-wrap gap-4'):
+                with ui.column().classes('sm-sbs-side gap-1'):
+                    ui.label('In').classes('sm-sbs-key')
+                    ui.html(''.join(view_html(item, 320, 120, rows=False, compact=True) for item in block['inputs'])
+                            or '<span class="sm-tertiary text-sm">the sample</span>')
+                ui.icon('sym_r_arrow_forward').classes('sm-sbs-arrow')
+                with ui.column().classes('sm-sbs-side gap-1'):
+                    with ui.row().classes('items-center no-wrap gap-2'):
+                        ui.label('Out').classes('sm-sbs-key')
+                        if partner:
+                            self.change_badge(change(partner.get('output'), block.get('output')), other['name'])
+                    ui.html(view_html(block.get('output'), 320, 120, rows=False, compact=True))
+            found = steps(source)
+            if len(found) < 2:
+                return
+            lines = [re.sub(r'\s*<span class="c1">.*?</span>', '', line) for line in code_lines(source)]
+            ran = set(block['layers'][layer]) if block.get('layers') else set()
+            opened = node_id in state['open'] or bool(found and found[0].get('numbered'))
+            with ui.expansion(f'Inside, step by step ({len(found)})', value=opened,
+                              on_value_change=lambda e: state['open'].add(node_id) if e.value
+                              else state['open'].discard(node_id)) \
+                    .classes('sm-sbs-inside w-full'):
+                for step in found:
+                    self.step_row(step, block, partner, layer, lines, ran, other)
+
+    def step_row(self, step: dict, block: dict, partner: dict | None, layer: int, lines: list[str], ran: set,
+                 other: dict | None) -> None:
+        values = step_values(block, layer, step)
+        before = dict(step_values(partner, layer, step)) if partner else {}
+        skipped = bool(ran) and not any(line in ran for line in step['lines'])
+        with ui.row().classes('sm-sbs-step w-full items-start no-wrap gap-4' + (' sm-sbs-skipped' if skipped else '')):
+            with ui.column().classes('sm-sbs-left gap-1'):
+                with ui.row().classes('items-center no-wrap gap-2'):
+                    ui.label(str(step['number']) if step['number'] else '·').classes('sm-sbs-number')
+                    ui.label(step['title'] or 'this line').classes('text-[14px] font-medium')
+                    if skipped:
+                        ui.label('not run this time').classes('sm-tag sm-tag-gray')
+                code = ''.join(f'<div>{lines[line - 1] or " "}</div>' for line in step['lines'] if line <= len(lines))
+                ui.html(f'<div class="sm-sbs-code codehilite">{code}</div>').classes('w-full')
+            with ui.column().classes('sm-sbs-values gap-2'):
+                sizes = [(name, value) for name, value in values if value.get('kind') == 'text']
+                if sizes:
+                    ui.label('  ·  '.join(f'{name} = {value["text"]}' for name, value in sizes)) \
+                        .classes('sm-sbs-sizes')
+                for name, value in [(name, value) for name, value in values if value.get('kind') != 'text'][:4]:
+                    with ui.column().classes('gap-1'):
+                        with ui.row().classes('items-center no-wrap gap-2'):
+                            ui.label(name).classes('lb-name')
+                            if partner:
+                                self.change_badge(change(before.get(name), value), other['name'])
+                        ui.html(view_html(value, 320, 110, rows=False, compact=True))
+
+    @staticmethod
+    def change_badge(amount: float | None, name: str) -> None:
+        if amount is None:
+            return
+        if amount < 1e-6:
+            ui.label(f'same as Run {name}').classes('sm-badge-same')
+        else:
+            ui.label(f'{amount * 100:.0f}% changed since Run {name}' if amount >= 0.005 else
+                     f'a little changed since Run {name}').classes('sm-badge-changed')
 
     # ----- Compare: two runs, block by block -----
 

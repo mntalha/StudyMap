@@ -72,31 +72,50 @@ The window shows the app with Microsoft Edge WebView2 (part of Windows), just li
 
 ## Run a board on a sample
 
-Above every board: write a sentence (or choose a photo), then **Run**. Each block runs its PyTorch code on it, on your
-GPU, and shows what really came out: the shape, and a picture of the numbers (blue below 0, orange above).
+The sample is the first block: a **Text tokens** block shows its sentence (“The cat sat on the”), an **Image** block
+its photo. Tap it to change it. Opening a part runs its board once; **Run** (above the board) runs it again. Each block
+runs its PyTorch code on your GPU and shows what really came out, right on the board: the shape, and a picture of the
+numbers (blue below 0, orange above).
 
 ```
- [ The cat sat on the ]  [ GPT-2, trained ▾ ]  [ ▶ Run ]
- Run A · GPT-2, trained · next word after “ the”:  floor 7.6% · bed 6.5% · couch 5.4%
+ [ ▶ Run ] [ Step by Step ]  Run A · “The cat sat on the” · 140 ms     [ GPT-2, trained ▾ ] [ ⬡ StudyMap ▾ ]
 
- Tap a block → Look Inside
-  IN   x (1, 5, 768)                          ▦ one row per word
-  1  def positional(x, p, w):
-  2      T, d = x.shape[1], x.shape[2]        T 5 · d 768
-  6      pos = torch.arange(T)[:, None]       [0 1 2 3 4]
-  …    (lines that didn't run are dimmed)
-  OUT  out (1, 5, 768)                        ▦
+ Step by Step                                               vs. Run A ▾   ▶ Run
+  Sample      [ The cat sat on the                ]
+     ↓
+  Transformer block                 ‹ Layer 1 of 12 ›   Code   ▶ Run
+   IN (1, 5, 768) ▦   →   OUT (1, 5, 768) ▦   12% changed since Run A
+   Inside, step by step
+    ·  its sizes              B = 1 · T = 5 · d = 768 · h = 12
+    1  normalize each token   a = F.layer_norm(x, …)              a (1, 5, 768) ▦
+    2  queries, keys, values  q, k, v = (a @ w['qkv'] …).split(…)  q k v (1, 12, 5, 64) ▦
+    …
 ```
 
+- **Step by Step** (above the board, or **Run This Part** on a block): the sample, then every block in order, with
+  what goes in, what comes out and the steps inside it, each with its real numbers. A Transformer block runs 12 times;
+  ‹ › go through its layers. **Run** on a block runs again and marks what changed since the run before.
 - **Weights.** When the board is GPT-2 or ViT-Base (like the ready-made ones), it can run with the trained weights:
   real predictions (they download once: about 550 and 350 MB). Any other board, or **Random weights**, gets small
   random weights, the same every run: the outputs mean nothing, but you see how the math works.
-- **Look Inside** (tap a block): its code, with the value after every line. A Transformer block runs 12 times; ‹ › go
-  through its layers. **Edit Code** changes this block's code (kept with the block); **Back to the Original** undoes it.
+- **Code** (on a block): its code, with the value after every line. **Edit Code** changes this block's code (kept with
+  the block); **Back to the Original** undoes it. Numbered comments (`# 1. normalize each token`) make its steps.
 - **Compare**: every run is kept (A, B, C…). Change the sentence, the weights or the code and run again; Compare shows
-  how much each block's output changed, and Look Inside shows both runs side by side, line by line, with B − A.
+  how much each block's output changed, and Code shows both runs side by side, line by line, with B − A.
 
 The code of every kind of block is in `block_code.py`. A photo comes from this part's Photos & Files (**Add Photo…**).
+
+### Your own Python environment, with your libraries
+
+Blocks run in the environment picked next to **Run** (⬡ StudyMap: the app's own Python). In **Environments &
+Libraries…** (that menu, or Settings):
+
+- **New Environment** makes one of yours. **Start with StudyMap's libraries** (on) gives it PyTorch on the GPU without
+  downloading it again; off, it is an empty Python to fill yourself. It lives in `%LOCALAPPDATA%\StudyMap\envs`.
+- **Libraries**: add any pip library (`einops timm`), then `import` it in a block's code. PyTorch comes from PyTorch's
+  own site, built for NVIDIA GPUs. A block that imports a library its environment lacks shows **Add …**.
+- Your **Anaconda** environments show up too, with what they still need to run boards.
+- StudyMap's own Python can't be changed here, so the app keeps working.
 
 ## The AI assistant
 
@@ -222,9 +241,10 @@ variable, if set, wins over the chosen folder.
 | `tablet.py` | the tablet with Developer Mode: connecting, copying its notebooks, and the pen as you write |
 | `live_page.py`, `static/live.js` | the page you are writing on, live |
 | `screen_share.py` | your tablet's screen, copied from the reMarkable app's Screen Share window |
-| `block_code.py` | what each kind of block does, as PyTorch code (what Look Inside shows) |
+| `block_code.py` | what each kind of block does, as PyTorch code (what Code and Step by Step show) |
 | `runner.py` | runs a board on a sample, line by line, in its own process (PyTorch, on the GPU) |
-| `lab.py` | the run bar, runs and comparing them, Look Inside, and the pictures of numbers |
+| `lab.py` | the run bar, the sample, runs and comparing them, Step by Step, Code (line by line), pictures of numbers |
+| `envs.py` | Python environments to run blocks in: yours (venvs), Anaconda's, and adding libraries with pip |
 | `storage.py` | folders and files, and which folder your notes are in |
 | `static/` | the look (CSS, the Inter font), the app icon, and a small browser helper for "explain more" |
 | `flow/` | Vue Flow, bundled into one file (licenses in `flow/LICENSES.txt`) |

@@ -747,6 +747,10 @@ export default {
                 <span v-else-if="info(node).shape && !info(node).warning" class="material-symbols-rounded fl-tick">check_circle</span>
               </div>
               <div class="fl-name">{{ node.data.name }}</div>
+              <div v-if="info(node).sample" class="fl-sample" :title="'The sample that goes in: ' + info(node).sample.text">
+                <img v-if="info(node).sample.img" :src="info(node).sample.img" draggable="false" alt="" />
+                <span v-else>{{ info(node).sample.text }}</span>
+              </div>
               <div class="fl-hint">{{ spec(node).hint }}</div>
               <div v-if="paramText(node)" class="fl-params">{{ paramText(node) }}</div>
               <div v-if="info(node).shape || (info(node).inputs || []).length" class="fl-io">
