@@ -95,7 +95,7 @@ The AI only gets StudyMap's own tools: it can read and change this topic's board
 ## Handwriting from your reMarkable
 
 Write on the tablet as usual. The **reMarkable** panel, on the right of every part, shows the page you wrote on last,
-and follows you as you write.
+and follows you as you write. (Why these ways and not others: [docs/remarkable-options.md](docs/remarkable-options.md).)
 
 ```
  Screen Share (easiest)   tablet → reMarkable app's Screen Share window → StudyMap                 live, as you write
