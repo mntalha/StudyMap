@@ -6,3 +6,8 @@ pywebview>=6.2
 rmscene>=0.8
 asyncssh>=2.21
 pillow>=10
+numpy>=1.26
+safetensors>=0.4
+huggingface_hub>=0.23
+tokenizers>=0.21,<1
+# and PyTorch, to run boards (see README › Start): pip install torch --index-url https://download.pytorch.org/whl/cu128

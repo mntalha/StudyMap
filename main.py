@@ -33,6 +33,7 @@ import storage
 import tablet
 from assistant import AssistantPanel
 from board import Board, clean_board, logic, preview_svg, typed
+from lab import LabPanel
 from live_page import LivePage
 from notes_editor import NotesEditor
 
@@ -702,6 +703,8 @@ class PartPage:
                 info['excerpt'] = notes.excerpt(storage.read_notes(child))
             if 'board' in found:
                 info['preview'] = preview_svg(clean_board(storage.read_board(child)) or {})
+        if getattr(self, 'lab', None):
+            self.lab.decorate(status)  # the last run's real numbers, on each block
         return status
 
     def board_section(self) -> None:
@@ -710,6 +713,8 @@ class PartPage:
         with ui.card().classes('sm-card sm-board-card w-full gap-2'):
             with section_header('sym_r_dashboard', 'Board'):
                 ui.label('Tap a block to see its notes · double-click to open it').classes('sm-tertiary text-xs gt-xs')
+            self.lab = LabPanel(self)
+            self.lab.bar()
             self.board = Board(self.board_data, self.status, layers.library(storage.read_presets()), self.media(),
                                self.path, back).classes('w-full')
             self.board.on('change', self.board_changed)
@@ -755,6 +760,7 @@ class PartPage:
             self.status = self.check()
             self.board.set_status(self.status)
             self.show_status()
+            self.lab.board_changed()
         if self.labels() != labels_before:
             self.orphans.refresh()
 
@@ -768,6 +774,7 @@ class PartPage:
                 self.rev += 1
                 self.board.set_board(self.board_data, self.rev, self.status)
                 self.orphans.refresh()
+                self.lab.board_changed()
                 self.inspect(self.selected if self.node(self.selected) or self.edge(self.selected) else None)
             elif what == 'notes':
                 self.notes_editor.set_markdown(storage.read_notes(self.path))
@@ -939,6 +946,7 @@ class PartPage:
                              on_change=lambda e, key=key: self.set_param(node['id'], key, e.value)).props('dense outlined')
         self.status_view = ui.html('').classes('w-full')
         self.show_status()
+        self.lab.block_section(node)
         self.part_preview(self.name_of(node))
         self.buttons(node, 'Save to the Library, under My parts', lambda: self.save_layer(node['id']))
 

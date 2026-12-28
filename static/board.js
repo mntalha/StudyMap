@@ -759,6 +759,16 @@ export default {
               </div>
               <div v-if="info(node).error" class="fl-problem">{{ info(node).error }}</div>
               <div v-else-if="info(node).warning" class="fl-problem fl-warning">{{ info(node).warning }}</div>
+              <div v-if="info(node).run" class="fl-run" :class="{ 'fl-run-bad': info(node).run.error }"
+                   :title="info(node).run.error || 'Run ' + info(node).run.name + ': what came out of this block'">
+                <div class="fl-run-top">
+                  <span class="material-symbols-rounded">play_circle</span>
+                  <span class="fl-run-name">Run {{ info(node).run.name }}</span>
+                  <span class="fl-run-shape">{{ info(node).run.error ? "stopped" : info(node).run.shape }}</span>
+                </div>
+                <img v-if="info(node).run.img && !info(node).run.error" :src="info(node).run.img" draggable="false" alt="" />
+                <div v-if="info(node).run.text && !info(node).run.error" class="fl-run-text">{{ info(node).run.text }}</div>
+              </div>
               <div v-if="info(node).excerpt" class="fl-excerpt">{{ info(node).excerpt }}</div>
               <div v-if="info(node).preview" class="fl-preview" v-html="safe(info(node).preview)"></div>
               <div v-if="(info(node).marks || []).length" class="fl-marks">

@@ -34,9 +34,11 @@ cd StudyMap
 python -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
+pip install torch --index-url https://download.pytorch.org/whl/cu128
 python main.py --shortcut
 ```
 
+The torch line installs PyTorch for an NVIDIA GPU, to run boards on samples (without an NVIDIA GPU: `pip install torch`).
 The last line puts **StudyMap** on your desktop and in the Start menu. From then on, click the icon (no terminal needed).
 Closing the window closes the app.
 
@@ -61,11 +63,40 @@ The window shows the app with Microsoft Edge WebView2 (part of Windows), just li
 | Add photos, PDFs, HTML figures | Drop files from your computer onto the board, paste a screenshot (Ctrl+V), or use the picture button. They are also kept under **Photos & Files**. |
 | Change a figure | On an HTML figure, tap **✎** and click the part to change (a label, a layer, a color), then tell the AI what to change. The button next to it rebuilds the figure as blocks on the board. |
 | Follow the data | **Steps** (toolbar) lights up one block at a time, in the order the data flows, with its shapes and notes. ← → to move, Esc to stop. |
+| Run it on a real sample | **Run**, above the board: see [Run a board on a sample](#run-a-board-on-a-sample). |
 | Copy and paste | Ctrl+C / Ctrl+V (also between boards), Ctrl+D to duplicate, Delete to remove. |
 | Make your own parts | Use **Custom layer** (write its output shape) or change any block, then tap the bookmark button: it goes to **My parts** in the Library. A frame saves with everything inside it. |
 | Write notes | **Notes** under the board: just type, like on a page; it saves as you type. Type **/** for headings, lists, tables, math and pictures, or paste a picture. Select a sentence and tap **Explain More** to hide an explanation behind a **+**. |
 | Keep handwriting | **reMarkable**, on the right of every part: see [Handwriting from your reMarkable](#handwriting-from-your-remarkable). |
 | Get help from the AI | **Ask AI** on the board: see below. |
+
+## Run a board on a sample
+
+Above every board: write a sentence (or choose a photo), then **Run**. Each block runs its PyTorch code on it, on your
+GPU, and shows what really came out: the shape, and a picture of the numbers (blue below 0, orange above).
+
+```
+ [ The cat sat on the ]  [ GPT-2, trained ▾ ]  [ ▶ Run ]
+ Run A · GPT-2, trained · next word after “ the”:  floor 7.6% · bed 6.5% · couch 5.4%
+
+ Tap a block → Look Inside
+  IN   x (1, 5, 768)                          ▦ one row per word
+  1  def positional(x, p, w):
+  2      T, d = x.shape[1], x.shape[2]        T 5 · d 768
+  6      pos = torch.arange(T)[:, None]       [0 1 2 3 4]
+  …    (lines that didn't run are dimmed)
+  OUT  out (1, 5, 768)                        ▦
+```
+
+- **Weights.** When the board is GPT-2 or ViT-Base (like the ready-made ones), it can run with the trained weights:
+  real predictions (they download once: about 550 and 350 MB). Any other board, or **Random weights**, gets small
+  random weights, the same every run: the outputs mean nothing, but you see how the math works.
+- **Look Inside** (tap a block): its code, with the value after every line. A Transformer block runs 12 times; ‹ › go
+  through its layers. **Edit Code** changes this block's code (kept with the block); **Back to the Original** undoes it.
+- **Compare**: every run is kept (A, B, C…). Change the sentence, the weights or the code and run again; Compare shows
+  how much each block's output changed, and Look Inside shows both runs side by side, line by line, with B − A.
+
+The code of every kind of block is in `block_code.py`. A photo comes from this part's Photos & Files (**Add Photo…**).
 
 ## The AI assistant
 
@@ -191,6 +222,9 @@ variable, if set, wins over the chosen folder.
 | `tablet.py` | the tablet with Developer Mode: connecting, copying its notebooks, and the pen as you write |
 | `live_page.py`, `static/live.js` | the page you are writing on, live |
 | `screen_share.py` | your tablet's screen, copied from the reMarkable app's Screen Share window |
+| `block_code.py` | what each kind of block does, as PyTorch code (what Look Inside shows) |
+| `runner.py` | runs a board on a sample, line by line, in its own process (PyTorch, on the GPU) |
+| `lab.py` | the run bar, runs and comparing them, Look Inside, and the pictures of numbers |
 | `storage.py` | folders and files, and which folder your notes are in |
 | `static/` | the look (CSS, the Inter font), the app icon, and a small browser helper for "explain more" |
 | `flow/` | Vue Flow, bundled into one file (licenses in `flow/LICENSES.txt`) |
