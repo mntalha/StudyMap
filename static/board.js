@@ -409,7 +409,7 @@ export default {
       this.nudge = (this.nudge + 1) % 6; // so things added one after another don't hide each other
       return { x: at.x - 110 + this.nudge * 24, y: at.y - 60 + this.nudge * 24 };
     },
-    place(item, at, announce = true) {
+    place(item, at, announce = true, chain = false) {
       let nodes = [];
       let edges = [];
       if (item.template) {
@@ -433,7 +433,13 @@ export default {
         const behind = item.media === "image" ? { zIndex: -2 } : {}; // frames drawn on an image stay on top of it
         nodes = [{ id: newId("n"), type: item.media, position: at, ...behind, style: { width: px(width), height: px(height) }, data: { url: item.url, name: item.name, kind: item.kind || "" } }];
       } else if (item.kind) {
-        nodes = [{ id: newId("n"), type: "layer", position: at, data: { kind: item.kind, name: item.caption, params: clone(item.params || {}) } }];
+        // a layer added while one block is selected comes after it, connected: add blocks one after another
+        const selected = chain ? this.flow.getSelectedNodes.value : [];
+        const after = selected.length === 1 && selected[0].type === "layer" && item.inputs !== "none" ? selected[0] : null;
+        const where = after && !at ? { x: after.computedPosition.x + 320, y: after.computedPosition.y } : at || this.middle();
+        nodes = [{ id: newId("n"), type: "layer", position: where, data: { kind: item.kind, name: item.caption, params: clone(item.params || {}) } }];
+        if (after) edges = [{ id: newId("e"), source: after.id, target: nodes[0].id }];
+        if (after && !at) setTimeout(() => this.showPair(after.computedPosition.x, where), 150);
       } else if (item.note) {
         nodes = [{ id: newId("n"), type: "note", position: at, style: { width: px(SIZES.note[0]) }, data: { text: "", html: "", color: "yellow" } }];
       } else if (item.frame) {
@@ -449,8 +455,24 @@ export default {
       if (announce) this.tell(nodes.length === 1 ? nodes[0].id : null);
     },
     add(item) {
-      this.place(item, this.middle());
+      this.place(item, item.kind && !item.template ? null : this.middle(), true, true);
       if (window.innerWidth <= 700) this.showPanel = false; // on a phone, show the board again
+    },
+    showPair(fromX, to) {
+      // a block just added after another: show both, in the room between the panels on the left and right
+      const box = this.$el.getBoundingClientRect();
+      const shown = (selector) => {
+        const element = this.$el.querySelector(selector);
+        return element && element.offsetParent ? element.getBoundingClientRect() : null;
+      };
+      const panel = shown(".sm-panel");
+      const inspector = shown(".sm-inspector");
+      const left = panel ? panel.right - box.left : 0;
+      const right = inspector ? box.right - inspector.left : 0;
+      const width = to.x + 220 - fromX;
+      const zoom = Math.min(this.zoom || 1, Math.max(0.4, (box.width - left - right) / (width + 120)));
+      const middle = (fromX + to.x + 220) / 2;
+      this.flow.setCenter(middle - (left - right) / 2 / zoom, to.y + 60, { zoom, duration: 350 });
     },
     drag(event, item) {
       event.dataTransfer.setData("application/studymap", JSON.stringify(item));
@@ -462,7 +484,7 @@ export default {
     drop(event) {
       const at = this.flow.screenToFlowCoordinate({ x: event.clientX, y: event.clientY });
       const text = event.dataTransfer && event.dataTransfer.getData("application/studymap");
-      if (text) this.place(JSON.parse(text), { x: at.x - 100, y: at.y - 40 });
+      if (text) this.place(JSON.parse(text), { x: at.x - 100, y: at.y - 40 }, true, true);
       else if (event.dataTransfer && event.dataTransfer.files.length) this.upload(event.dataTransfer.files, at);
     },
     imageLoaded(node, event) {

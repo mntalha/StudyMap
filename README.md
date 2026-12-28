@@ -49,7 +49,7 @@ The window shows the app with Microsoft Edge WebView2 (part of Windows), just li
 | To… | Do this |
 |---|---|
 | Start a topic | **New Topic**. List its main parts, one per line: each becomes a block, connected left to right. |
-| Add a block | **Library** (top left of the board): drag a part onto the board, or click it. Search finds parts fast. |
+| Add a block | **Library** (top left of the board): drag a part onto the board, or click it. Search finds parts fast. A layer added while a block is selected comes after it, connected: click Image, then Conv2d, and you have Image → Conv2d. |
 | Start from a whole model | Library → **Ready-made**: GPT, ViT, small CNN, a Transformer or ResNet block from the inside. |
 | Connect blocks | Drag from the dot on the right of one block to the dot on the left of the next. |
 | Check the shapes | Lines turn **green** when the shapes fit, **red** (and the block gets a ⚑ flag) when they don't. The top bar says how many problems there are; tap it to jump to the first one. Tap a line to see why. |
