@@ -1385,6 +1385,15 @@ a.sm-link-button:hover { background: rgba(0, 113, 227, 0.16); }
 .sm-direction { flex: none; border-radius: 10px; background: #fff; }
 .sm-direction .q-btn { min-height: 30px; padding: 0 12px; font-size: 13px; }
 
+/* ---------- the data check (gates.py): before a sample goes into the model ---------- */
+.sm-gate { padding: 7px 12px; border-radius: 10px; font-size: 13.5px; line-height: 1.4; }
+.sm-gate-stop { background: #fff0ef; color: #c4150c; }
+.sm-gate-warn { background: #fff8e6; color: #93600a; }
+.sm-gate-icon { font-size: 22px; color: #ff3b30; }
+.sm-gate-chip { flex: none; padding: 1px 9px; border-radius: 999px; background: #fff8e6; color: #93600a; font-size: 12px; font-weight: 600; white-space: nowrap; cursor: default; }
+.sm-gate-chip-stop { background: #fff0ef; color: #c4150c; }
+.sm-gate-tip { white-space: pre-line; font-size: 12.5px; max-width: 360px; }
+
 /* ---------- Python environments ---------- */
 .q-btn.sm-env-button { max-width: 190px; padding: 0 10px; border-radius: 10px; background: #fff; color: var(--sm-text); }
 .q-btn.sm-env-button .q-btn__content { flex-wrap: nowrap; overflow: hidden; white-space: nowrap; font-size: 14px; }

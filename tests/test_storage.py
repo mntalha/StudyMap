@@ -31,6 +31,13 @@ def test_files_are_only_served_from_inside_the_part():
     assert storage.file_path('transformer', '../../secret.txt') is None
 
 
+def test_numbered_topics_come_in_their_order_then_the_others():
+    for name in ('10 · DeepSeek', 'Scratch', '2 · Transformer', '1 · How AI Models Work'):
+        storage.create_topic(name, [])
+    assert [topic['title'] for topic in storage.topics()] == \
+        ['1 · How AI Models Work', '2 · Transformer', '10 · DeepSeek', 'Scratch']
+
+
 def test_old_versions_and_removed_things_are_kept():
     slug = storage.create_topic('Transformer', ['Tokenization'])
     for version in ('v1', 'v2', 'v3'):  # quick saves in the same second must not overwrite each other

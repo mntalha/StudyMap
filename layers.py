@@ -25,7 +25,7 @@ class Layer:
     category: str
     shape: Callable[[list[Shape], dict], Shape]
     params: dict = field(default_factory=dict)  # name: default value ('auto' = take it from the input)
-    inputs: str = 'one'  # 'none', 'one', 'optional' (none or one) or 'many'
+    inputs: str = 'one'  # 'none', 'one', 'optional' (none or one), 'many' or 'any' (none, one or more)
     hint: str = ''
 
 
@@ -286,7 +286,11 @@ def _detection_loss(ins, p):
 
 def _custom(ins, p):
     out = str(p.get('output', 'same')).strip()
-    return ins[0] if out in {'', 'same'} else parse_shape(out)
+    if out in {'', 'same'}:
+        if not ins:
+            raise ShapeError('write its output shape (like (B, 10)), or connect an input')
+        return ins[0]
+    return parse_shape(out)
 
 
 LAYERS: dict[str, Layer] = {
@@ -359,8 +363,8 @@ LAYERS: dict[str, Layer] = {
                             {'targets': '0: 0.27 0.55 0.48 0.80; 0: 0.75 0.50 0.45 0.85'}, 'many',
                             'Matches queries to objects, then class + box loss'),
     'output': Layer('Output', 'logout', 'gray', 'Heads & losses', _same, hint='The end of the model'),
-    'custom': Layer('Custom layer', 'widgets', 'purple', 'Other', _custom, {'output': 'same'},
-                    hint='Anything else: write its output shape, or “same”'),
+    'custom': Layer('Custom layer', 'widgets', 'purple', 'Other', _custom, {'output': 'same'}, 'any',
+                    hint='Anything else: write its code, and its output shape (or “same”)'),
 }
 
 HINTS = [('lm head', 'lm_head'), ('next token', 'output'), ('patch', 'patch_embed'), ('embed', 'embedding'),
@@ -425,7 +429,7 @@ def check(board: dict) -> dict:
                 if ins:
                     status['warning'] = 'an input block ignores what is connected to it'
                 shapes[node_id] = layer.shape([], params)
-            elif layer.inputs == 'optional' and not ins:
+            elif layer.inputs in {'optional', 'any'} and not ins:
                 shapes[node_id] = layer.shape([], params)
             elif not ins:
                 status['warning'] = 'connect an input on the left'

@@ -48,7 +48,7 @@ The window shows the app with Microsoft Edge WebView2 (part of Windows), just li
 
 | To… | Do this |
 |---|---|
-| Start a topic | **New Topic**. List its main parts, one per line: each becomes a block, connected left to right. |
+| Start a topic | **New Topic**. List its main parts, one per line: each becomes a block, connected left to right. Start its name with a number (“3 · Vision Transformer”) and Topics lists it in that order. |
 | Add a block | **Library** (top left of the board): drag a part onto the board, or click it. Search finds parts fast. A layer added while a block is selected comes after it, connected: click Image, then Conv2d, and you have Image → Conv2d. |
 | Start from a whole model | Library → **Ready-made**: GPT, ViT, small CNN, a Transformer or ResNet block from the inside. |
 | Connect blocks | Drag from the dot on the right of one block to the dot on the left of the next. |
@@ -64,7 +64,7 @@ The window shows the app with Microsoft Edge WebView2 (part of Windows), just li
 | Follow the data | **Steps** (toolbar) lights up one block at a time, in the order the data flows, with its shapes and notes. ← → to move, Esc to stop. |
 | Run it on a real sample | **Run**, above the board: see [Run a board on a sample](#run-a-board-on-a-sample). |
 | Copy and paste | Ctrl+C / Ctrl+V (also between boards), Ctrl+D to duplicate, Delete to remove. |
-| Make your own parts | Use **Custom layer** (write its output shape) or change any block, then tap the bookmark button: it goes to **My parts** in the Library. A frame saves with everything inside it. |
+| Make your own parts | Use **Custom layer** (write its code, and its output shape; it takes no input, one or several, like a cross-attention that reads tokens and an image) or change any block, then tap the bookmark button: it goes to **My parts** in the Library. A frame saves with everything inside it. |
 | Write notes | Notes live on the board. The part's own notes are its **Notes** note (the AI and Make Digital write there too): double-click it to write, in Markdown and math. Add more notes with the note button. |
 | Keep handwriting | **reMarkable**, on the right of every part: see [Handwriting from your reMarkable](#handwriting-from-your-remarkable). |
 | Get help from the AI | **Ask AI** on the board: see below. |
@@ -122,6 +122,23 @@ Libraries…** (that menu, or Settings):
   own site, built for NVIDIA GPUs. A block that imports a library its environment lacks shows **Add …**.
 - Your **Anaconda** environments show up too, with what they still need to run boards.
 - StudyMap's own Python can't be changed here, so the app keeps working.
+
+### The data check, and CI
+
+Like a production ML pipeline, a sample is checked before it goes into a model (`gates.py`):
+
+```
+ sample ─▶ data check ─▶ model ─▶ output check ─▶ result
+           ✋ stop: blank, broken or huge image · empty, binary or too-long text · NaN numbers
+           ⚠ warn: noise · very dark or flat photo · grey image · mostly symbols or non-English text
+```
+
+A stopped sample shows why, with **Run Anyway** to see what bad data does to the model; warnings stay with the run
+(**⚠ data** above the board). After a run, NaN or infinity in any block is flagged too.
+
+On GitHub, every push and pull request runs `.github/workflows/ci.yml`: first `tests/test_gates.py`, which sends
+real-like good and bad samples through the checks (good data must go through; wrong or very different data must be
+stopped or flagged), then every other test, on the CPU. If bad data could get through, the pipeline fails.
 
 ## The AI assistant
 
@@ -250,6 +267,7 @@ variable, if set, wins over the chosen folder.
 | `runner.py` | runs a board on a sample, line by line, in its own process (PyTorch, on the GPU) |
 | `lab.py` | the run bar, the sample, runs and comparing them, Step by Step, Code (line by line), pictures of numbers |
 | `envs.py` | Python environments to run blocks in: yours (venvs), Anaconda's, and adding libraries with pip |
+| `gates.py` | the data check: what a sample must pass before it goes into a model, and the output check after |
 | `storage.py` | folders and files, and which folder your notes are in |
 | `static/` | the look (CSS, the Inter font), the app icon, and a small browser helper for "explain more" |
 | `flow/` | Vue Flow, bundled into one file (licenses in `flow/LICENSES.txt`) |

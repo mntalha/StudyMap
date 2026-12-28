@@ -323,7 +323,7 @@ def contents(path: str) -> set[str]:
 
 
 def topics() -> list[dict]:
-    """All topics, most recently changed first."""
+    """All topics: numbered ones in order (“3 · Vision Transformer”), then the others, most recently changed first."""
     result = []
     for folder in DATA.iterdir() if DATA.exists() else []:
         if folder.is_dir() and SLUG_RE.fullmatch(folder.name) and (folder / 'part.json').exists():
@@ -335,7 +335,11 @@ def topics() -> list[dict]:
                 'files': sum(1 for file in everything if file.parent.name == 'files'),
                 'changed': max(file.stat().st_mtime for file in everything),
             })
-    return sorted(result, key=lambda topic: topic['changed'], reverse=True)
+
+    def place(topic: dict) -> tuple:
+        number = re.match(r'\s*(\d+)\b', topic['title'])
+        return (0, int(number.group(1)), 0) if number else (1, 0, -topic['changed'])
+    return sorted(result, key=place)
 
 
 def create_topic(name: str, part_names: list[str]) -> str:

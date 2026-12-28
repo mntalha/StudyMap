@@ -29,6 +29,7 @@ from pygments.formatters import HtmlFormatter
 from pygments.lexers import PythonLexer
 
 import envs
+import gates
 import layers
 import storage
 
@@ -779,6 +780,35 @@ class LabPanel:
                     waiting.append(source)
         return found
 
+    def check_sample(self) -> list:
+        """The data gates (gates.py) on the sample, before it goes into the model."""
+        found = []
+        if 'text' in self.inputs():
+            found += gates.check_text(self.text)
+        if 'image' in self.inputs() and self.image:
+            node = self.input_node('image')
+            channels = params(node).get('channels', 3) if node else 3
+            found += gates.check_image(self.image, channels if isinstance(channels, int) else 3)
+        return found
+
+    async def run_anyway(self, findings: list) -> bool:
+        """The sample was stopped by the data gates: say why. Running it anyway shows what bad data does."""
+        with self.host, ui.dialog() as dialog, ui.card().classes('sm-settings sm-gate-card w-full max-w-md p-5 gap-2'):
+            with ui.row().classes('items-center no-wrap gap-2'):
+                ui.icon('sym_r_block').classes('sm-gate-icon')
+                ui.label('The data check stopped this sample').classes('text-[17px] font-semibold')
+            ui.label('In a real pipeline it would not reach the model:').classes('sm-secondary text-sm')
+            for finding in findings:
+                ui.label(str(finding)).classes('sm-gate ' + ('sm-gate-stop' if finding.level == gates.STOP
+                                                            else 'sm-gate-warn'))
+            with ui.row().classes('w-full justify-end gap-2 mt-2'):
+                ui.button('Cancel', on_click=lambda: dialog.submit(False)).props('flat no-caps')
+                ui.button('Run Anyway', on_click=lambda: dialog.submit(True)) \
+                    .props('unelevated rounded no-caps color=negative')
+        answer = await dialog
+        dialog.delete()
+        return bool(answer)
+
     async def run(self, quiet: bool = False, everything: bool = False, part: str | None = None) -> dict | None:
         """Run the board on the sample (or only the selected blocks, and what feeds them); it becomes the newest
         run (A, B, C…). quiet: say nothing if it can't run. everything: the whole board, whatever is selected.
@@ -796,6 +826,9 @@ class LabPanel:
         if 'text' in self.inputs() and not self.text.strip():
             if not quiet:
                 ui.notify('Write a sentence on the Text block first.', type='warning')
+            return None
+        findings = await run.io_bound(self.check_sample)
+        if gates.stopped(findings) and (quiet or not await self.run_anyway(findings)):
             return None
         env = envs.chosen()
         info = await run.io_bound(envs.look, env)
@@ -829,6 +862,7 @@ class LabPanel:
             Path(self.image).name if 'image' in self.inputs() else 'random numbers'
         record = {'name': _letters(COUNTED[self.page.path] - 1), 'sample': sample, 'weights': weights,
                   'env': '' if env['id'] == envs.BUILT_IN else env['name'], 'only': len(only),
+                  'checks': [str(finding) for finding in findings + gates.check_outputs(result)],
                   'result': result, 'logic': self.page.logic, 'when': datetime.now(),
                   'names': {node_id: node['data'].get('name', '') for node_id, node in nodes.items()}}
         runs = self.runs
@@ -924,6 +958,11 @@ class LabPanel:
                     ui.label(f'Run {record["name"]}{part} · {record["sample"]} · {result["ms"]} ms on the {where}'
                              + (' · the board changed since' if stale else '')) \
                         .classes('sm-secondary text-xs truncate')
+                    if record.get('checks'):
+                        stop = any(check.startswith('✋') for check in record['checks'])
+                        with ui.label(f'{"✋" if stop else "⚠"} data').classes('sm-gate-chip' + (' sm-gate-chip-stop'
+                                                                                               if stop else '')):
+                            ui.tooltip('\n'.join(record['checks'])).classes('sm-gate-tip')
                     backward = result.get('backward')
                     if backward and backward.get('loss') is not None:
                         ui.label(f'loss {backward["loss"]:.3g}').classes('sm-guess sm-loss') \
@@ -1251,6 +1290,11 @@ class LabPanel:
                             ui.label('What goes in. Change it, press Enter, and every block runs on it.') \
                                 .classes('sm-tertiary text-xs')
                     self.sample_editor(lambda: again(None), big=True)
+                    if record and record.get('checks'):
+                        ui.label('Data check').classes('sm-sbs-key mt-1')
+                        for check in record['checks']:
+                            ui.label(check).classes('sm-gate ' + ('sm-gate-stop' if check.startswith('✋')
+                                                                  else 'sm-gate-warn'))
                 for node_id in order:
                     ui.icon('sym_r_south').classes('sm-sbs-link')
                     self.step_card(nodes[node_id], record, other, state, again, draw)
