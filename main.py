@@ -36,7 +36,6 @@ from assistant import AssistantPanel
 from board import Board, clean_board, logic, preview_svg, typed
 from lab import LabPanel
 from live_page import LivePage
-from notes_editor import NotesEditor
 
 HOST = '127.0.0.1'  # this computer only; README.md explains how to open it on your phone
 PORT = 8080
@@ -48,7 +47,7 @@ ACCENT = '#0071e3'  # Apple blue
 MARKS = ('notes', 'images', 'code', 'board')  # what a block's part holds, shown as small icons on the block
 NOTE_COLORS = {'yellow': '#fff1b8', 'green': '#d4f5dd', 'blue': '#d6e8ff', 'pink': '#ffdce6', 'purple': '#e9ddff',
                'gray': '#ececf0'}
-NOTES_PLACEHOLDER = 'Write here. Type / for headings, lists, math, tables and pictures, or paste a picture.'
+NOTES_NODE = 'part-notes'  # the part's notes (notes.md, which the AI and Make Digital write) are this note on its board
 BOARD_NOTE_HELP = '`**bold**` · `- list` · `` `code` `` · math: `$QK^T$`, or `$$` lines around a big formula.'
 UPLOAD_TOKEN = secrets.token_urlsafe(16)  # pictures pasted into notes come with it, so other web pages can't add files
 SHARE_STEPS = '''
@@ -631,6 +630,7 @@ class PartPage:
         self.parent = storage.parent_path(path)
         self.board_data = clean_board(storage.read_board(path)) or {'nodes': [], 'edges': []}
         self.logic = logic(self.board_data)
+        self.sync_notes()
         self.rev = 0  # counts the AI's changes, so older changes from the browser can't undo them
         self.status: dict = {}
         self.selected: str | None = None  # what the inspector shows: a node or connection id
@@ -652,13 +652,11 @@ class PartPage:
                         ui.menu_item('Show in File Explorer',
                                      on_click=lambda: desktop.show_folder(storage.part_dir(self.path)))
                         ui.menu_item('Move to Trash', on_click=self.move_to_trash).classes('text-negative')
-            with ui.element('div').classes('sm-part'):  # the board, notes and files; the reMarkable on the right
+            with ui.element('div').classes('sm-part'):  # the board (with the notes on it) and files; the reMarkable right
                 with ui.element('div').classes('sm-part-board'):
                     self.board_section()
                 with ui.element('div').classes('sm-part-side'):
                     self.remarkable_panel()
-                with ui.element('div').classes('sm-part-notes'):
-                    self.notes_section()
                 with ui.element('div').classes('sm-part-files'):
                     self.files_section()
         refresh = self.kept_pages.refresh  # new pages from the tablet show up here
@@ -765,6 +763,8 @@ class PartPage:
             return
         storage.write_board(self.path, board)
         labels_before = self.labels()
+        if self.node(NOTES_NODE) and not canvas.find(board, NOTES_NODE):
+            storage.write_notes(self.path, '')  # the Notes note was removed (the old notes stay in .history)
         self.board_data = board
         if logic(board) != self.logic:  # not only moved: check the shapes again
             self.logic = logic(board)
@@ -788,7 +788,10 @@ class PartPage:
                 self.lab.board_changed()
                 self.inspect(self.selected if self.node(self.selected) or self.edge(self.selected) else None)
             elif what == 'notes':
-                self.notes_editor.set_markdown(storage.read_notes(self.path))
+                if self.sync_notes():
+                    self.status = self.check()
+                    self.rev += 1
+                    self.board.set_board(self.board_data, self.rev, self.status)
             elif what == 'files':
                 self.files_changed()
         elif path.startswith(f'{self.path}/') and what in {'board', 'notes'}:
@@ -849,7 +852,9 @@ class PartPage:
         editor.on_value_change(lambda e: preview.set_content(notes.to_html(e.value)))
         answer = await ask(dialog)
         if answer is not None:
-            self.set_data(node_id, {'text': answer, 'html': notes.to_html(answer)})
+            self.set_data(node_id, {'text': answer, 'html': notes.to_html(answer, f'/files/{self.path}/')})
+            if node_id == NOTES_NODE:
+                storage.write_notes(self.path, answer)
 
     async def board_uploads(self, e: events.MultiUploadEventArguments) -> None:
         """Files dropped or pasted onto the board: keep them with this part's files, then place them."""
@@ -1063,54 +1068,30 @@ class PartPage:
             ui.label('Nothing inside yet. Open it to write notes, add photos, or build its own board.') \
                 .classes('sm-tertiary text-[13px] leading-snug')
 
-    # ---------- notes ----------
+    # ---------- notes: one note on the board, kept in notes.md (which the AI and Make Digital write too) ----------
 
-    def notes_section(self) -> None:
-        with ui.card().classes('sm-card sm-notes-card w-full gap-1'):
-            with section_header('sym_r_notes', 'Notes'):
-                ui.button('Explain More', icon='sym_r_add_comment', on_click=self.add_explanation) \
-                    .props('flat no-caps').classes('sm-tinted') \
-                    .tooltip('Select a sentence in your notes, then tap here to add a hidden explanation')
-            self.notes_editor = NotesEditor(storage.read_notes(self.path), self.path, f'/upload/{self.path}',
-                                            UPLOAD_TOKEN, NOTES_PLACEHOLDER).classes('w-full')
-            self.notes_editor.on('change', lambda e: storage.write_notes(self.path, e.args, autosave=True))
-            self.notes_editor.on('uploaded', self.files_changed)
+    def sync_notes(self) -> bool:
+        """Show the part's notes as the Notes note on its board (added the first time there are any).
+        Returns whether the board changed."""
+        text = storage.read_notes(self.path)
+        node = self.node(NOTES_NODE)
+        if not text.strip() or (node is not None and node['data'].get('text') == text):
+            return False
+        html = notes.to_html(text, f'/files/{self.path}/')
+        if node is None:
+            x, y = canvas.free_spot(self.board_data, 460, 320)
+            self.board_data['nodes'].append({'id': NOTES_NODE, 'type': 'note', 'position': {'x': x, 'y': y},
+                                             'style': {'width': '460px'},
+                                             'data': {'text': text, 'html': html, 'color': 'yellow'}})
+        else:
+            node['data'] = {**node['data'], 'text': text, 'html': html}
+        storage.write_board(self.path, self.board_data)
+        self.logic = logic(self.board_data)
+        return True
 
     def files_changed(self) -> None:
         self.files_section.refresh()
         self.board.set_media(self.media())
-
-    async def ask_explanation(self, heading: str, value: str) -> str | None:
-        with ui.dialog() as dialog, ui.card().classes('w-full max-w-xl p-5 gap-3'):
-            ui.label(heading).classes('text-[17px] font-semibold')
-            box = ui.textarea('Explanation or example', value=value).props('outlined autogrow autofocus') \
-                .classes('w-full')
-            ui.label('Markdown and math work here too, like $QK^T$.').classes('sm-secondary text-xs')
-            with ui.row().classes('w-full items-center justify-end gap-2'):
-                ui.button('Cancel', on_click=lambda: dialog.submit(None)).props('flat no-caps')
-                ui.button('Save', on_click=lambda: dialog.submit(box.value)).props('unelevated rounded no-caps')
-        return await ask(dialog)
-
-    async def add_explanation(self) -> None:
-        """A hidden explanation for the selected sentence: a footnote, shown as a + where the notes are read."""
-        selected = await self.notes_editor.selection()
-        if not selected:
-            ui.notify('First select (highlight) a sentence in your notes, then tap "Explain more".', multi_line=True)
-            return
-        explanation = await self.ask_explanation(f'Explain more: “{shorten(selected)}”', '')
-        if not explanation or not explanation.strip():
-            return
-        await self.notes_editor.flush()
-        try:
-            text = notes.add_explanation(storage.read_notes(self.path), selected, explanation)
-        except ValueError:
-            ui.notify('Could not find that text in your notes. Select plain words (not a formula).',
-                      type='warning', multi_line=True)
-            return
-        storage.write_notes(self.path, text)
-        self.notes_editor.set_markdown(text)
-        ui.notify('Added. It shows as a footnote here, and as a + where the notes are read.', type='positive',
-                  multi_line=True)
 
     # ---------- the reMarkable, on the right: the page you write on (live), and the pages kept here ----------
 

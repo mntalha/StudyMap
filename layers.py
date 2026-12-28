@@ -10,6 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 Shape = tuple[int | str, ...]
+TEXT: Shape = ('text',)  # what a Text block gives: words, not numbers yet
 
 
 class ShapeError(Exception):
@@ -24,7 +25,7 @@ class Layer:
     category: str
     shape: Callable[[list[Shape], dict], Shape]
     params: dict = field(default_factory=dict)  # name: default value ('auto' = take it from the input)
-    inputs: str = 'one'  # 'none', 'one' or 'many'
+    inputs: str = 'one'  # 'none', 'one', 'optional' (none or one) or 'many'
     hint: str = ''
 
 
@@ -33,6 +34,8 @@ class Layer:
 def fmt(shape: Shape | None) -> str:
     if shape is None:
         return ''
+    if shape == TEXT:
+        return 'text'
     return 'scalar' if shape == () else '(' + ', '.join(str(size) for size in shape) + ')'
 
 
@@ -78,7 +81,13 @@ def _image(ins, p):
     return ('B', _number(p, 'channels'), _number(p, 'height'), _number(p, 'width'))
 
 
+def _text(ins, p):
+    return TEXT
+
+
 def _tokens(ins, p):
+    if ins and ins[0] != TEXT:
+        raise ShapeError(f'expects text: connect a Text block, not {fmt(ins[0])}')
     return ('B', parse_shape(p['length'])[0] if str(p['length']).strip() else 'T')
 
 
@@ -109,6 +118,27 @@ def _cls_token(ins, p):
     _rank(shape, 3, 'tokens shaped (B, N, D)')
     count = shape[1] + 1 if isinstance(shape[1], int) else f'{shape[1]}+1'
     return (shape[0], count, shape[2])
+
+
+def _det_tokens(ins, p):
+    shape = ins[0]
+    _rank(shape, 3, 'tokens shaped (B, N, D)')
+    queries = _number(p, 'count')
+    count = shape[1] + queries if isinstance(shape[1], int) else f'{shape[1]}+{queries}'
+    return (shape[0], count, shape[2])
+
+
+def _take_last(ins, p):
+    shape = ins[0]
+    _rank(shape, 3, 'tokens shaped (B, N, D)')
+    return (shape[0], _number(p, 'count'), shape[2])
+
+
+def _to_tokens(ins, p):
+    shape = ins[0]
+    _rank(shape, 4, 'a feature map shaped (B, C, H, W)')
+    _, channels, height, width = shape
+    return (shape[0], height * width if _known(height, width) else f'{height}·{width}', channels)
 
 
 def _last_dim(name: str) -> Callable[[list[Shape], dict], Shape]:
@@ -235,6 +265,22 @@ def _classifier(ins, p):
 def _cross_entropy(ins, p):
     if len(ins[0]) < 2:
         raise ShapeError(f'expects scores for each class, gets {fmt(ins[0])}')
+    if len(ins[0]) == 2 and str(p.get('target', 'auto')).strip() == 'auto':
+        raise ShapeError('set target: the number of the right class')
+    return ()
+
+
+def _detection_loss(ins, p):
+    if len(ins) != 2:
+        raise ShapeError('takes two inputs: the class scores and the boxes of the queries')
+    scores, boxes = ins
+    _rank(scores, 3, 'class scores shaped (B, Q, classes + 1)')
+    _rank(boxes, 3, 'boxes shaped (B, Q, 4)')
+    if _known(boxes[2]) and boxes[2] != 4:
+        raise ShapeError(f'a box is 4 numbers (center x, center y, width, height), not {boxes[2]}: connect the '
+                         'class scores first, then the boxes')
+    if _known(scores[1], boxes[1]) and scores[1] != boxes[1]:
+        raise ShapeError(f'{scores[1]} queries have scores but {boxes[1]} have boxes')
     return ()
 
 
@@ -244,10 +290,11 @@ def _custom(ins, p):
 
 
 LAYERS: dict[str, Layer] = {
+    'text': Layer('Text', 'notes', 'gray', 'Inputs', _text, {}, 'none', 'The sentence that goes in'),
     'image': Layer('Image', 'image', 'gray', 'Inputs', _image, {'channels': 3, 'height': 224, 'width': 224},
                    'none', 'A batch of images'),
-    'tokens': Layer('Text tokens', 'text_fields', 'gray', 'Inputs', _tokens, {'length': 'T'}, 'none',
-                    'Token ids from a tokenizer'),
+    'tokens': Layer('Tokenizer', 'text_fields', 'gray', 'Inputs', _tokens, {'length': 'T'}, 'optional',
+                    'Text → token ids (GPT-2’s tokenizer)'),
     'tensor': Layer('Tensor', 'data_array', 'gray', 'Inputs', _tensor, {'shape': '(B, 768)'}, 'none',
                     'Any input with a shape you choose'),
     'embedding': Layer('Token embedding', 'view_week', 'pink', 'Embeddings', _embedding,
@@ -256,6 +303,8 @@ LAYERS: dict[str, Layer] = {
                          {'patch': 16, 'dim': 768}, hint='Cuts an image into patches, one vector each'),
     'cls_token': Layer('CLS token', 'add_box', 'pink', 'Embeddings', _cls_token,
                        hint='Adds one learned token in front'),
+    'det_tokens': Layer('Object queries', 'select_all', 'pink', 'Embeddings', _det_tokens, {'count': 3},
+                        hint='Adds learned query tokens: each one looks for an object'),
     'positional': Layer('Positional encoding', 'waves', 'pink', 'Embeddings', _last_dim('dim'),
                         {'dim': 'auto', 'type': 'sine'}, hint='Adds where each token is'),
     'conv2d': Layer('Conv2d', 'grid_on', 'teal', 'Convolution', _conv2d,
@@ -269,9 +318,9 @@ LAYERS: dict[str, Layer] = {
                          hint='Averages each channel to one number'),
     'flatten': Layer('Flatten', 'view_stream', 'gray', 'Operations', _flatten, hint='Turns a grid into one long vector'),
     'mha': Layer('Multi-head attention', 'hub', 'orange', 'Attention & Transformers', _attention,
-                 {'dim': 'auto', 'heads': 12}, hint='Each token looks at the others'),
+                 {'dim': 'auto', 'heads': 12, 'causal': 'auto'}, hint='Each token looks at the others'),
     'transformer': Layer('Transformer block', 'view_in_ar', 'orange', 'Attention & Transformers', _attention,
-                         {'dim': 'auto', 'heads': 12, 'mlp_ratio': 4, 'repeat': 12},
+                         {'dim': 'auto', 'heads': 12, 'mlp_ratio': 4, 'repeat': 12, 'causal': 'auto'},
                          hint='Attention + feed-forward, with skips'),
     'linear': Layer('Linear', 'linear_scale', 'indigo', 'MLP', _linear, {'in_features': 'auto', 'out_features': 768},
                     hint='y = xW + b'),
@@ -283,6 +332,7 @@ LAYERS: dict[str, Layer] = {
     'gelu': Layer('GELU', 'show_chart', 'green', 'Activations', _same, hint='A smooth ReLU, used in Transformers'),
     'softmax': Layer('Softmax', 'bar_chart', 'green', 'Activations', _same, {'dim': -1},
                      hint='Turns scores into probabilities'),
+    'sigmoid': Layer('Sigmoid', 'show_chart', 'green', 'Activations', _same, hint='Squeezes each number into 0…1'),
     'dropout': Layer('Dropout', 'grain', 'gray', 'Operations', _same, {'p': 0.1},
                      hint='Randomly zeroes values while training'),
     'identity': Layer('Pass-through', 'radio_button_unchecked', 'gray', 'Operations', _same,
@@ -294,12 +344,20 @@ LAYERS: dict[str, Layer] = {
                          hint='Averages all tokens into one vector'),
     'take_cls': Layer('Take CLS token', 'output', 'gray', 'Operations', _pool_tokens,
                       hint='Keeps only the first token'),
+    'take_last': Layer('Take last tokens', 'output', 'gray', 'Operations', _take_last, {'count': 3},
+                       hint='Keeps the last tokens (like the object queries)'),
+    'to_tokens': Layer('Grid → tokens', 'view_comfy', 'gray', 'Operations', _to_tokens,
+                       hint='Each position of a feature map becomes a token'),
     'lm_head': Layer('LM head', 'linear_scale', 'indigo', 'Heads & losses', _lm_head, {'dim': 'auto', 'vocab': 50257},
                      hint='Scores every word in the vocabulary'),
     'classifier': Layer('Classifier head', 'label', 'indigo', 'Heads & losses', _classifier,
                         {'dim': 'auto', 'classes': 1000}, hint='Scores each class'),
     'cross_entropy': Layer('Cross-entropy loss', 'trending_down', 'red', 'Heads & losses', _cross_entropy,
-                           hint='How wrong the scores are'),
+                           {'target': 'auto'},
+                           hint='How wrong the scores are; backprop starts here'),
+    'detection_loss': Layer('Detection loss', 'center_focus_strong', 'red', 'Heads & losses', _detection_loss,
+                            {'targets': '0: 0.27 0.55 0.48 0.80; 0: 0.75 0.50 0.45 0.85'}, 'many',
+                            'Matches queries to objects, then class + box loss'),
     'output': Layer('Output', 'logout', 'gray', 'Heads & losses', _same, hint='The end of the model'),
     'custom': Layer('Custom layer', 'widgets', 'purple', 'Other', _custom, {'output': 'same'},
                     hint='Anything else: write its output shape, or “same”'),
@@ -312,7 +370,7 @@ HINTS = [('lm head', 'lm_head'), ('next token', 'output'), ('patch', 'patch_embe
          ('batchnorm', 'batchnorm'), ('norm', 'layernorm'), ('relu', 'relu'), ('gelu', 'gelu'),
          ('softmax', 'softmax'), ('dropout', 'dropout'), ('flatten', 'flatten'), ('concat', 'concat'),
          ('loss', 'cross_entropy'), ('linear', 'linear'), ('projection', 'linear'), ('token', 'tokens'),
-         ('text', 'tokens'), ('output', 'output'), ('input', 'tensor')]
+         ('sentence', 'text'), ('prompt', 'text'), ('text', 'text'), ('output', 'output'), ('input', 'tensor')]
 
 
 def guess_kind(name: str) -> str:
@@ -367,10 +425,12 @@ def check(board: dict) -> dict:
                 if ins:
                     status['warning'] = 'an input block ignores what is connected to it'
                 shapes[node_id] = layer.shape([], params)
+            elif layer.inputs == 'optional' and not ins:
+                shapes[node_id] = layer.shape([], params)
             elif not ins:
                 status['warning'] = 'connect an input on the left'
             elif all(shape is not None for shape in ins):
-                if layer.inputs == 'one' and len(ins) > 1:
+                if layer.inputs in {'one', 'optional'} and len(ins) > 1:
                     raise ShapeError('takes one input: join several with Add or Concat first')
                 if layer.inputs == 'many' and len(ins) < 2:
                     status['warning'] = 'usually joins two or more inputs'
@@ -436,10 +496,11 @@ def _resnet_block() -> dict:
 
 
 TEMPLATES = {
-    'GPT (decoder-only)': _chain([('tokens', 'Text tokens', {}), ('embedding', 'Token embedding', {}),
+    'GPT (decoder-only)': _chain([('text', 'Text', {}), ('tokens', 'Tokenizer', {}),
+                                  ('embedding', 'Token embedding', {}),
                                   ('positional', 'Positional encoding', {}),
                                   ('transformer', 'Transformer block', {}), ('layernorm', 'LayerNorm', {}),
-                                  ('lm_head', 'LM head', {}), ('softmax', 'Softmax', {})]),
+                                  ('lm_head', 'LM head', {}), ('cross_entropy', 'Loss', {})]),
     'Vision Transformer (ViT)': _chain([('image', 'Image', {}), ('patch_embed', 'Patch embedding', {}),
                                         ('cls_token', 'CLS token', {}), ('positional', 'Positional encoding', {}),
                                         ('transformer', 'Transformer block', {}), ('layernorm', 'LayerNorm', {}),

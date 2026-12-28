@@ -101,14 +101,12 @@ body {
   align-items: start;
 }
 .sm-part-board { grid-area: 1 / 1; min-width: 0; }
-.sm-part-notes { grid-area: 2 / 1; min-width: 0; }
-.sm-part-files { grid-area: 3 / 1; min-width: 0; }
-.sm-part-side { grid-column: 2; grid-row: 1 / span 3; position: sticky; top: 68px; align-self: start; }
+.sm-part-files { grid-area: 2 / 1; min-width: 0; }
+.sm-part-side { grid-column: 2; grid-row: 1 / span 2; position: sticky; top: 68px; align-self: start; }
 @media (max-width: 1180px) { /* narrow windows: one column, the reMarkable under the board */
   .sm-part { grid-template-columns: minmax(0, 1fr); }
   .sm-part-side { grid-area: 2 / 1; position: static; }
-  .sm-part-notes { grid-area: 3 / 1; }
-  .sm-part-files { grid-area: 4 / 1; }
+  .sm-part-files { grid-area: 3 / 1; }
 }
 
 /* ---------- the board: a big canvas for blocks, notes and images, in the spirit of Freeform ---------- */
@@ -248,6 +246,20 @@ body {
 .fl-run-text { font-size: 11px; line-height: 1.35; color: var(--sm-secondary); overflow-wrap: anywhere; }
 .fl-run-bad { box-shadow: inset 0 0 0 1px rgba(255, 59, 48, 0.4); }
 .fl-run-bad .fl-run-top, .fl-run-bad .fl-run-shape { color: #d70015; }
+/* going backward: the block shows its gradient (∂loss/∂out) instead of its output */
+.fl-run-grad { box-shadow: inset 0 0 0 1px rgba(175, 82, 222, 0.35); }
+.fl-run-grad .fl-run-top { color: #8944ab; }
+/* the blocks the shown run went through */
+.fl-layer.fl-ran:not(.fl-bad) { border-color: color-mix(in srgb, var(--sm-accent) 45%, transparent); }
+.fl-layer.fl-ran:not(.fl-bad) .fl-caption::after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  margin-left: 2px;
+  border-radius: 50%;
+  background: var(--sm-accent);
+  flex: none;
+}
 /* the sample that goes in, on the input block: the sentence, or the photo */
 .fl-sample {
   margin-top: 4px;
@@ -1248,6 +1260,7 @@ a.sm-link-button:hover { background: rgba(0, 113, 227, 0.16); }
 
 /* ---------- running a board: the run bar, and Look Inside (the code with the value after each line) ---------- */
 .sm-runbar { padding: 6px 6px 6px 10px; border-radius: 14px; background: var(--sm-fill); }
+.sm-runbar .q-btn__content { flex-wrap: nowrap; white-space: nowrap; }
 .sm-sample { min-width: 0; padding: 0 6px 0 10px; border-radius: 10px; background: #fff; box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.08); }
 .sm-sample .q-field__control { min-height: 34px !important; height: 34px; }
 .sm-sample .q-field__native { font-size: 15px; }
@@ -1304,6 +1317,9 @@ a.sm-link-button:hover { background: rgba(0, 113, 227, 0.16); }
 .lb-none { color: #c7c7cc; }
 .lb-tokens { display: flex; flex-wrap: wrap; gap: 4px; }
 .lb-token { display: inline-flex; flex-direction: column; align-items: center; padding: 3px 8px 2px; border-radius: 8px; background: var(--sm-accent-tint); font-family: var(--sm-mono); font-size: 13px; white-space: pre; color: var(--sm-text); }
+.lb-token.lb-masked { background: rgba(0, 0, 0, 0.05); color: #aeaeb2; font-style: italic; }
+.lb-grad .lb-name, .sm-grad-name { color: #8944ab !important; }
+.sm-grad-bar > span { background: #af52de !important; }
 .lb-token small { font-size: 10px; color: var(--sm-tertiary); }
 .lb-space { color: #aeaeb2; }
 .lb-guesses { display: flex; flex-direction: column; gap: 3px; }
@@ -1363,6 +1379,11 @@ a.sm-link-button:hover { background: rgba(0, 113, 227, 0.16); }
 .sm-badge-same, .sm-badge-changed { padding: 1px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
 .sm-badge-same { background: rgba(52, 199, 89, 0.14); color: #248a3d; }
 .sm-badge-changed { background: rgba(191, 90, 242, 0.14); color: #8944ab; }
+.sm-sbs-backward { padding: 10px 12px; border-radius: 14px; background: #faf5fd; }
+.sm-sbs-key-grad { color: #8944ab; }
+.sm-loss { background: #fff0ef; color: #c4150c; }
+.sm-direction { flex: none; border-radius: 10px; background: #fff; }
+.sm-direction .q-btn { min-height: 30px; padding: 0 12px; font-size: 13px; }
 
 /* ---------- Python environments ---------- */
 .q-btn.sm-env-button { max-width: 190px; padding: 0 10px; border-radius: 10px; background: #fff; color: var(--sm-text); }

@@ -18,6 +18,22 @@ def test_shapes_flow_through_a_small_cnn():
     assert {edge['state'] for edge in layers.check(board)['edges'].values()} == {'ok'}
 
 
+def test_text_goes_into_the_tokenizer_and_only_text_does():
+    assert shapes(chain(('text', {}), ('tokens', {}), ('embedding', {'dim': 8}))) == ['text', '(B, T)', '(B, T, 8)']
+    assert shapes(chain(('tokens', {}),)) == ['(B, T)']  # a tokenizer alone still takes the sample's sentence
+    wrong = layers.check(chain(('image', {}), ('tokens', {})))['nodes']['n1']
+    assert 'connect a Text block' in wrong['error']
+
+
+def test_the_detection_loss_needs_class_scores_then_boxes():
+    def board(first: str, second: str) -> dict:
+        return layers._graph([('a', 'tensor', 'A', 0, 0, {'shape': first}), ('b', 'tensor', 'B', 0, 200, {'shape': second}),
+                              ('loss', 'detection_loss', 'Loss', 300, 100, {})], [('a', 'loss'), ('b', 'loss')])
+    assert layers.check(board('(B, 3, 3)', '(B, 3, 4)'))['nodes']['loss']['shape'] == 'scalar'
+    assert 'connect the class scores first' in layers.check(board('(B, 3, 4)', '(B, 3, 3)'))['nodes']['loss']['error']
+    assert '3 queries have scores but 2 have boxes' in layers.check(board('(B, 3, 3)', '(B, 2, 4)'))['nodes']['loss']['error']
+
+
 def test_a_mismatch_is_a_red_connection_with_the_reason():
     cases = [
         (chain(('image', {}), ('patch_embed', {'patch': 15})), 'can’t be cut into 15×15 patches'),
@@ -76,6 +92,6 @@ def test_saved_parts_come_first_in_the_library():
                             {'caption': 'Encoder', 'template': group},
                             {'caption': 'Unknown kind', 'kind': 'nope'}])
     assert [item['id'] for item in items[:2]] == ['mine:My attention', 'mine:Encoder']
-    assert items[0]['params'] == {'dim': 'auto', 'heads': 8}
+    assert items[0]['params'] == {'dim': 'auto', 'heads': 8, 'causal': 'auto'}
     assert items[1]['template'] == group
     assert not any(item['id'] == 'mine:Unknown kind' for item in items)

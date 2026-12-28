@@ -93,3 +93,60 @@ def test_step_by_step_splits_a_transformer_block_at_its_numbered_comments_with_e
     assert sizes == {'B': '1', 'T': '4', 'd': '8', 'h': '2'}
     heads = dict(lab.step_values(block, 1, found[2]))  # 2. queries, keys and values, in the second layer
     assert list(heads) == ['q', 'k', 'v'] and heads['q']['shape'] == [1, 2, 4, 4]  # (B, h, T, d/h), after the split
+
+
+def vision_language_board() -> dict:
+    return layers._graph([('img', 'image', 'Image', 0, 0, {'height': 32, 'width': 32}),
+                          ('patch', 'patch_embed', 'Patches', 300, 0, {'patch': 16, 'dim': 16}),
+                          ('text', 'text', 'Text', 0, 300, {}), ('tok', 'tokens', 'Tokenizer', 300, 300, {}),
+                          ('emb', 'embedding', 'Embedding', 600, 300, {'dim': 16}),
+                          ('join', 'concat', 'Join', 900, 150, {'dim': 1}),
+                          ('dec', 'transformer', 'Decoder', 1200, 150, {'heads': 2, 'repeat': 1, 'causal': 'yes'}),
+                          ('head', 'lm_head', 'Head', 1500, 150, {}), ('loss', 'cross_entropy', 'Loss', 1800, 150, {})],
+                         [('img', 'patch'), ('patch', 'join'), ('text', 'tok'), ('tok', 'emb'), ('emb', 'join'),
+                          ('join', 'dec'), ('dec', 'head'), ('head', 'loss')])
+
+
+def test_image_tokens_are_left_out_of_the_loss_and_backward_gives_every_block_its_gradient(tmp_path):
+    from PIL import Image
+    photo = tmp_path / 'photo.png'
+    Image.new('RGB', (32, 32), 'red').save(photo)
+    board = vision_language_board()
+    job_ = job(board, 'pick the red cup')
+    job_['sample']['image'] = str(photo)
+    result = runner.run(job_, lambda text: None)
+    assert result['backward']['error'] is None and result['backward']['loss'] > 0
+    loss = result['nodes']['loss']
+    labels = [value for line in loss['layers'][0].values() for name, value in line['values'] if name == 'labels'][-1]
+    assert labels['ids'][:4] == [-100] * 4  # the 4 image tokens (32×32, 16×16 patches) have no answer
+    assert labels['pieces'][4:7] == [' the', ' red', ' cup'] and labels['ids'][-1] == -100
+    assert all('grad' in result['nodes'][node_id] for node_id in ('patch', 'emb', 'join', 'dec', 'head'))
+    assert set(result['nodes']['dec']['weight_grads'][0]) >= {'qkv', 'fc'}
+    inside = [name for line in result['nodes']['dec']['layers'][0].values() for name, _ in line.get('grads', [])]
+    assert {'att', 'y'} <= set(inside)  # each line's value has its gradient too
+
+
+def test_detection_matches_queries_to_objects_and_goes_backward(tmp_path):
+    from PIL import Image
+    photo = tmp_path / 'photo.png'
+    Image.new('RGB', (64, 64), 'white').save(photo)
+    board = layers._graph([('img', 'image', 'Image', 0, 0, {'height': 64, 'width': 64}),
+                           ('patch', 'patch_embed', 'Patches', 300, 0, {'patch': 16, 'dim': 16}),
+                           ('q', 'det_tokens', 'Queries', 600, 0, {'count': 3}),
+                           ('enc', 'transformer', 'Encoder', 900, 0, {'heads': 2, 'repeat': 1, 'causal': 'no'}),
+                           ('take', 'take_last', 'Take', 1200, 0, {'count': 3}),
+                           ('cls', 'linear', 'Classes', 1500, -100, {'out_features': 3}),
+                           ('box', 'linear', 'Boxes', 1500, 100, {'out_features': 4}),
+                           ('sig', 'sigmoid', 'Sigmoid', 1800, 100, {}),
+                           ('loss', 'detection_loss', 'Loss', 2100, 0, {'targets': '0: 0.3 0.3 0.2 0.2; 1: 0.7 0.7 0.3 0.3'})],
+                          [('img', 'patch'), ('patch', 'q'), ('q', 'enc'), ('enc', 'take'), ('take', 'cls'),
+                           ('take', 'box'), ('box', 'sig'), ('cls', 'loss'), ('sig', 'loss')])
+    assert not any(node['error'] for node in layers.check(board)['nodes'].values())
+    job_ = job(board)
+    job_['sample']['image'] = str(photo)
+    result = runner.run(job_, lambda text: None)
+    loss = result['nodes']['loss']
+    assert loss['error'] is None and result['backward']['loss'] > 0
+    matched = [value for line in loss['layers'][0].values() for name, value in line['values'] if name == 'matched'][0]
+    assert len(set(matched['numbers'].strip('[]').split())) == 2  # two objects, two different queries
+    assert 'grad' in result['nodes']['q']

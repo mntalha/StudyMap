@@ -9,15 +9,14 @@ make figures and turn your handwriting into clean notes.
 ```
 Topic: Transformer                                          (the whole window)
  ┌ Board ─────────────────────────────────────────────────┐ ┌ reMarkable ── ● Live ┐
- │ [Tokens] → [Embedding] → [Transformer block ×12] → …   │ │ ┌──────────────────┐ │
- │  green line = the shapes fit   red line + ⚑ = wrong     │ │ │ the page you are │ │
- │ [photo of my notes] [my HTML figure] [sticky: $QK^T$]   │ │ │ writing on       │ │
- └─────────────────────────────────────────────────────────┘ │ └──────────────────┘ │
- ┌ Notes ── write right here, like on a page ─────────────┐ │ [✨ Make Digital]     │
- └─────────────────────────────────────────────────────────┘ │ kept here: ▢ ▢ ▢ ▢   │
- ┌ Photos & Files ── everything you added ────────────────┐ └──────────────────────┘
- └─────────────────────────────────────────────────────────┘   (stays in view as you scroll)
-
+ │ [ ▶ Run ] [ Step by Step ]  loss 4.68  Forward|Backward │ │ ┌──────────────────┐ │
+ │ [Text] → [Tokenizer] → [Embedding] → [Block ×12] → …   │ │ │ the page you are │ │
+ │  green line = the shapes fit   red line + ⚑ = wrong     │ │ │ writing on       │ │
+ │ [Notes] [photo of my notes] [my HTML figure] [$QK^T$]   │ │ └──────────────────┘ │
+ └─────────────────────────────────────────────────────────┘ │ [✨ Make Digital]     │
+ ┌ Photos & Files ── everything you added ────────────────┐ │ kept here: ▢ ▢ ▢ ▢   │
+ └─────────────────────────────────────────────────────────┘ └──────────────────────┘
+                                                                (stays in view as you scroll)
  Tap a block    → it lifts, and its notes show on the right
  Double-click   → open the block: its own notes, files and board (as deep as you like)
  Ask AI         → "add dropout after the attention", "make a figure of this block"
@@ -66,40 +65,47 @@ The window shows the app with Microsoft Edge WebView2 (part of Windows), just li
 | Run it on a real sample | **Run**, above the board: see [Run a board on a sample](#run-a-board-on-a-sample). |
 | Copy and paste | Ctrl+C / Ctrl+V (also between boards), Ctrl+D to duplicate, Delete to remove. |
 | Make your own parts | Use **Custom layer** (write its output shape) or change any block, then tap the bookmark button: it goes to **My parts** in the Library. A frame saves with everything inside it. |
-| Write notes | **Notes** under the board: just type, like on a page; it saves as you type. Type **/** for headings, lists, tables, math and pictures, or paste a picture. Select a sentence and tap **Explain More** to hide an explanation behind a **+**. |
+| Write notes | Notes live on the board. The part's own notes are its **Notes** note (the AI and Make Digital write there too): double-click it to write, in Markdown and math. Add more notes with the note button. |
 | Keep handwriting | **reMarkable**, on the right of every part: see [Handwriting from your reMarkable](#handwriting-from-your-remarkable). |
 | Get help from the AI | **Ask AI** on the board: see below. |
 
 ## Run a board on a sample
 
-The sample is the first block: a **Text tokens** block shows its sentence (“The cat sat on the”), an **Image** block
-its photo. Tap it to change it. Opening a part runs its board once; **Run** (above the board) runs it again. Each block
-runs its PyTorch code on your GPU and shows what really came out, right on the board: the shape, and a picture of the
-numbers (blue below 0, orange above).
+The sample is the first block: a **Text** block holds the sentence (“The cat sat on the”) that goes into the
+**Tokenizer**; an **Image** block shows its photo (a sample photo of two cats when the part has none). Tap it to change
+it. Opening a part runs its board once; **Run** (above the board) runs it again. Each block runs its PyTorch code on
+your GPU and shows what really came out, right on the board: the shape, and a picture of the numbers (blue below 0,
+orange above). **Select blocks first** (click, Ctrl+click) and Run runs only those, and what feeds them; the blocks
+that ran get a blue dot.
 
 ```
- [ ▶ Run ] [ Step by Step ]  Run A · “The cat sat on the” · 140 ms     [ GPT-2, trained ▾ ] [ ⬡ StudyMap ▾ ]
+ [ ▶ Run ] [ Step by Step ]  Run A · “The cat sat on the” · loss 4.68 [Forward|Backward]  [ GPT-2 ▾ ] [ ⬡ StudyMap ▾ ]
 
  Step by Step                                               vs. Run A ▾   ▶ Run
   Sample      [ The cat sat on the                ]
      ↓
   Transformer block                 ‹ Layer 1 of 12 ›   Code   ▶ Run
    IN (1, 5, 768) ▦   →   OUT (1, 5, 768) ▦   12% changed since Run A
+   Backward · ∂loss/∂out ▦        its weights: qkv ▬▬▬  fc ▬▬  …
    Inside, step by step
     ·  its sizes              B = 1 · T = 5 · d = 768 · h = 12
-    1  normalize each token   a = F.layer_norm(x, …)              a (1, 5, 768) ▦
-    2  queries, keys, values  q, k, v = (a @ w['qkv'] …).split(…)  q k v (1, 12, 5, 64) ▦
+    1  normalize each token   a = F.layer_norm(x, …)              a (1, 5, 768) ▦   ∂loss/∂a ▦
     …
 ```
 
 - **Step by Step** (above the board, or **Run This Part** on a block): the sample, then every block in order, with
   what goes in, what comes out and the steps inside it, each with its real numbers. A Transformer block runs 12 times;
-  ‹ › go through its layers. **Run** on a block runs again and marks what changed since the run before.
+  ‹ › go through its layers. **Run** on a block runs it (and what feeds it) again and marks what changed.
+- **Loss and backpropagation.** A board with a loss block (Cross-entropy, Detection loss, or any block named “… loss”)
+  also goes **backward**: every value gets its gradient (how the loss changes with it), and every weight its gradient
+  size. **Backward** (above the board) shows the gradients on the blocks. In the loss, positions without an answer get
+  the label **−100** and are left out (grey chips): the last word, and in a vision-language model the image tokens.
 - **Weights.** When the board is GPT-2 or ViT-Base (like the ready-made ones), it can run with the trained weights:
   real predictions (they download once: about 550 and 350 MB). Any other board, or **Random weights**, gets small
   random weights, the same every run: the outputs mean nothing, but you see how the math works.
-- **Code** (on a block): its code, with the value after every line. **Edit Code** changes this block's code (kept with
-  the block); **Back to the Original** undoes it. Numbered comments (`# 1. normalize each token`) make its steps.
+- **Code** (on a block): its code, with the value (and gradient) after every line. **Edit Code** changes this block's
+  code (kept with the block); **Back to the Original** undoes it. Numbered comments (`# 1. normalize each token`) make
+  its steps.
 - **Compare**: every run is kept (A, B, C…). Change the sentence, the weights or the code and run again; Compare shows
   how much each block's output changed, and Code shows both runs side by side, line by line, with B − A.
 
@@ -236,7 +242,6 @@ variable, if set, wins over the chosen folder.
 | `assistant.py` | the AI chat, and the tools it uses to read and change boards, notes and figures (with undo) |
 | `layers.py` | the library of ML parts, and the shape checks behind green and red |
 | `notes.py` | notes → page, with math and "explain more" |
-| `notes_editor.py`, `static/notes.js` | the notes editor under the board ([Milkdown Crepe](https://milkdown.dev)) |
 | `remarkable.py` | reMarkable notebooks: reads them, draws their pages, keeps a notebook's pages in a part |
 | `tablet.py` | the tablet with Developer Mode: connecting, copying its notebooks, and the pen as you write |
 | `live_page.py`, `static/live.js` | the page you are writing on, live |
@@ -248,7 +253,6 @@ variable, if set, wins over the chosen folder.
 | `storage.py` | folders and files, and which folder your notes are in |
 | `static/` | the look (CSS, the Inter font), the app icon, and a small browser helper for "explain more" |
 | `flow/` | Vue Flow, bundled into one file (licenses in `flow/LICENSES.txt`) |
-| `crepe/` | Milkdown Crepe, bundled (licenses in `crepe/LICENSES.txt`) |
 
 To add a kind of layer, add one line to `LAYERS` in `layers.py`: its name, icon, color and how it changes a shape.
 
@@ -259,9 +263,6 @@ joins the packages' CSS files (`@vue-flow/core` style and theme-default, then co
 npm install @vue-flow/core @vue-flow/background @vue-flow/controls @vue-flow/minimap @vue-flow/node-resizer vue esbuild
 npx esbuild entry.js --bundle --format=esm --minify --external:vue --outfile=index.js
 ```
-
-`crepe/` is built the same way from `crepe/entry.js`: in that folder, `npm install @milkdown/crepe@7.26.1 esbuild`,
-then `node build.mjs`.
 
 Tests: `pip install pytest`, then `python -m pytest`. (pip warns that rmscene wants an older `packaging`. That's fine:
 rmscene only uses the part of it that hasn't changed.)

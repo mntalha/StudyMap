@@ -201,7 +201,7 @@ export default {
       const info = this.info(node);
       return ["fl-c-" + this.spec(node).color, {
         "fl-bad": info.error, "fl-warn": !info.error && info.warning, "fl-good": info.shape && !info.error && !info.warning,
-        "fl-flash": this.flash.includes(node.id), "fl-step-on": this.stepId === node.id,
+        "fl-flash": this.flash.includes(node.id), "fl-step-on": this.stepId === node.id, "fl-ran": info.ran,
       }];
     },
     paramText(node) {
@@ -672,6 +672,9 @@ export default {
       clearTimeout(this.flashTimer);
       this.flashTimer = setTimeout(() => (this.flash = []), 2600);
     },
+    selectedIds() {
+      return this.flow.getSelectedNodes.value.filter((node) => node.type === "layer").map((node) => node.id);
+    },
     setAiOpen(open) {
       this.aiOpen = open;
     },
@@ -763,8 +766,8 @@ export default {
               </div>
               <div v-if="info(node).error" class="fl-problem">{{ info(node).error }}</div>
               <div v-else-if="info(node).warning" class="fl-problem fl-warning">{{ info(node).warning }}</div>
-              <div v-if="info(node).run" class="fl-run" :class="{ 'fl-run-bad': info(node).run.error }"
-                   :title="info(node).run.error || 'Run ' + info(node).run.name + ': what came out of this block'">
+              <div v-if="info(node).run" class="fl-run" :class="{ 'fl-run-bad': info(node).run.error, 'fl-run-grad': info(node).run.grad }"
+                   :title="info(node).run.error || (info(node).run.grad ? 'Run ' + info(node).run.name + ': the gradient, how the loss changes with what came out' : 'Run ' + info(node).run.name + ': what came out of this block')">
                 <div class="fl-run-top">
                   <span class="material-symbols-rounded">play_circle</span>
                   <span class="fl-run-name">Run {{ info(node).run.name }}</span>

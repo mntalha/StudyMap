@@ -37,6 +37,12 @@ BLOCK_CODE = HERE / 'block_code.py'
 INSTALL = 'pip install torch --index-url https://download.pytorch.org/whl/cu128'
 DEFAULT_TEXT = 'The cat sat on the'
 MODELS = {'gpt2': 'GPT-2, trained', 'vit': 'ViT-Base, trained'}
+LOSSES = {'cross_entropy', 'detection_loss'}  # a board with one goes backward too (runner.py)
+
+
+def is_loss(data: dict) -> bool:
+    """A loss block: a loss kind, or any block named “… loss” (as runner.is_loss)."""
+    return data.get('kind') in LOSSES or 'loss' in str(data.get('name', '')).lower()
 KEEP_RUNS = 8
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 # What a board needs for each trained model, in flow order: (kind, settings that must match)
@@ -51,6 +57,27 @@ NEEDS = {
 
 RUNS: dict[str, list[dict]] = {}  # each part's runs, oldest first
 COUNTED: dict[str, int] = {}  # how many runs each part had: the next one gets the next letter
+RUNNABLE_PHOTOS = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp'}  # photos a run can open (not .svg)
+SAMPLE_PHOTO = {'path': ''}  # the photo runs use when a part has none: found by sample_photo()
+
+
+def sample_photo() -> str:
+    """Two cats on a couch (the COCO photo in Hugging Face's examples), downloaded once. Offline: simple shapes."""
+    os.environ.setdefault('HF_HUB_DISABLE_SYMLINKS_WARNING', '1')
+    try:
+        from huggingface_hub import hf_hub_download
+        return hf_hub_download('huggingface/cats-image', 'cats_image.jpeg', repo_type='dataset')
+    except Exception:
+        from PIL import ImageDraw
+        target = storage.APP_FOLDER / 'sample-shapes.png'
+        if not target.exists():
+            picture = Image.new('RGB', (224, 224), 'white')
+            draw = ImageDraw.Draw(picture)
+            draw.ellipse((24, 40, 104, 120), fill=(255, 59, 48))
+            draw.rectangle((124, 110, 200, 186), fill=(10, 132, 255))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            picture.save(target)
+        return str(target)
 
 
 # ---------- the run worker (runner.py, in a process of its own) ----------
@@ -172,6 +199,8 @@ def trained_fit(board: dict) -> dict | None:
     'after' is a Transformer block to add a missing LayerNorm after."""
     nodes, _, order = graph(board)
     kinds = {node['data']['kind'] for node in nodes.values()}
+    if {'tokens', 'image'} <= kinds:
+        return None  # text and an image together: a vision-language model, no trained one here
     model = 'gpt2' if 'tokens' in kinds else 'vit' if 'image' in kinds else None
     if model is None:
         return None
@@ -315,6 +344,9 @@ def change(a: dict | None, b: dict | None) -> float | None:
     """How much B differs from A: 0 = the same, 1 = as big as A itself."""
     if a and b and a.get('kind') == b.get('kind') == 'text':
         return 0.0 if a.get('text') == b.get('text') else 1.0
+    if a and b and a.get('kind') == b.get('kind') == 'image':  # pictures: how far apart their pixels are
+        left, right = np.asarray(a['data'], np.float32), np.asarray(b['data'], np.float32)
+        return float(np.abs(left - right).mean() / 255) if left.shape == right.shape else None
     if a and b and a.get('kind') == b.get('kind') == 'top':
         return 0.0 if [label for label, _ in a['top'][-1]] == [label for label, _ in b['top'][-1]] else 1.0
     if a and b and a.get('kind') == b.get('kind') == 'tokens':
@@ -373,7 +405,9 @@ def view_html(view: dict | None, width: int = 360, height: int = 220, scale=None
     if head:
         parts.append(f'<div class="lb-head">{" ".join(head)}</div>')
     if kind == 'tokens':
-        chips = ''.join(f'<span class="lb-token">{_piece(piece)}<small>{token_id}</small></span>'
+        chips = ''.join('<span class="lb-token lb-masked" title="no right answer here: left out of the loss">'
+                        'none<small>−100</small></span>' if token_id == -100 else
+                        f'<span class="lb-token">{_piece(piece)}<small>{token_id}</small></span>'
                         for piece, token_id in zip(view['pieces'], view['ids']))
         parts.append(f'<div class="lb-tokens">{chips}</div>')
     elif kind == 'top':
@@ -413,11 +447,12 @@ def code_lines(source: str) -> list[str]:
     return highlighted + [''] * (len(source.rstrip('\n').split('\n')) - len(highlighted))
 
 
-def _values(block: dict | None, layer: int, line: int) -> list[tuple[str, dict]]:
+def _values(block: dict | None, layer: int, line: int, what: str = 'values') -> list[tuple[str, dict]]:
+    """What a line set, in a run (what='grads': the gradients of those values, if the run went backward)."""
     if not block or not block.get('layers'):
         return []
     lines = block['layers'][min(layer, len(block['layers']) - 1)]
-    return lines.get(line, {}).get('values', [])
+    return lines.get(line, {}).get(what, [])
 
 
 def _statements(source: str) -> set[int]:
@@ -464,14 +499,27 @@ def steps(source: str) -> list[dict]:
     return found
 
 
-def step_values(block: dict | None, layer: int, step: dict) -> list[tuple[str, dict]]:
-    """The values a step set (each name's last value), in a run."""
+def step_values(block: dict | None, layer: int, step: dict, what: str = 'values') -> list[tuple[str, dict]]:
+    """The values a step set (each name's last value), in a run; what='grads': their gradients (going backward)."""
     found: dict[str, dict] = {}
+    if not block or not block.get('layers'):
+        return []
+    lines = block['layers'][min(layer, len(block['layers']) - 1)]
     for line in step['lines']:
-        for name, value in _values(block, layer, line):
+        for name, value in lines.get(line, {}).get(what, []):
             found.pop(name, None)
             found[name] = value
     return list(found.items())
+
+
+def weight_bars(norms: dict[str, float]) -> str:
+    """Each weight's gradient size, as bars."""
+    top = max(norms.values(), default=0) or 1
+    rows = ''.join(f'<div class="lb-guess"><span class="lb-guess-label">{escape(name)}</span>'
+                   f'<span class="lb-guess-bar sm-grad-bar"><span style="width:{max(2, value / top * 100):.0f}%">'
+                   f'</span></span><span class="lb-guess-value">{_number(value)}</span></div>'
+                   for name, value in norms.items())
+    return f'<div class="lb-guesses">{rows}</div>'
 
 
 _thumbs: dict[tuple, str] = {}
@@ -525,8 +573,9 @@ def block_html(a: dict | None, b: dict | None, layer: int, source: str) -> str:
             row(code, '', '', 'lb-quiet lb-skipped' if skipped else 'lb-quiet')
             continue
 
-        def cell(values: list, other: list | None = None) -> str:
+        def cell(values: list, other: list | None = None, block: dict | None = None) -> str:
             found = []
+            gradients = dict(_values(block, layer, number, 'grads'))
             for name, value in values:
                 partner = dict(other).get(name) if other is not None else None
                 scale = None
@@ -535,6 +584,9 @@ def block_html(a: dict | None, b: dict | None, layer: int, source: str) -> str:
                              max(value['stats']['max'], partner['stats']['max']))
                 found.append(f'<div class="lb-named"><span class="lb-name">{escape(name)}</span>'
                              f'{view_html(value, width, 200, scale)}</div>')
+                if name in gradients:
+                    found.append(f'<div class="lb-named lb-grad"><span class="lb-name">∂loss/∂{escape(name)}</span>'
+                                 f'{view_html(gradients[name], width, 160)}</div>')
                 diff = difference(partner, value) if other is not None else None
                 if diff is not None and not np.any(diff['data']):
                     found.append('<div class="lb-same">the same in both runs</div>')
@@ -548,7 +600,7 @@ def block_html(a: dict | None, b: dict | None, layer: int, source: str) -> str:
             if block and block.get('layers'):
                 count = max(count, block['layers'][min(layer, len(block['layers']) - 1)].get(number, {}).get('count', 0))
         times = f'<div class="lb-times">ran {count}×, the last shown</div>' if count > 1 else ''
-        row(code, times + cell(left), cell(right, left) if comparing else '',
+        row(code, times + cell(left, None, a), cell(right, left, b) if comparing else '',
             'lb-error-line' if number == error_line else '')
     section('OUT', [(a or {}).get('output')] if (a or {}).get('output') else [],
             [(b or {}).get('output')] if (b or {}).get('output') else [])
@@ -577,6 +629,7 @@ class LabPanel:
         self.running = False
         self.progress = ''
         self.shown = -1  # which run the board shows (-1: the newest)
+        self.direction = 'forward'  # what the board shows of a run: outputs, or (backward) their gradients
         self.sheet_progress = None  # the Step by Step sheet's progress, while it is open
         self.host = ui.element('div')  # the sheets live here: not in the bar or inspector, which are redrawn
         with self.host:
@@ -590,12 +643,19 @@ class LabPanel:
     # ----- the sample: on the board's input block (a sentence, or a photo) -----
 
     def input_node(self, kind: str) -> dict | None:
-        nodes, _, order = graph(self.page.board_data)
+        """The block the sample is on: the first Image block, or for text the first Text block (else the first
+        Tokenizer with nothing before it)."""
+        nodes, edges, order = graph(self.page.board_data)
+        if kind == 'text':
+            fed = {target for _, target in edges}
+            return next((nodes[node_id] for node_id in order if nodes[node_id]['data']['kind'] == 'text'), None) or \
+                next((nodes[node_id] for node_id in order
+                      if nodes[node_id]['data']['kind'] == 'tokens' and node_id not in fed), None)
         return next((nodes[node_id] for node_id in order if nodes[node_id]['data']['kind'] == kind), None)
 
     @property
     def text(self) -> str:
-        node = self.input_node('tokens')
+        node = self.input_node('text')
         return node['data'].get('sample', DEFAULT_TEXT) if node else DEFAULT_TEXT
 
     @property
@@ -607,7 +667,7 @@ class LabPanel:
         return next((path for path, name in pictures.items() if name == wanted), next(iter(pictures), ''))
 
     def set_text(self, text: str) -> None:
-        node = self.input_node('tokens')
+        node = self.input_node('text')
         if node and text != self.text:
             self.page.set_data(node['id'], {'sample': text})
             self.show_on_board()
@@ -630,7 +690,7 @@ class LabPanel:
             if on_enter:
                 await on_enter()
 
-        if 'tokens' in inputs:
+        if 'text' in inputs:
             with ui.row().classes('sm-sample w-full items-center no-wrap gap-1' + (' sm-sample-big' if big else '')):
                 ui.icon('sym_r_text_fields').classes('sm-sample-icon')
                 text = ui.input(value=self.text, placeholder='A sentence to run through the model') \
@@ -665,21 +725,31 @@ class LabPanel:
         return self.runs[self.shown] if self.runs and -len(self.runs) <= self.shown < len(self.runs) else None
 
     def images(self) -> dict[str, str]:
-        return {str(file): file.name for file in storage.files(self.page.path) if storage.kind(file) == 'image'}
+        """The photos a run can use: this part's, else a sample photo (two cats), so an image always goes in."""
+        found = {str(file): file.name for file in storage.files(self.page.path)
+                 if file.suffix.lower() in RUNNABLE_PHOTOS}
+        if not found and SAMPLE_PHOTO['path']:
+            found[SAMPLE_PHOTO['path']] = 'cats.jpg (a sample)'
+        return found
 
     def inputs(self) -> set[str]:
-        nodes, _, _ = graph(self.page.board_data)
-        return {node['data']['kind'] for node in nodes.values()} & {'tokens', 'image', 'tensor'}
+        """What the board takes in: 'text' (a Text block or a Tokenizer), 'image', 'tensor'."""
+        kinds = {node['data']['kind'] for node in graph(self.page.board_data)[0].values()}
+        return (kinds & {'image', 'tensor'}) | ({'text'} if kinds & {'text', 'tokens'} else set())
 
     def chosen_weights(self, fit: dict | None) -> str:
         if self.weights == 'random' or fit is None or not fit['ok']:
             return 'random'
         return fit['model']
 
-    def job(self, weights: str) -> dict:
+    def job(self, weights: str, only: set[str] | None = None) -> dict:
+        """What the worker runs: the board's blocks (or only these), their connections and the sample."""
         nodes, edges, _ = graph(self.page.board_data)
+        if only:
+            nodes = {node_id: node for node_id, node in nodes.items() if node_id in only}
+            edges = [(source, target) for source, target in edges if source in only and target in only]
         sample = {}
-        if 'tokens' in self.inputs():
+        if 'text' in self.inputs():
             sample['text'] = self.text
         if 'image' in self.inputs():
             sample['image'] = self.image
@@ -688,8 +758,31 @@ class LabPanel:
                            'params': params(node), 'code': node['data'].get('code') or None}
                           for node_id, node in nodes.items()]}
 
-    async def run(self, quiet: bool = False) -> dict | None:
-        """Run the board on the sample; it becomes the newest run (A, B, C…). quiet: say nothing if it can't run."""
+    async def picked(self) -> set[str]:
+        """The blocks selected on the board, with every block that feeds them: running them needs their inputs."""
+        try:
+            chosen = set(await self.page.board.run_method('selectedIds', timeout=2) or [])
+        except Exception:  # the board did not answer: run it all
+            return set()
+        return self.upstream(chosen)
+
+    def upstream(self, chosen: set[str]) -> set[str]:
+        """These blocks, and every block that feeds them."""
+        nodes, edges, _ = graph(self.page.board_data)
+        chosen = chosen & set(nodes)
+        found, waiting = set(chosen), list(chosen)
+        while waiting:
+            node_id = waiting.pop()
+            for source, target in edges:
+                if target == node_id and source not in found:
+                    found.add(source)
+                    waiting.append(source)
+        return found
+
+    async def run(self, quiet: bool = False, everything: bool = False, part: str | None = None) -> dict | None:
+        """Run the board on the sample (or only the selected blocks, and what feeds them); it becomes the newest
+        run (A, B, C…). quiet: say nothing if it can't run. everything: the whole board, whatever is selected.
+        part: only this block, and what feeds it."""
         if self.running:
             return None
         nodes, _, _ = graph(self.page.board_data)
@@ -698,12 +791,11 @@ class LabPanel:
                 ui.notify('Add some blocks to the board first.')
             return None
         if 'image' in self.inputs() and not self.image:
+            SAMPLE_PHOTO['path'] = await run.io_bound(sample_photo)
+            self.show_on_board()
+        if 'text' in self.inputs() and not self.text.strip():
             if not quiet:
-                ui.notify('Choose a photo to run first: add one with “Add Photo…”.', type='warning')
-            return None
-        if 'tokens' in self.inputs() and not self.text.strip():
-            if not quiet:
-                ui.notify('Write a sentence to run first.', type='warning')
+                ui.notify('Write a sentence on the Text block first.', type='warning')
             return None
         env = envs.chosen()
         info = await run.io_bound(envs.look, env)
@@ -718,12 +810,13 @@ class LabPanel:
                                                   ' to run boards.'), type='warning', multi_line=True)
                 await self.open_envs(env['id'])
             return None
+        only = self.upstream({part}) if part else set() if everything or quiet else await self.picked()
         fit = trained_fit(self.page.board_data)
         weights = self.chosen_weights(fit)
         self.running = True
         self.set_progress('Starting…')
         try:
-            result = await WORKER.go(self.job(weights), self.set_progress, env)
+            result = await WORKER.go(self.job(weights, only), self.set_progress, env)
         except Exception as error:  # the worker broke, or could not start: say why, and stay usable
             if not quiet:
                 ui.notify(f'The run failed: {error}', type='negative', multi_line=True, close_button=True)
@@ -732,10 +825,10 @@ class LabPanel:
             self.running = False
             self.set_progress('')
         COUNTED[self.page.path] = COUNTED.get(self.page.path, 0) + 1
-        sample = f'“{self.text.strip()}”' if 'tokens' in self.inputs() else \
+        sample = f'“{self.text.strip()}”' if 'text' in self.inputs() else \
             Path(self.image).name if 'image' in self.inputs() else 'random numbers'
         record = {'name': _letters(COUNTED[self.page.path] - 1), 'sample': sample, 'weights': weights,
-                  'env': '' if env['id'] == envs.BUILT_IN else env['name'],
+                  'env': '' if env['id'] == envs.BUILT_IN else env['name'], 'only': len(only),
                   'result': result, 'logic': self.page.logic, 'when': datetime.now(),
                   'names': {node_id: node['data'].get('name', '') for node_id, node in nodes.items()}}
         runs = self.runs
@@ -743,6 +836,7 @@ class LabPanel:
         del runs[:-KEEP_RUNS]
         self.shown = -1
         self.show_on_board()
+        self.page.board.run_method('glow', list(result['nodes']))  # what ran lights up
         self.bar.refresh()
         if self.page.selected and self.page.node(self.page.selected):
             self.page.inspect(self.page.selected)
@@ -762,35 +856,42 @@ class LabPanel:
     # ----- the board shows the run -----
 
     def decorate(self, status: dict) -> dict:
-        """Add the sample to the input blocks, and the shown run's outputs to the shape checks: each block shows its
-        real output, small."""
+        """Add the sample to the input blocks, and the shown run to the shape checks: each block that ran shows its
+        real output, small (or, going backward, its gradient: how the loss changes with it)."""
         record = self.current()
         nodes = status.setdefault('nodes', {})
         board_nodes, _, _ = graph(self.page.board_data)
+        text_node = self.input_node('text') if 'text' in self.inputs() else None
+        backward = self.direction == 'backward' and record is not None and record['result'].get('backward')
         for node_id, node in board_nodes.items():
-            kind = node['data']['kind']
-            if kind == 'tokens':
-                nodes.setdefault(node_id, {})['sample'] = {'text': f'“{self.text}”'}
-            elif kind == 'image':
+            info = nodes.setdefault(node_id, {})
+            for key in ('sample', 'run', 'ran'):
+                info.pop(key, None)
+            if text_node and node_id == text_node['id']:
+                info['sample'] = {'text': f'“{self.text}”'}
+            elif node['data']['kind'] == 'image':
                 photo = self.image
-                nodes.setdefault(node_id, {})['sample'] = \
-                    {'img': thumbnail(photo), 'text': Path(photo).name} if photo else {'text': 'Add a photo to run'}
-        for node_id, info in nodes.items():
-            info.pop('run', None)
+                info['sample'] = {'img': thumbnail(photo), 'text': Path(photo).name} if photo else \
+                    {'text': 'Runs on a sample photo (or add yours)'}
             block = record['result']['nodes'].get(node_id) if record else None
             if not block:
                 continue
+            info['ran'] = True
             out = block.get('output')
+            gradient = backward and block.get('grad')
+            if gradient:
+                out = block['grad']
             shown = picture(out, 150, 54) if out else None
             text = ''
             if out and out.get('kind') == 'tokens':
-                text = ' | '.join(out['pieces'][:12])
+                text = ' | '.join(piece or '–' for piece in out['pieces'][:12])
             elif out and out.get('kind') == 'top':
                 text = ' · '.join(f'{label.strip() or label}' for label, _ in out['top'][-1][:3])
             elif out and out.get('kind') == 'text':
-                text = out['text']
-            info['run'] = {'name': record['name'], 'shape': shape_text(out), 'img': shown['url'] if shown else '',
-                           'text': text[:80], 'error': block.get('error') or ''}
+                text = ('loss ' if is_loss(node['data']) else '') + out['text']
+            info['run'] = {'name': f'{record["name"]} · ∂loss' if gradient else record['name'],
+                           'shape': shape_text(out), 'img': shown['url'] if shown else '',
+                           'text': text[:80], 'error': block.get('error') or '', 'grad': bool(gradient)}
         return status
 
     def show_on_board(self) -> None:
@@ -819,9 +920,23 @@ class LabPanel:
                     result = record['result']
                     where = 'GPU' if 'CPU' not in result['device'] else 'CPU'
                     stale = record['logic'] != self.page.logic
-                    ui.label(f'Run {record["name"]} · {record["sample"]} · {result["ms"]} ms on the {where}'
+                    part = f' · {record["only"]} blocks' if record.get('only') else ''
+                    ui.label(f'Run {record["name"]}{part} · {record["sample"]} · {result["ms"]} ms on the {where}'
                              + (' · the board changed since' if stale else '')) \
                         .classes('sm-secondary text-xs truncate')
+                    backward = result.get('backward')
+                    if backward and backward.get('loss') is not None:
+                        ui.label(f'loss {backward["loss"]:.3g}').classes('sm-guess sm-loss') \
+                            .tooltip('How wrong the model is on this sample. Backward shows each block’s gradient: '
+                                     'how the loss changes with what came out of it.')
+                        ui.toggle({'forward': 'Forward', 'backward': 'Backward'}, value=self.direction,
+                                  on_change=lambda e: self.set_direction(e.value)) \
+                            .props('dense no-caps unelevated rounded toggle-color=primary').classes('sm-direction')
+                    elif backward and backward.get('error'):
+                        ui.label(f'backward: {backward["error"]}').classes('text-negative text-xs truncate')
+                elif not record and not self.progress:
+                    ui.label('Select blocks to run only those (and what feeds them), or Run them all.') \
+                        .classes('sm-tertiary text-xs truncate')
             self.settings(fit)
             if len(self.runs) > 1:
                 names = {n - len(self.runs): f'Run {item["name"]}' for n, item in enumerate(self.runs)}
@@ -868,6 +983,10 @@ class LabPanel:
         envs.choose(env['id'])
         self.bar.refresh()
 
+    def set_direction(self, direction: str) -> None:
+        self.direction = direction
+        self.show_on_board()
+
     async def open_envs(self, show: str | None = None, adding: str = '') -> None:
         with self.host:
             await envs.manager(show, adding)
@@ -912,7 +1031,8 @@ class LabPanel:
         record = self.current()
         block = record['result']['nodes'].get(node['id']) if record else None
         with ui.column().classes('sm-block-run w-full gap-1'):
-            if node['data']['kind'] in {'tokens', 'image'}:
+            holder = self.input_node('text')
+            if node['data']['kind'] == 'image' or (holder and holder['id'] == node['id']):
                 ui.label('Sample').classes('sm-panel-caption')
                 self.sample_editor(self.run)
             ui.label(f'Run {record["name"]}' if block else 'Run').classes('sm-panel-caption')
@@ -924,6 +1044,9 @@ class LabPanel:
                 ui.label(f'{ins} → {shape_text(block.get("output")) or "?"}').classes('lb-shape')
                 if block.get('output'):
                     ui.html(view_html(block['output'], 260, 80, rows=False, compact=True)).classes('w-full')
+                if block.get('grad'):
+                    ui.label('Backward · ∂loss/∂out').classes('sm-panel-caption sm-grad-name mt-1')
+                    ui.html(view_html(block['grad'], 260, 70, rows=False, compact=True)).classes('w-full')
             else:
                 ui.label('Run it to see the real numbers that go in and come out.') \
                     .classes('sm-secondary text-[13px] leading-snug')
@@ -1142,7 +1265,7 @@ class LabPanel:
             before = self.current()
             if node_id:
                 state['open'].add(node_id)
-            record = await self.run()
+            record = await (self.run(part=node_id) if node_id else self.run(everything=True))
             if record and before:
                 state['b'] = before['name']  # what changed since the last run
             state['focus'] = node_id
@@ -1212,6 +1335,13 @@ class LabPanel:
                         if partner:
                             self.change_badge(change(partner.get('output'), block.get('output')), other['name'])
                     ui.html(view_html(block.get('output'), 320, 120, rows=False, compact=True))
+            if block.get('grad') or any(block.get('weight_grads') or []):
+                self.backward_row(block, layer)
+            if is_loss(node['data']) and record['result'].get('backward'):
+                ui.label('Backpropagation starts here: the loss is one number, and its gradient flows back through '
+                         'every block (Backward, above the board). Grey chips with −100 have no right answer, like '
+                         'image tokens: they are left out of the loss, so nothing is learned from them.') \
+                    .classes('sm-live-hint')
             found = steps(source)
             if len(found) < 2:
                 return
@@ -1228,6 +1358,7 @@ class LabPanel:
     def step_row(self, step: dict, block: dict, partner: dict | None, layer: int, lines: list[str], ran: set,
                  other: dict | None) -> None:
         values = step_values(block, layer, step)
+        gradients = dict(step_values(block, layer, step, 'grads'))
         before = dict(step_values(partner, layer, step)) if partner else {}
         skipped = bool(ran) and not any(line in ran for line in step['lines'])
         with ui.row().classes('sm-sbs-step w-full items-start no-wrap gap-4' + (' sm-sbs-skipped' if skipped else '')):
@@ -1251,6 +1382,29 @@ class LabPanel:
                             if partner:
                                 self.change_badge(change(before.get(name), value), other['name'])
                         ui.html(view_html(value, 320, 110, rows=False, compact=True))
+                        if name in gradients:
+                            ui.label(f'∂loss/∂{name}').classes('lb-name sm-grad-name')
+                            ui.html(view_html(gradients[name], 320, 90, rows=False, compact=True))
+
+    @staticmethod
+    def backward_row(block: dict, layer: int) -> None:
+        """Backpropagation, for one block: the gradient of what came out, and how much each weight would change."""
+        grads = block.get('weight_grads') or []
+        weights = grads[min(layer, len(grads) - 1)] if grads else {}
+        with ui.row().classes('sm-sbs-backward w-full items-start no-wrap gap-4'):
+            with ui.column().classes('sm-sbs-side gap-1'):
+                ui.label('Backward · ∂loss/∂out').classes('sm-sbs-key sm-sbs-key-grad')
+                ui.label('How the loss changes when each number that came out changes a little').classes(
+                    'sm-tertiary text-xs')
+                ui.html(view_html(block.get('grad'), 320, 110, rows=False, compact=True))
+            with ui.column().classes('sm-sbs-side gap-1'):
+                ui.label('Its weights · gradient size').classes('sm-sbs-key sm-sbs-key-grad')
+                if weights:
+                    ui.label('How strongly training would change each one (the gradient’s size)').classes(
+                        'sm-tertiary text-xs')
+                    ui.html(weight_bars(weights)).classes('w-full')
+                else:
+                    ui.label('No weights: nothing here is learned').classes('sm-tertiary text-xs')
 
     @staticmethod
     def change_badge(amount: float | None, name: str) -> None:

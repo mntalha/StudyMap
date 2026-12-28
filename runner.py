@@ -8,6 +8,7 @@ same from run to run, so two runs can be compared.
 import ast
 import hashlib
 import inspect
+import itertools
 import json
 import math
 import sys
@@ -26,6 +27,13 @@ import block_code
 MAX_ROWS, MAX_COLS, MAX_SLICES = 64, 96, 12  # how much of a big tensor a view keeps
 GPT2 = 'openai-community/gpt2'
 VIT = 'google/vit-base-patch16-224'
+LOSSES = {'cross_entropy', 'detection_loss'}  # with one of these on the board, the run goes backward too
+
+
+def is_loss(node: dict) -> bool:
+    """A loss block: a loss kind, or any block named “… loss” (like your own, written in a Custom layer)."""
+    return node['kind'] in LOSSES or 'loss' in str(node.get('name', '')).lower()
+
 DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'
 torch.set_default_device(DEVICE)
 
@@ -59,6 +67,9 @@ class Sample:
         self.pieces: list[str] | None = None  # the same, as text: one label per row of a view
         self.labels: list[str] | None = None  # class names, for a trained classifier
         self.kind = ''  # the kind of block running now
+        self.backward = False  # whether this run goes backward too (the board has a loss)
+        self.watched: list[tuple[dict, str, torch.Tensor]] = []  # values whose gradient to show: (line, name, value)
+        self.weights_of: dict = {}  # each block's weights, for their gradients
 
 
 def tokenizer() -> Tokenizer:
@@ -150,6 +161,9 @@ def _tensor_view(t: torch.Tensor, ctx: Sample) -> dict:
         if t.dim() == 1 and _are_tokens(ids, ctx):
             return {**base, 'kind': 'tokens', 'ids': ids, 'pieces': [ctx.tokenizer.piece(i) for i in ids],
                     'stats': stats}
+        if t.dim() == 1 and -100 in ids and _are_tokens([i for i in ids if i != -100], ctx):  # labels: -100 = none
+            return {**base, 'kind': 'tokens', 'ids': ids, 'stats': stats,
+                    'pieces': [ctx.tokenizer.piece(i) if i != -100 else '' for i in ids]}
         numbers = _numbers(t)  # whole numbers stay whole: [0 1 2], not [0. 1. 2.]
         t = t.float()
     else:
@@ -230,7 +244,7 @@ def load(source: str, filename: str):
     function = next((node for node in tree.body if isinstance(node, ast.FunctionDef)), None)
     if function is None:
         raise ValueError('The code needs a function: def name(x): …')
-    namespace = {'torch': torch, 'F': F, 'math': math, 'np': np}
+    namespace = {'torch': torch, 'F': F, 'math': math, 'np': np, 'itertools': itertools}
     exec(compile(tree, filename, 'exec'), namespace)
     return namespace[function.name], assigned(function)
 
@@ -242,11 +256,15 @@ def traced(function, wanted: dict[int, list[str]], args: list, kwargs: dict, ctx
     current = [None]
 
     def note(frame, line: int) -> None:
-        record = lines.setdefault(line, {'values': {}, 'count': 0})
+        record = lines.setdefault(line, {'values': {}, 'count': 0, 'tensors': {}})
         record['count'] += 1
         for name in wanted.get(line, []):
             if name in frame.f_locals:
-                record['values'][name] = view(frame.f_locals[name], ctx, name)
+                value = frame.f_locals[name]
+                record['values'][name] = view(value, ctx, name)
+                if ctx.backward and isinstance(value, torch.Tensor) and value.requires_grad:
+                    value.retain_grad()  # its gradient shows next to it, after the run went backward
+                    record['tensors'][name] = value
 
     def local(frame, event, arg):
         if event == 'line':
@@ -264,8 +282,11 @@ def traced(function, wanted: dict[int, list[str]], args: list, kwargs: dict, ctx
         result = function(*args, **kwargs)
     finally:
         sys.settrace(None)
-    return result, {line: {'values': list(record['values'].items()), 'count': record['count']}
-                    for line, record in lines.items()}
+    found = {line: {'values': list(record['values'].items()), 'count': record['count']}
+             for line, record in lines.items()}
+    for line, record in lines.items():
+        ctx.watched += [(found[line], name, value) for name, value in record['tensors'].items()]
+    return result, found
 
 
 def error_line(error: BaseException, filename: str) -> int | None:
@@ -304,6 +325,8 @@ def random_weights(node_id: str, kind: str, p: dict, ins: list) -> dict | list |
         return {'W': randn(dim, channels, s, s, std=1 / math.sqrt(channels * s * s)), 'b': zeros(dim)}
     if kind == 'cls_token':
         return {'cls': randn(1, 1, last)}
+    if kind == 'det_tokens':
+        return {'queries': randn(1, _whole(p.get('count'), 3), last, std=1.0)}
     if kind == 'positional':
         return {'table': randn(max(1024, x.shape[1]), last)}
     if kind in {'mha', 'transformer'}:
@@ -491,8 +514,9 @@ def run(job: dict, progress) -> dict:
     order = _order(nodes, incoming)
     sample = job['sample']
     picture = Image.open(sample['image']) if sample.get('image') else None
-    text = sample.get('text') if any(node['kind'] == 'tokens' for node in nodes.values()) else None
+    text = sample.get('text') if any(node['kind'] in {'tokens', 'text'} for node in nodes.values()) else None
     ctx = Sample(text, picture, tokenizer() if text is not None or job['weights'] == 'gpt2' else None)
+    ctx.backward = any(is_loss(node) for node in nodes.values())
     weights, labels = {}, None
     if job['weights'] in {'gpt2', 'vit'}:
         weights, labels = trained_weights(job['weights'], [nodes[node_id] for node_id in order], progress)
@@ -500,7 +524,7 @@ def run(job: dict, progress) -> dict:
     progress('Running…')
     outputs, results = {}, {}
     used = set()
-    with torch.inference_mode():
+    with torch.set_grad_enabled(ctx.backward):  # going backward needs what forward did; else, keep nothing
         for node_id in order:
             ctx.kind = nodes[node_id]['kind']
             results[node_id] = run_block(nodes[node_id], [outputs.get(s) for s in incoming[node_id]],
@@ -510,11 +534,45 @@ def run(job: dict, progress) -> dict:
                 ctx.pieces = [ctx.tokenizer.piece(i) for i in ctx.ids.reshape(-1).tolist()] if ctx.tokenizer else None
         ctx.kind = ''
         summary = _summary(order, outputs, ctx)
+    backward = None
+    if ctx.backward:
+        progress('Going backward…')
+        backward = go_backward(order, nodes, outputs, results, ctx)
     for key in [key for key in _cache if isinstance(key, tuple) and key not in used]:
         del _cache[key]  # random weights of blocks that changed or went away
     name = torch.cuda.get_device_name(0) if DEVICE == 'cuda' else 'CPU'
-    return {'nodes': results, 'order': order, 'summary': summary, 'device': name,
+    return {'nodes': results, 'order': order, 'summary': summary, 'device': name, 'backward': backward,
             'ms': round((time.perf_counter() - started) * 1000), 'weights': job['weights'], 'tokens': ctx.pieces}
+
+
+def go_backward(order: list[str], nodes: dict, outputs: dict, results: dict, ctx: Sample) -> dict:
+    """Backpropagation: from the loss back through every block. Each value gets its gradient: how much the loss
+    would change if that value changed a little (what training uses to change the weights)."""
+    started = time.perf_counter()
+    losses = [outputs[node_id] for node_id in order if is_loss(nodes[node_id])
+              and isinstance(outputs.get(node_id), torch.Tensor) and outputs[node_id].dim() == 0
+              and outputs[node_id].requires_grad]
+    if not losses:
+        return {'loss': None, 'error': 'the loss did not run', 'ms': 0}
+    total = sum(losses)
+    try:
+        total.backward()
+    except Exception as error:
+        return {'loss': float(total.detach()), 'error': f'{type(error).__name__}: {error}', 'ms': 0}
+    for node_id in order:
+        out, result = outputs.get(node_id), results[node_id]
+        if isinstance(out, torch.Tensor) and out.grad is not None:
+            result['grad'] = view(out.grad, ctx)
+        weights = ctx.weights_of.get(node_id)
+        if weights:
+            result['weight_grads'] = [{name: float(t.grad.norm()) for name, t in layer.items()
+                                       if isinstance(t, torch.Tensor) and t.grad is not None}
+                                      for layer in (weights if isinstance(weights, list) else [weights])]
+    for line, name, value in ctx.watched:
+        if value.grad is not None:
+            line.setdefault('grads', []).append((name, view(value.grad, ctx)))
+    ctx.watched.clear()
+    return {'loss': float(total.detach()), 'error': None, 'ms': round((time.perf_counter() - started) * 1000)}
 
 
 def run_block(node: dict, ins: list, sources: list[str], outputs: dict, trained_found: dict, used: set,
@@ -530,6 +588,8 @@ def run_block(node: dict, ins: list, sources: list[str], outputs: dict, trained_
     if any(source_id not in outputs for source_id in sources):
         result['error'] = 'its input did not run'
         return result
+    if kind == 'tokens' and not ins:  # no Text block before it: the sample's sentence
+        ins = [ctx.text]
     result['inputs'] = [view(x, ctx) for x in ins]
     w = None
     if node_id in trained_found:
@@ -550,6 +610,16 @@ def run_block(node: dict, ins: list, sources: list[str], outputs: dict, trained_
         w = _cache[key]
         if w is not None:
             result['weights'] = 'random (the same every run)'
+    if ctx.backward and w is not None:  # the weights' gradients: how training would change them
+        ctx.weights_of[node_id] = w
+        for layer in (w if isinstance(w, list) else [w]):
+            for tensor in layer.values():
+                if isinstance(tensor, torch.Tensor) and tensor.is_floating_point():
+                    tensor.grad = None
+                    try:
+                        tensor.requires_grad_(True)
+                    except RuntimeError:  # a view of another weight: its gradient shows there
+                        pass
     started = time.perf_counter()
     try:
         function, wanted = load(source, filename)
@@ -574,6 +644,8 @@ def run_block(node: dict, ins: list, sources: list[str], outputs: dict, trained_
         return result
     finally:
         result['ms'] = round((time.perf_counter() - started) * 1000, 1)
+    if ctx.backward and isinstance(out, torch.Tensor) and out.requires_grad:
+        out.retain_grad()
     outputs[node_id] = out
     result['output'] = view(out, ctx)
     return result

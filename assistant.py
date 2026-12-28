@@ -846,10 +846,6 @@ class AssistantPanel:
         try:
             if not await self.ensure_session():
                 return
-            try:
-                await self.page.notes_editor.flush()  # the AI reads the notes as they are on screen
-            except TimeoutError:
-                pass
             if not self.started:
                 self.log_box.clear()
                 self.started = True
