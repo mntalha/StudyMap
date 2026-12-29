@@ -783,6 +783,16 @@ body {
   animation: sm-pop 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
   transition: right 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
+.sm-inspector.sm-inspector-wide { width: 400px; max-width: calc(100% - 24px); }
+/* inside a block, in the panel: its code a step at a time, with the value each step made */
+.sm-block-code { padding-top: 2px; }
+.sm-block-step { padding: 8px 10px; border-radius: 12px; background: var(--sm-fill); }
+.sm-block-step .sm-sbs-code { padding: 4px 8px; background: #fff; font-size: 11.5px; line-height: 1.5; }
+.sm-block-step .lb-name { font-size: 11.5px; }
+.sm-block-sizes { font-size: 11.5px; overflow-wrap: anywhere; white-space: normal; }
+.q-btn.sm-block-code-run { min-height: 28px; padding: 0 10px; font-size: 13px; }
+.q-btn.sm-block-code-run .q-btn__content { flex-wrap: nowrap; white-space: nowrap; }
+.sm-block-editor { min-height: 140px; max-height: 340px; border-radius: 10px; overflow: hidden; font-size: 12px; }
 .sm-ai-open .sm-inspector { right: 384px; max-height: calc(100% - 24px); }
 .sm-inspector > * { flex-shrink: 0; } /* when it is too tall, it scrolls as a whole */
 .sm-ai-open .vue-flow__minimap { display: none; }
@@ -1335,7 +1345,8 @@ a.sm-link-button:hover { background: rgba(0, 113, 227, 0.16); }
 .sm-code textarea { font-family: var(--sm-mono); font-size: 14px; line-height: 1.55; }
 
 /* ---------- running a board: the run bar, and Look Inside (the code with the value after each line) ---------- */
-.sm-runbar { padding: 6px 6px 6px 10px; border-radius: 14px; background: var(--sm-fill); }
+.sm-runbar { flex-wrap: wrap; row-gap: 6px; padding: 6px 6px 6px 10px; border-radius: 14px; background: var(--sm-fill); }
+.sm-runbar-info { flex: 1 1 380px; }
 .sm-runbar .q-btn__content { flex-wrap: nowrap; white-space: nowrap; }
 .sm-sample { min-width: 0; padding: 0 6px 0 10px; border-radius: 10px; background: #fff; box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.08); }
 .sm-sample .q-field__control { min-height: 34px !important; height: 34px; }

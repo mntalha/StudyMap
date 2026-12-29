@@ -23,8 +23,9 @@ def text(sample):
 
 
 def tokens(text, sample):
-    ids = sample.tokenizer.encode(text)             # words → token ids (GPT-2's tokenizer)
-    x = torch.tensor([ids])                         # a batch of one sentence: (1, T)
+    ids = sample.tokenizer.encode(text)                 # 1. the text → token ids, from GPT-2's vocabulary
+    pieces = [sample.tokenizer.piece(i) for i in ids]   # 2. the piece of text each id stands for
+    x = torch.tensor([ids])                             # 3. a batch of one sentence: (1, T)
     return x
 
 

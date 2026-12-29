@@ -918,6 +918,8 @@ class PartPage:
         self.inspector.clear()
         node, edge = self.node(item_id), self.edge(item_id)
         self.inspector.set_visibility(bool(node or edge))
+        wide = bool(node and node['type'] == 'layer')  # a block's panel holds its code: it gets more room
+        self.inspector.classes(add='sm-inspector-wide' if wide else '', remove='' if wide else 'sm-inspector-wide')
         with self.inspector:
             if edge:
                 self.edge_panel(edge)

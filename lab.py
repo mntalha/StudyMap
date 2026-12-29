@@ -1087,7 +1087,7 @@ class LabPanel:
         if not graph(self.page.board_data)[0]:
             return
         fit = trained_fit(self.page.board_data)
-        with ui.row().classes('sm-runbar w-full items-center no-wrap gap-2'):
+        with ui.row().classes('sm-runbar w-full items-center gap-2'):
             self.run_button = ui.button('Run', icon='sym_r_play_arrow', on_click=lambda: self.run()) \
                 .props('unelevated rounded no-caps').classes('sm-run') \
                 .tooltip('Run the sample through every block: each one shows what came out')
@@ -1096,7 +1096,7 @@ class LabPanel:
             ui.button('Step by Step', icon='sym_r_format_list_numbered', on_click=lambda: self.open_steps()) \
                 .props('flat no-caps').classes('sm-tinted') \
                 .tooltip('Every block in order, with what happens inside it and the real numbers')
-            with ui.row().classes('grow items-center no-wrap gap-2 min-w-0'):
+            with ui.row().classes('sm-runbar-info grow items-center no-wrap gap-2 min-w-0'):
                 self.progress_label = ui.label(self.progress).classes('sm-tertiary text-xs')
                 record = self.current()
                 if record and not self.progress:
@@ -1216,15 +1216,16 @@ class LabPanel:
     # ----- the inspector: a block's run -----
 
     def block_section(self, node: dict) -> None:
-        record = self.run_for(node['id'])
-        block = record['result']['nodes'].get(node['id']) if record else None
-        kind = node['data']['kind']
+        """A block in the panel: the sample that goes in, what came out (in its latest run), and inside it: its code,
+        step by step, with the real value after each step. Change the code and ▶ Run it right here."""
+        node_id, kind = node['id'], node['data']['kind']
+        record = self.run_for(node_id)
+        block = record['result']['nodes'].get(node_id) if record else None
         with ui.column().classes('sm-block-run w-full gap-1'):
-            holder = self.input_node('text')
-            if kind == 'image' or (holder and holder['id'] == node['id']):
-                ui.label('Sample').classes('sm-panel-caption')
+            if self.inputs() & {'text', 'image'}:
+                ui.label('Sample · what goes in').classes('sm-panel-caption')
                 self.sample_editor(self.run)
-            ui.label(f'Run {record["name"]}' if block else 'Run').classes('sm-panel-caption')
+            ui.label(f'Run {record["name"]} · what came out' if block else 'Run').classes('sm-panel-caption mt-1')
             if block and record is not self.current():
                 ui.label(f'Run {self.current()["name"]} ran only the selected blocks, so this is the latest run of '
                          'this one.').classes('sm-tertiary text-[12px] leading-snug')
@@ -1237,22 +1238,95 @@ class LabPanel:
                     ins = ' + '.join(shape_text(item) for item in block.get('inputs', [])) or 'the sample'
                     ui.label(f'{ins} → {out}').classes('lb-shape')
                 if block.get('output') and kind not in {'text', 'image'}:
-                    ui.html(view_html(block['output'], 260, 80, rows=False, compact=True, shape=False)) \
+                    ui.html(view_html(block['output'], 340, 80, rows=False, compact=True, shape=False)) \
                         .classes('w-full')
                 if block.get('grad'):
                     ui.label('Backward · ∂loss/∂out').classes('sm-panel-caption sm-grad-name mt-1')
-                    ui.html(view_html(block['grad'], 260, 70, rows=False, compact=True)).classes('w-full')
+                    ui.html(view_html(block['grad'], 340, 70, rows=False, compact=True)).classes('w-full')
             else:
                 ui.label('Run it to see the real numbers that go in and come out.') \
                     .classes('sm-secondary text-[13px] leading-snug')
-            with ui.row().classes('w-full items-center no-wrap gap-1 mt-1'):
-                ui.button('Run This Part', icon='sym_r_play_arrow',
-                          on_click=lambda: self.open_steps(node['id'], run_now=True)) \
-                    .props('unelevated rounded no-caps').classes('grow') \
-                    .tooltip('Run the board and see this block step by step: what goes in, what happens, what comes out')
-                ui.button('Code', icon='sym_r_code', on_click=lambda: self.open_inside(node['id'])) \
-                    .props('flat no-caps').classes('sm-tinted') \
-                    .tooltip('Its code, line by line, with the real numbers after each line (and edit it)')
+        self.block_code(node, block)
+        with ui.row().classes('w-full items-center no-wrap gap-1'):
+            ui.button('Step by Step', icon='sym_r_format_list_numbered',
+                      on_click=lambda: self.open_steps(node_id, run_now=block is None)) \
+                .props('flat no-caps').classes('sm-tinted grow') \
+                .tooltip('This block in the whole model, with drawings, step by step')
+            ui.button('Full Code', icon='sym_r_open_in_full', on_click=lambda: self.open_inside(node_id)) \
+                .props('flat no-caps').classes('sm-tinted') \
+                .tooltip('Its code full size, line by line, and two runs side by side')
+
+    def block_code(self, node: dict, block: dict | None) -> None:
+        """Inside a block, in the panel: its code, a step at a time (numbered comments make the steps), with the value
+        each step made in the run. The pencil changes the code; ▶ Run runs the block (and what feeds it)."""
+        node_id, kind = node['id'], node['data']['kind']
+        state = {'editing': False}
+        box = ui.column().classes('sm-block-code w-full gap-1')
+
+        async def save(code: str) -> None:
+            code = '' if code.strip() == default_code(kind).strip() else code
+            self.page.set_data(node_id, {'code': code})
+            state['editing'] = False
+            draw()
+            await self.run(part=node_id)
+
+        def edit(on: bool) -> None:
+            state['editing'] = on
+            draw()
+
+        def draw() -> None:
+            box.clear()
+            with box:
+                with ui.row().classes('w-full items-center no-wrap gap-1'):
+                    ui.label('Inside · step by step').classes('sm-panel-caption grow truncate')
+                    if node['data'].get('code'):
+                        ui.label('yours').classes('sm-tag')
+                    if not state['editing']:
+                        ui.button(icon='sym_r_edit', on_click=lambda: edit(True)) \
+                            .props('flat round dense size=sm color=primary').tooltip('Change its code')
+                    ui.button('Run', icon='sym_r_play_arrow', on_click=lambda: self.run(part=node_id)) \
+                        .props('unelevated rounded dense no-caps').classes('sm-block-code-run') \
+                        .tooltip('Run this block (and the blocks that feed it) on the sample')
+                if state['editing']:
+                    editor = ui.codemirror(node['data'].get('code') or default_code(kind), language='Python') \
+                        .classes('sm-code-editor sm-block-editor w-full')
+                    with ui.row().classes('items-center gap-1'):
+                        ui.button('Run My Code', icon='sym_r_play_arrow', on_click=lambda: save(editor.value)) \
+                            .props('unelevated rounded dense no-caps')
+                        ui.button('Original', on_click=lambda: save('')).props('flat dense no-caps') \
+                            .tooltip('Back to the original code of this kind of block')
+                        ui.button('Cancel', on_click=lambda: edit(False)).props('flat dense no-caps')
+                    ui.label('p: its settings · w: its weights · sample: the sample. “# 1. what it does” comments '
+                             'make the steps.').classes('sm-tertiary text-[11.5px] leading-snug')
+                    return
+                source = block_source(node, block)
+                lines = [re.sub(r'\s*<span class="c1">.*?</span>', '', line) for line in code_lines(source)]
+                ran = set(block['layers'][0]) if block and block.get('layers') else set()
+                repeats = len((block or {}).get('layers', []))
+                if repeats > 1:
+                    ui.label(f'The values of layer 1 of {repeats} (Step by Step goes through all of them)') \
+                        .classes('sm-tertiary text-[11.5px]')
+                for step in steps(source):
+                    skipped = bool(ran) and not any(line in ran for line in step['lines'])
+                    with ui.column().classes('sm-block-step w-full gap-1' + (' sm-sbs-skipped' if skipped else '')):
+                        with ui.row().classes('w-full items-center no-wrap gap-2'):
+                            ui.label(str(step['number']) if step['number'] else '·').classes('sm-sbs-number')
+                            ui.label(step['title'] or 'this line').classes('text-[13px] font-medium leading-snug')
+                        code = ''.join(f'<div>{lines[line - 1] or " "}</div>' for line in step['lines']
+                                       if line <= len(lines))
+                        ui.html(f'<div class="sm-sbs-code codehilite">{code}</div>').classes('w-full')
+                        values = step_values(block, 0, step)
+                        sizes = [(name, value) for name, value in values if value.get('kind') == 'text']
+                        if sizes:
+                            ui.label('  ·  '.join(f'{name} = {value["text"]}' for name, value in sizes)) \
+                                .classes('sm-sbs-sizes sm-block-sizes')
+                        for name, value in [(name, value) for name, value in values if value.get('kind') != 'text'][:2]:
+                            ui.label(name).classes('lb-name')
+                            ui.html(view_html(value, 330, 60, rows=False, compact=True)).classes('w-full')
+                if not block:
+                    ui.label('▶ Run shows the value after each step.').classes('sm-tertiary text-[12px]')
+
+        draw()
 
     def library_button(self, error: str | None) -> None:
         """When a block's code imports a library its environment doesn't have: a button to add it."""

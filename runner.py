@@ -114,6 +114,9 @@ def view(value, ctx: Sample, name: str = '') -> dict:
         return {'kind': 'text', 'text': str(tuple(value))}
     if isinstance(value, str):
         return {'kind': 'text', 'text': repr(value[:200])}
+    if isinstance(value, (list, tuple)) and all(isinstance(v, str) for v in value):  # like the pieces of text
+        shown = repr(list(value[:24]))
+        return {'kind': 'text', 'text': shown if len(value) <= 24 else shown[:-1] + f', … {len(value)} in all]'}
     if value is None:
         return {'kind': 'text', 'text': 'None'}
     return {'kind': 'text', 'text': type(value).__name__}
