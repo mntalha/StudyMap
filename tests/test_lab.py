@@ -73,6 +73,15 @@ def test_boards_that_match_a_trained_model_can_use_its_weights():
     assert lab.trained_fit(numbers_chain()) is None
 
 
+def test_a_block_left_out_of_a_run_of_selected_blocks_shows_its_latest_run():
+    a = {'name': 'A', 'result': {'nodes': {'text': {}, 'tokens': {}, 'head': {}}}}
+    b = {'name': 'B', 'result': {'nodes': {'text': {}, 'tokens': {}}}}  # only the Tokenizer was selected
+    assert lab.latest_run([a, b], b, 'tokens') is b
+    assert lab.latest_run([a, b], b, 'head') is a
+    assert lab.latest_run([a, b], a, 'tokens') is a  # showing Run A: nothing newer
+    assert lab.latest_run([a, b], b, 'new') is None and lab.latest_run([], None, 'head') is None
+
+
 def test_numbers_become_colors_blue_below_zero_orange_above():
     pixels = lab.colors(np.array([[-1.0, 0.0, 1.0, -np.inf]]))[0]
     assert tuple(pixels[0]) == (10, 132, 255) and tuple(pixels[1]) == (255, 255, 255)

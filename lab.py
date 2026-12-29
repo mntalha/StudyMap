@@ -684,6 +684,17 @@ INSIDE_ATTENTION = {'transformer': {'qkv': 2, 'scores': 3, 'softmax': 4, 'concat
 INSIDE_FFN = {'transformer': {'norm': 7, 'widen': 8, 'narrow': 9}, 'ffn': {'widen': 1, 'narrow': 2}}
 
 
+def latest_run(runs: list[dict], shown: dict | None, node_id: str) -> dict | None:
+    """The run a block shows: the shown run, or when that one ran only some blocks (the selected ones) without this
+    one, the newest run before it that ran this block."""
+    if shown is None:
+        return None
+    for item in reversed(runs[:runs.index(shown) + 1]):
+        if node_id in item['result']['nodes']:
+            return item
+    return None
+
+
 def block_source(node: dict, block: dict | None) -> str:
     """A block's code: as it ran, else its own, else the built-in code of its kind."""
     return (block or {}).get('source') or node['data'].get('code') or default_code(node['data']['kind'])
@@ -893,13 +904,12 @@ class LabPanel:
                            'params': params(node), 'code': node['data'].get('code') or None}
                           for node_id, node in nodes.items()]}
 
-    async def picked(self) -> set[str]:
-        """The blocks selected on the board, with every block that feeds them: running them needs their inputs."""
-        try:
-            chosen = set(await self.page.board.run_method('selectedIds', timeout=2) or [])
-        except Exception:  # the board did not answer: run it all
-            return set()
-        return self.upstream(chosen)
+    async def run_selected(self, ids: list[str]) -> dict | None:
+        """▶ Run Selected, on the board: only the selected blocks, and what feeds them."""
+        return await self.run(chosen=set(ids or []))
+
+    def run_for(self, node_id: str) -> dict | None:
+        return latest_run(self.runs, self.current(), node_id)
 
     def upstream(self, chosen: set[str]) -> set[str]:
         """These blocks, and every block that feeds them."""
@@ -943,10 +953,9 @@ class LabPanel:
         dialog.delete()
         return bool(answer)
 
-    async def run(self, quiet: bool = False, everything: bool = False, part: str | None = None) -> dict | None:
-        """Run the board on the sample (or only the selected blocks, and what feeds them); it becomes the newest
-        run (A, B, C…). quiet: say nothing if it can't run. everything: the whole board, whatever is selected.
-        part: only this block, and what feeds it."""
+    async def run(self, quiet: bool = False, part: str | None = None, chosen: set[str] | None = None) -> dict | None:
+        """Run the board on the sample; it becomes the newest run (A, B, C…). quiet: say nothing if it can't run.
+        part: only this block, and what feeds it; chosen: only these blocks (selected), and what feeds them."""
         if self.running:
             return None
         nodes, _, _ = graph(self.page.board_data)
@@ -977,7 +986,7 @@ class LabPanel:
                                                   ' to run boards.'), type='warning', multi_line=True)
                 await self.open_envs(env['id'])
             return None
-        only = self.upstream({part}) if part else set() if everything or quiet else await self.picked()
+        only = self.upstream({part} if part else chosen or set())
         fit = trained_fit(self.page.board_data)
         weights = self.chosen_weights(fit)
         self.running = True
@@ -1024,13 +1033,13 @@ class LabPanel:
     # ----- the board shows the run -----
 
     def decorate(self, status: dict) -> dict:
-        """Add the sample to the input blocks, and the shown run to the shape checks: each block that ran shows its
-        real output, small (or, going backward, its gradient: how the loss changes with it)."""
-        record = self.current()
+        """Add the sample to the input blocks, and the runs to the shape checks: each block shows its real output from
+        the shown run, small (or, going backward, its gradient: how the loss changes with it). A block that run left
+        out (only selected blocks ran) shows its newest earlier run."""
+        current = self.current()
         nodes = status.setdefault('nodes', {})
         board_nodes, _, _ = graph(self.page.board_data)
         text_node = self.input_node('text') if 'text' in self.inputs() else None
-        backward = self.direction == 'backward' and record is not None and record['result'].get('backward')
         for node_id, node in board_nodes.items():
             info = nodes.setdefault(node_id, {})
             for key in ('sample', 'run', 'ran'):
@@ -1042,12 +1051,14 @@ class LabPanel:
                 photo = self.image
                 info['sample'] = {'img': thumbnail(photo), 'text': Path(photo).name} if photo else \
                     {'text': 'Runs on a sample photo (or add yours)'}
+            record = self.run_for(node_id)
             block = record['result']['nodes'].get(node_id) if record else None
             if not block:
                 continue
-            info['ran'] = True
+            info['ran'] = record is current
             if node['data']['kind'] in {'text', 'image'} and not block.get('error'):
                 continue  # its sample shows already: the run would show it again
+            backward = self.direction == 'backward' and record['result'].get('backward')
             out = block.get('output')
             gradient = backward and block.get('grad')
             if gradient:
@@ -1062,7 +1073,8 @@ class LabPanel:
                 text = ('loss ' if is_loss(node['data']) else '') + out['text']
             info['run'] = {'name': f'{record["name"]} · ∂loss' if gradient else record['name'],
                            'shape': shape_text(out), 'img': shown['url'] if shown else '',
-                           'text': text[:80], 'error': block.get('error') or '', 'grad': bool(gradient)}
+                           'text': text[:80], 'error': block.get('error') or '', 'grad': bool(gradient),
+                           'old': record is not current}
         return status
 
     def show_on_board(self) -> None:
@@ -1076,7 +1088,7 @@ class LabPanel:
             return
         fit = trained_fit(self.page.board_data)
         with ui.row().classes('sm-runbar w-full items-center no-wrap gap-2'):
-            self.run_button = ui.button('Run', icon='sym_r_play_arrow', on_click=self.run) \
+            self.run_button = ui.button('Run', icon='sym_r_play_arrow', on_click=lambda: self.run()) \
                 .props('unelevated rounded no-caps').classes('sm-run') \
                 .tooltip('Run the sample through every block: each one shows what came out')
             if self.running:
@@ -1111,8 +1123,8 @@ class LabPanel:
                     elif backward and backward.get('error'):
                         ui.label(f'backward: {backward["error"]}').classes('text-negative text-xs truncate')
                 elif not record and not self.progress:
-                    ui.label('Select blocks to run only those (and what feeds them), or Run them all.') \
-                        .classes('sm-tertiary text-xs truncate')
+                    ui.label('Run runs every block. To run only some: select them (Ctrl+click, or Shift+drag a box), '
+                             'then ▶ Run Selected.').classes('sm-tertiary text-xs truncate')
             self.settings(fit)
             if len(self.runs) > 1:
                 names = {n - len(self.runs): f'Run {item["name"]}' for n, item in enumerate(self.runs)}
@@ -1204,21 +1216,27 @@ class LabPanel:
     # ----- the inspector: a block's run -----
 
     def block_section(self, node: dict) -> None:
-        record = self.current()
+        record = self.run_for(node['id'])
         block = record['result']['nodes'].get(node['id']) if record else None
+        kind = node['data']['kind']
         with ui.column().classes('sm-block-run w-full gap-1'):
             holder = self.input_node('text')
-            if node['data']['kind'] == 'image' or (holder and holder['id'] == node['id']):
+            if kind == 'image' or (holder and holder['id'] == node['id']):
                 ui.label('Sample').classes('sm-panel-caption')
                 self.sample_editor(self.run)
             ui.label(f'Run {record["name"]}' if block else 'Run').classes('sm-panel-caption')
+            if block and record is not self.current():
+                ui.label(f'Run {self.current()["name"]} ran only the selected blocks, so this is the latest run of '
+                         'this one.').classes('sm-tertiary text-[12px] leading-snug')
             if block:
                 if block.get('error'):
                     ui.label(block['error']).classes('text-negative text-[13px] leading-snug')
                     self.library_button(block['error'])
-                ins = ' + '.join(shape_text(item) for item in block.get('inputs', [])) or 'the sample'
-                ui.label(f'{ins} → {shape_text(block.get("output")) or "?"}').classes('lb-shape')
-                if block.get('output'):
+                out = shape_text(block.get('output'))
+                if out:
+                    ins = ' + '.join(shape_text(item) for item in block.get('inputs', [])) or 'the sample'
+                    ui.label(f'{ins} → {out}').classes('lb-shape')
+                if block.get('output') and kind not in {'text', 'image'}:
                     ui.html(view_html(block['output'], 260, 80, rows=False, compact=True, shape=False)) \
                         .classes('w-full')
                 if block.get('grad'):
@@ -1360,7 +1378,7 @@ class LabPanel:
 
         async def rerun() -> None:
             before = state['a']
-            record = await self.run()
+            record = await self.run(part=node_id)
             if record:
                 state['a'], state['b'] = (before, record['name']) if before else (record['name'], None)
             draw()
@@ -1435,23 +1453,24 @@ class LabPanel:
                 node_id, sub = state['at']
                 node = nodes[node_id]
                 kind = node['data']['kind']
-                found = block_steps(node, record)
-                block = record['result']['nodes'].get(node_id) if record else None
+                here = self.run_for(node_id) or record  # a run of only some blocks: this one's latest run
+                found = block_steps(node, here)
+                block = here['result']['nodes'].get(node_id) if here else None
                 repeats = len((block or {}).get('layers', []))
                 layer = min(state['layer'].get(node_id, 0), max(repeats - 1, 0))
                 self.tour_strip(order, nodes, node_id, go)
                 with ui.element('div').classes('sm-tour-drawings w-full'):
-                    self.drawing_model(order, nodes, record, node_id, go)
+                    self.drawing_model(order, nodes, node_id, go)
                     self.drawing_inside(node, block, found, layer, sub, go)
                     if kind in INSIDE_ATTENTION:
                         self.drawing_attention(node, block, found, layer, sub, go)
                     if kind in INSIDE_FFN:
                         self.drawing_ffn(node, block, found, sub, go)
-                self.tour_detail(node, order, record, other, found, layer, repeats, sub, stops, state, go, again)
+                self.tour_detail(node, order, here, other, found, layer, repeats, sub, stops, state, go, again)
 
         async def again(node_id: str | None) -> None:
             before = self.current()
-            record = await (self.run(part=node_id) if node_id else self.run(everything=True))
+            record = await (self.run(part=node_id) if node_id else self.run())
             if record and before:
                 state['b'] = before['name']  # what changed since the last run
             if not dialog.is_deleted:
@@ -1481,7 +1500,7 @@ class LabPanel:
                     if written:
                         ui.icon('sym_r_edit_note').classes('sm-tour-noted').tooltip('You wrote notes on its steps')
 
-    def drawing_model(self, order: list[str], nodes: dict, record: dict | None, current: str, go) -> None:
+    def drawing_model(self, order: list[str], nodes: dict, current: str, go) -> None:
         """A: the whole model, top to bottom, with its settings and the shape that comes out of each block."""
         status = self.page.status.get('nodes', {})
         with ui.column().classes('sm-tour-drawing gap-0'):
@@ -1489,6 +1508,7 @@ class LabPanel:
             for n, node_id in enumerate(order):
                 node = nodes[node_id]
                 spec = layers.LAYERS.get(node['data']['kind'], layers.LAYERS['custom'])
+                record = self.run_for(node_id)
                 block = record['result']['nodes'].get(node_id) if record else None
                 designed = status.get(node_id, {}).get('shape', '')
                 with ui.row().classes('sm-tour-box w-full no-wrap items-center gap-2'

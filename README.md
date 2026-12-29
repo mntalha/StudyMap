@@ -76,8 +76,10 @@ The sample is the first block: a **Text** block holds the sentence (“The cat s
 **Tokenizer**; an **Image** block shows its photo (a sample photo of two cats when the part has none). Tap it to change
 it. Opening a part runs its board once; **Run** (above the board) runs it again. Each block runs its PyTorch code on
 your GPU and shows what really came out, right on the board: the shape, and a picture of the numbers (blue below 0,
-orange above). **Select blocks first** (click, Ctrl+click) and Run runs only those, and what feeds them; the blocks
-that ran get a blue dot.
+orange above). Tap a block and its run comes first in the panel on the right. **Run** runs every block. **To run only
+some**: select them (click one, Ctrl+click more, or hold Shift and drag a box), then **▶ Run Selected** in the bar that
+appears under the toolbar: those blocks run, with the blocks that feed them (they need their inputs), and get a blue dot.
+The other blocks keep showing their latest run, dimmed (like Run A, while Run B ran only the selected ones).
 
 ```
  [ ▶ Run ] [ Step by Step ]  Run A · “The cat sat on the” · loss 4.68 [Forward|Backward]  [ GPT-2 ▾ ] [ ⬡ StudyMap ▾ ]

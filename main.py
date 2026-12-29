@@ -743,6 +743,7 @@ class PartPage:
             self.board.on('ai', lambda e: self.assistant.show(bool(e.args)))
             self.board.on('point', lambda e: self.assistant.point(e.args))
             self.board.on('toblocks', lambda e: self.assistant.to_blocks(e.args))
+            self.board.on('runpicked', lambda e: self.lab.run_selected(e.args))
             self.board.on('back', lambda: ui.navigate.to(f'/t/{self.parent}') if self.parent else None)
             with self.board:
                 self.inspector = ui.element('div').classes('sm-inspector sm-glass')
@@ -955,24 +956,32 @@ class PartPage:
                 .props('flat round color=negative').tooltip('Remove from the board')
 
     def layer_panel(self, node: dict) -> None:
+        """A block: its run first (what came in and out), then whether the shapes fit, your notes, and its settings."""
         data = node['data']
         layer = layers.LAYERS.get(data.get('kind'), layers.LAYERS['custom'])
-        self.panel_title(layer.icon, layer.caption, layer.color)
-        ui.label(layer.hint).classes('sm-secondary text-[13px] leading-snug')
-        self.name_input(node)
-        ui.select({kind: spec.caption for kind, spec in layers.LAYERS.items()}, label='Type', value=data.get('kind'),
-                  on_change=lambda e: self.set_kind(node['id'], e.value)) \
-            .props('dense outlined options-dense').classes('w-full')
-        params = {**layer.params, **data.get('params', {})}
-        if params:
-            with ui.element('div').classes('sm-params w-full'):
-                for key, value in params.items():
-                    ui.input(key.replace('_', ' '), value=str(value),
-                             on_change=lambda e, key=key: self.set_param(node['id'], key, e.value)).props('dense outlined')
+        name = self.name_of(node)
+        self.panel_title(layer.icon, name or layer.caption, layer.color)
+        ui.label(layer.hint if name.lower() == layer.caption.lower() else f'{layer.caption} · {layer.hint}') \
+            .classes('sm-secondary text-[13px] leading-snug')
+        self.lab.block_section(node)
         self.status_view = ui.html('').classes('w-full')
         self.show_status()
-        self.lab.block_section(node)
-        self.part_preview(self.name_of(node))
+        self.part_preview(name)
+        params = {**layer.params, **data.get('params', {})}
+        summary = ' · '.join(f'{key.replace("_", " ")} {value}' for key, value in params.items() if value not in ('', 'auto'))
+        with ui.expansion('Name, type and settings', icon='sym_r_tune', caption=summary) \
+                .props('dense').classes('sm-panel-settings w-full'):
+            with ui.column().classes('w-full gap-2 pt-1'):
+                self.name_input(node)
+                ui.select({kind: spec.caption for kind, spec in layers.LAYERS.items()}, label='Type',
+                          value=data.get('kind'), on_change=lambda e: self.set_kind(node['id'], e.value)) \
+                    .props('dense outlined options-dense').classes('w-full')
+                if params:
+                    with ui.element('div').classes('sm-params w-full'):
+                        for key, value in params.items():
+                            ui.input(key.replace('_', ' '), value=str(value),
+                                     on_change=lambda e, key=key: self.set_param(node['id'], key, e.value)) \
+                                .props('dense outlined')
         self.buttons(node, 'Save to the Library, under My parts', lambda: self.save_layer(node['id']))
 
     def frame_panel(self, node: dict) -> None:

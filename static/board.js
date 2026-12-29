@@ -67,7 +67,7 @@ export default {
   props: {
     board: Object, status: Object, library: Array, media: Array, uploadUrl: String, path: String, back: Object,
   },
-  emits: ["change", "select", "open", "edit", "forget", "ai", "back", "point", "toblocks"],
+  emits: ["change", "select", "open", "edit", "forget", "ai", "back", "point", "toblocks", "runpicked"],
   setup() {
     const flowId = newId("board");
     return { flowId, flow: useVueFlow(flowId), Position, MARKS, FILE_ICONS, SANDBOX };
@@ -131,6 +131,9 @@ export default {
     },
     fits() {
       return Object.values(this.state.edges || {}).some((edge) => edge.state === "ok");
+    },
+    pickedLayers() {
+      return this.flow.getSelectedNodes.value.filter((node) => node.type === "layer");
     },
     zoomClass() {
       // far away: names and output shapes, drawn bigger so they stay readable; close up: every detail
@@ -699,7 +702,15 @@ export default {
       this.flashTimer = setTimeout(() => (this.flash = []), 2600);
     },
     selectedIds() {
-      return this.flow.getSelectedNodes.value.filter((node) => node.type === "layer").map((node) => node.id);
+      return this.pickedLayers.map((node) => node.id);
+    },
+    runPicked() {
+      this.flush();
+      this.$emit("runpicked", this.selectedIds());
+    },
+    clearPicked() {
+      this.flow.removeSelectedElements();
+      this.tell(null);
     },
     setAiOpen(open) {
       this.aiOpen = open;
@@ -795,8 +806,8 @@ export default {
               </div>
               <div v-if="info(node).error" class="fl-problem">{{ info(node).error }}</div>
               <div v-else-if="info(node).warning" class="fl-problem fl-warning">{{ info(node).warning }}</div>
-              <div v-if="info(node).run" class="fl-run" :class="{ 'fl-run-bad': info(node).run.error, 'fl-run-grad': info(node).run.grad }"
-                   :title="info(node).run.error || (info(node).run.grad ? 'Run ' + info(node).run.name + ': the gradient, how the loss changes with what came out' : 'Run ' + info(node).run.name + ': what came out of this block')">
+              <div v-if="info(node).run" class="fl-run" :class="{ 'fl-run-bad': info(node).run.error, 'fl-run-grad': info(node).run.grad, 'fl-run-old': info(node).run.old }"
+                   :title="info(node).run.error || (info(node).run.grad ? 'Run ' + info(node).run.name + ': the gradient, how the loss changes with what came out' : 'Run ' + info(node).run.name + ': what came out of this block') + (info(node).run.old ? ' (an earlier run: the newest one ran only the selected blocks)' : '')">
                 <div class="fl-run-top">
                   <span class="material-symbols-rounded">play_circle</span>
                   <span class="fl-run-name">Run {{ info(node).run.name }}</span>
@@ -883,6 +894,18 @@ export default {
             <button v-for="item in templates" :key="item.id" @click="add(item)">{{ item.caption }}</button>
           </div>
         </div>
+      </div>
+
+      <div v-if="pickedLayers.length && !steps" class="sm-pickbar sm-glass" :class="{ 'sm-pickbar-beside': showPanel }">
+        <span class="material-symbols-rounded sm-pickbar-icon">select</span>
+        <span class="sm-pickbar-count">{{ pickedLayers.length === 1 ? (pickedLayers[0].data.name || "1 block") : pickedLayers.length + " blocks" }} selected</span>
+        <span class="sm-pickbar-tip">Ctrl+click or Shift+drag to pick more</span>
+        <button class="sm-pickbar-run" @click="runPicked" title="Run only these blocks, and the blocks that feed them">
+          <span class="material-symbols-rounded">play_arrow</span>Run Selected
+        </button>
+        <button class="sm-pickbar-clear" @click="clearPicked" title="Clear the selection">
+          <span class="material-symbols-rounded">close</span>
+        </button>
       </div>
 
       <div class="sm-toolbar sm-glass">

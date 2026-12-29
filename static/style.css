@@ -266,6 +266,9 @@ body {
 /* going backward: the block shows its gradient (∂loss/∂out) instead of its output */
 .fl-run-grad { box-shadow: inset 0 0 0 1px rgba(175, 82, 222, 0.35); }
 .fl-run-grad .fl-run-top { color: #8944ab; }
+/* from an earlier run: the shown run ran only some blocks, not this one */
+.fl-run-old { opacity: 0.6; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08); }
+.fl-run-old .fl-run-top { color: var(--sm-tertiary); }
 /* the blocks the shown run went through */
 .fl-layer.fl-ran:not(.fl-bad) { border-color: color-mix(in srgb, var(--sm-accent) 45%, transparent); }
 .fl-layer.fl-ran:not(.fl-bad) .fl-caption::after {
@@ -566,6 +569,42 @@ body {
   scrollbar-width: none;
 }
 .sm-toolbar::-webkit-scrollbar { display: none; }
+/* the blocks you selected: run only those (and what feeds them) */
+.sm-pickbar {
+  position: absolute;
+  top: 62px;
+  left: 12px;
+  z-index: 6;
+  max-width: calc(100% - 360px);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 5px 5px 12px;
+  border-radius: 999px;
+  white-space: nowrap;
+  animation: sm-pickbar-in 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@keyframes sm-pickbar-in { from { opacity: 0; transform: translateY(-6px); } }
+.sm-pickbar.sm-pickbar-beside { left: 296px; max-width: calc(100% - 640px); }
+.sm-pickbar-icon { font-size: 18px; color: var(--sm-accent); }
+.sm-pickbar-count { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.sm-pickbar-tip { font-size: 12.5px; color: var(--sm-tertiary); overflow: hidden; text-overflow: ellipsis; }
+.sm-pickbar button { display: flex; align-items: center; border: 0; cursor: pointer; font: inherit; }
+.sm-pickbar-run {
+  gap: 2px;
+  padding: 6px 14px 6px 10px;
+  border-radius: 999px;
+  background: var(--sm-accent);
+  color: #fff;
+  font-size: 14px !important;
+  font-weight: 600 !important;
+}
+.sm-pickbar-run:hover { filter: brightness(1.08); }
+.sm-pickbar-run .material-symbols-rounded { font-size: 20px; font-variation-settings: "FILL" 1; }
+.sm-pickbar-clear { padding: 6px; border-radius: 50%; background: transparent; color: var(--sm-secondary); }
+.sm-pickbar-clear:hover { background: rgba(0, 0, 0, 0.06); }
+.sm-pickbar-clear .material-symbols-rounded { font-size: 18px; }
+@media (max-width: 900px) { .sm-pickbar-tip { display: none; } .sm-pickbar { max-width: calc(100% - 24px); } }
 .sm-toolbar button, .sm-check {
   flex: none;
   display: inline-flex;
@@ -751,6 +790,11 @@ body {
 .sm-chip-icon .q-icon { font-size: 19px; }
 .sm-panel-caption { font-size: 13px; font-weight: 600; letter-spacing: 0.03em; text-transform: uppercase; color: var(--sm-secondary); }
 .sm-params { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.sm-panel-settings { border-radius: 12px; background: var(--sm-fill); }
+.sm-panel-settings .q-item { min-height: 40px; padding: 4px 10px; border-radius: 12px; }
+.sm-panel-settings .q-item__label { font-size: 13.5px; font-weight: 600; }
+.sm-panel-settings .q-item__label--caption { font-size: 11.5px; font-weight: 400; color: var(--sm-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sm-panel-settings .q-expansion-item__content { padding: 0 10px 10px; }
 .sm-inspector .q-field__native, .sm-inspector .q-field__label, .sm-inspector .q-field__input { font-size: 14px; }
 .sm-status { display: flex; align-items: flex-start; gap: 6px; padding: 2px 0; font-size: 13px; line-height: 1.4; }
 .sm-status .material-symbols-rounded { flex: none; font-size: 18px; font-variation-settings: "FILL" 1; }
