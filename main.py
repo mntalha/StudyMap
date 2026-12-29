@@ -34,7 +34,7 @@ import storage
 import tablet
 from assistant import AssistantPanel
 from board import Board, clean_board, logic, preview_svg, typed
-from lab import LabPanel, notes_box
+from lab import BlockPage, LabPanel, block_of, notes_box
 from live_page import LivePage
 
 HOST = '127.0.0.1'  # this computer only; README.md explains how to open it on your phone
@@ -661,6 +661,9 @@ class PartPage:
                         ui.menu_item('Show in File Explorer',
                                      on_click=lambda: desktop.show_folder(storage.part_dir(self.path)))
                         ui.menu_item('Move to Trash', on_click=self.move_to_trash).classes('text-negative')
+            block = block_of(path)
+            if block:  # a block's own page: the block itself comes first, full size
+                BlockPage(self.parent, block)
             with ui.element('div').classes('sm-part'):  # the board (with the notes on it) and files; the reMarkable right
                 with ui.element('div').classes('sm-part-board'):
                     self.board_section()

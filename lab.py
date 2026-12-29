@@ -769,7 +769,7 @@ def notes_box(read, save, files: str, title: str, placeholder: str) -> None:
 class LabPanel:
     """The run bar above a part's board, and everything that shows a run (see the module doc)."""
 
-    def __init__(self, page) -> None:
+    def __init__(self, page, auto: bool = True) -> None:
         self.page = page
         self.weights = ''  # chosen: 'random' or a trained model; '' = the best that fits
         self.running = False
@@ -778,8 +778,9 @@ class LabPanel:
         self.direction = 'forward'  # what the board shows of a run: outputs, or (backward) their gradients
         self.sheet_progress = None  # the Step by Step sheet's progress, while it is open
         self.host = ui.element('div')  # the sheets live here: not in the bar or inspector, which are redrawn
-        with self.host:
-            ui.timer(0.8, self.first_run, once=True)
+        if auto:
+            with self.host:
+                ui.timer(0.8, self.first_run, once=True)
 
     async def first_run(self) -> None:
         """Opening a part runs its board once, so each block shows its real result right away."""
@@ -882,6 +883,11 @@ class LabPanel:
         """What the board takes in: 'text' (a Text block or a Tokenizer), 'image', 'tensor'."""
         kinds = {node['data']['kind'] for node in graph(self.page.board_data)[0].values()}
         return (kinds & {'image', 'tensor'}) | ({'text'} if kinds & {'text', 'tokens'} else set())
+
+    def sample_name(self) -> str:
+        """The sample, as a run names it: “the sentence”, the photo's name, or random numbers."""
+        return f'“{self.text.strip()}”' if 'text' in self.inputs() else \
+            Path(self.image).name if 'image' in self.inputs() else 'random numbers'
 
     def chosen_weights(self, fit: dict | None) -> str:
         if self.weights == 'random' or fit is None or not fit['ok']:
@@ -1001,9 +1007,7 @@ class LabPanel:
             self.running = False
             self.set_progress('')
         COUNTED[self.page.path] = COUNTED.get(self.page.path, 0) + 1
-        sample = f'“{self.text.strip()}”' if 'text' in self.inputs() else \
-            Path(self.image).name if 'image' in self.inputs() else 'random numbers'
-        record = {'name': _letters(COUNTED[self.page.path] - 1), 'sample': sample, 'weights': weights,
+        record = {'name': _letters(COUNTED[self.page.path] - 1), 'sample': self.sample_name(), 'weights': weights,
                   'env': '' if env['id'] == envs.BUILT_IN else env['name'], 'only': len(only),
                   'checks': [str(finding) for finding in findings + gates.check_outputs(result)],
                   'result': result, 'logic': self.page.logic, 'when': datetime.now(),
@@ -1946,6 +1950,226 @@ class LabPanel:
         draw()
         dialog.open()
         await dialog
+
+
+# ----- a block's own page: the block itself, full size -----
+
+def node_name(node: dict) -> str:
+    return node['data'].get('name') or layers.LAYERS.get(node['data'].get('kind'), layers.LAYERS['custom']).caption
+
+
+def block_of(path: str) -> str | None:
+    """The block on the parent's board that opens this part (the part is named after it), or None."""
+    import board as canvas
+    parent = storage.parent_path(path)
+    if not parent:
+        return None
+    slug = path.rsplit('/', 1)[1]
+    return next((node['id'] for node in storage.read_board(parent).get('nodes', [])
+                 if node.get('type') == 'layer' and storage.slugify(canvas.name_of(node)) == slug), None)
+
+
+class _QuietBoard:
+    """Stands in for the board on a page that doesn't show it."""
+    is_deleted = False
+
+    def run_method(self, *args, **kwargs) -> None:
+        pass
+
+    def set_status(self, *args) -> None:
+        pass
+
+
+class ParentBoard:
+    """The board a block is on, for the block's own page: what LabPanel needs of a part's page to run that board
+    (its runs are the same as there: A, B, C…), and to keep a changed sample or code in its board.json."""
+
+    def __init__(self, path: str, node_id: str, redraw) -> None:
+        import board as canvas
+        self.canvas = canvas
+        self.path = path
+        self.board_data = canvas.clean_board(storage.read_board(path)) or {'nodes': [], 'edges': []}
+        self.logic = canvas.logic(self.board_data)
+        self.status = layers.check(self.board_data)
+        self.selected = node_id  # after a run, the page redraws this block (inspect)
+        self.board = _QuietBoard()
+        self.redraw = redraw
+
+    def node(self, node_id) -> dict | None:
+        return self.canvas.find(self.board_data, node_id)
+
+    def child(self, name: str) -> str:
+        return self.canvas.child_path(self.path, name)
+
+    def set_data(self, node_id: str, changes: dict) -> None:
+        node = self.node(node_id)
+        if node is None:
+            return
+        node['data'].update(changes)
+        storage.write_board(self.path, self.board_data)
+        self.logic = self.canvas.logic(self.board_data)
+        self.status = layers.check(self.board_data)
+
+    def inspect(self, _node_id) -> None:
+        self.redraw()
+
+    def files_changed(self) -> None:
+        pass
+
+    def ai_changed(self, *args) -> None:
+        pass
+
+    def save_block_notes(self, child: str, name: str, text: str) -> None:
+        if text != (storage.read_notes(child) if storage.exists(child) else ''):
+            storage.ensure_part(child, name)
+            storage.write_notes(child, text)
+
+
+class BlockPage:
+    """The top of a block's own page: the block itself, full size. The sample that goes in, what came out, and inside
+    it: its code a step at a time, with the real value of each step (and its gradient). Change the code or the sample
+    and ▶ Run, right here: it runs the board the block is on."""
+
+    def __init__(self, parent_path: str, node_id: str) -> None:
+        self.node_id = node_id
+        self.state = {'layer': 0, 'editing': False}
+        self.box = ui.column().classes('sm-card sm-blockpage w-full gap-3')
+        self.parent = ParentBoard(parent_path, node_id, self.draw)
+        self.lab = LabPanel(self.parent, auto=False)
+        self.draw()
+        with self.lab.host:
+            ui.timer(0.6, self.catch_up, once=True)
+
+    async def catch_up(self) -> None:
+        """Opening a block passes the sample through it, when its latest run had another sample (or there is none)."""
+        if self.parent.node(self.node_id) is None or self.lab.running:
+            return
+        record = self.lab.run_for(self.node_id)
+        if record is None or record['sample'] != self.lab.sample_name() or record['logic'] != self.parent.logic:
+            await self.lab.run(quiet=True, part=self.node_id)
+
+    def draw(self) -> None:
+        if self.box.is_deleted:
+            return
+        self.box.clear()
+        node = self.parent.node(self.node_id)
+        if node is None:
+            return
+        lab, node_id, kind = self.lab, self.node_id, node['data']['kind']
+        spec = layers.LAYERS.get(kind, layers.LAYERS['custom'])
+        record = lab.run_for(node_id)
+        block = record['result']['nodes'].get(node_id) if record else None
+        repeats = len((block or {}).get('layers', []))
+        layer = min(self.state['layer'], max(repeats - 1, 0))
+        info = self.parent.status.get('nodes', {}).get(node_id, {})
+        with self.box:
+            with ui.row().classes('w-full items-center no-wrap gap-3'):
+                with ui.element('div').classes(f'sm-chip-icon fl-c-{spec.color}'):
+                    ui.icon(f'sym_r_{spec.icon}')
+                with ui.column().classes('gap-1 min-w-0 grow'):
+                    ui.label(f'{spec.caption} · {spec.hint}').classes('sm-secondary text-sm')
+                    found = facts(node, info.get('shape', ''))
+                    if found:
+                        with ui.row().classes('gap-1'):
+                            for fact in found:
+                                ui.label(fact).classes('sm-blockpage-fact')
+                lab.run_button = ui.button('Pass Through', icon='sym_r_play_arrow', on_click=lambda: lab.run(part=node_id)) \
+                    .props('unelevated rounded no-caps' + (' loading' if lab.running else '')).classes('sm-run') \
+                    .tooltip('Pass the sample through this layer (and the layers before it) and see what comes out')
+                ui.button('Step by Step', icon='sym_r_format_list_numbered', on_click=lambda: lab.open_steps(node_id)) \
+                    .props('flat no-caps').classes('sm-tinted') \
+                    .tooltip('This block in the whole model, with drawings, step by step')
+                ui.button('Full Code', icon='sym_r_open_in_full', on_click=lambda: lab.open_inside(node_id)) \
+                    .props('flat no-caps').classes('sm-tinted') \
+                    .tooltip('Its code full size, line by line, and two runs side by side')
+            if lab.inputs() & {'text', 'image'}:
+                with ui.column().classes('w-full gap-1'):
+                    ui.label('Sample · what goes into the model (change it, then Enter or Pass Through)') \
+                        .classes('sm-sbs-key')
+                    lab.sample_editor(lambda: lab.run(part=node_id), big=True)
+            if not block:
+                ui.label(lab.progress or '▶ Run to see what goes in, what happens inside and what comes out.') \
+                    .classes('sm-tertiary text-sm')
+            else:
+                caption = f'Run {record["name"]}' + ('' if record is lab.current() else
+                                                     f' · the latest run of this block (Run {lab.current()["name"]} '
+                                                     'ran only selected blocks)')
+                ui.label(caption).classes('sm-tertiary text-xs')
+                if block.get('error'):
+                    where = f' (line {block["line"]})' if block.get('line') else ''
+                    ui.label(f'It stopped{where}: {block["error"]}').classes('sm-error-box')
+                    lab.library_button(block['error'])
+                with ui.row().classes('w-full items-stretch no-wrap gap-3'):
+                    sources = [self.parent.node(source) for source, target in graph(self.parent.board_data)[1]
+                               if target == node_id]
+                    with ui.column().classes('sm-blockpage-flow gap-1'):
+                        came = ', '.join(node_name(item) for item in sources if item)
+                        ui.label('In · what reaches this layer' + (f' (from {came})' if came else '')) \
+                            .classes('sm-sbs-key')
+                        ui.html(''.join(view_html(item, 420, 140, rows=False, compact=True) for item in block['inputs'])
+                                or '<span class="sm-tertiary text-sm">the sample itself</span>')
+                    ui.icon('sym_r_arrow_forward').classes('sm-sbs-arrow self-center')
+                    with ui.column().classes('sm-blockpage-layer items-center justify-center gap-1') \
+                            .classes(f'fl-c-{spec.color}'):
+                        ui.icon(f'sym_r_{spec.icon}').classes('sm-blockpage-layer-icon')
+                        ui.label(node_name(node)).classes('text-[15px] font-semibold text-center')
+                        ui.label(f'{block.get("ms", 0)} ms' if block.get('ms') else spec.caption) \
+                            .classes('sm-tertiary text-xs')
+                    ui.icon('sym_r_arrow_forward').classes('sm-sbs-arrow self-center')
+                    with ui.column().classes('sm-blockpage-flow gap-1'):
+                        ui.label('Out · what this layer gives').classes('sm-sbs-key')
+                        ui.html(view_html(block.get('output'), 420, 140, rows=False, compact=True))
+                if block.get('grad') or any(block.get('weight_grads') or []):
+                    lab.backward_row(block, layer)
+            self.inside(node, block, layer, repeats)
+
+    def inside(self, node: dict, block: dict | None, layer: int, repeats: int) -> None:
+        kind = node['data']['kind']
+        with ui.row().classes('w-full items-center no-wrap gap-2 mt-2'):
+            ui.label('Inside · its code, step by step').classes('text-[17px] font-semibold grow')
+            if node['data'].get('code'):
+                ui.label('Your own code').classes('sm-tag')
+            if repeats > 1:
+                ui.button(icon='sym_r_chevron_left', on_click=lambda: self.turn(-1)).props('flat round dense') \
+                    .set_enabled(layer > 0)
+                ui.label(f'Layer {layer + 1} of {repeats}').classes('text-sm font-medium whitespace-nowrap')
+                ui.button(icon='sym_r_chevron_right', on_click=lambda: self.turn(1)).props('flat round dense') \
+                    .set_enabled(layer < repeats - 1)
+            if not self.state['editing']:
+                ui.button('Edit Code', icon='sym_r_edit', on_click=lambda: self.edit(True)) \
+                    .props('flat no-caps').classes('sm-tinted')
+        if self.state['editing']:
+            editor = ui.codemirror(node['data'].get('code') or default_code(kind), language='Python') \
+                .classes('sm-code-editor w-full')
+            with ui.row().classes('items-center gap-2'):
+                ui.button('Run My Code', icon='sym_r_play_arrow', on_click=lambda: self.save(editor.value)) \
+                    .props('unelevated rounded no-caps')
+                ui.button('Back to the Original', on_click=lambda: self.save('')).props('flat no-caps')
+                ui.button('Cancel', on_click=lambda: self.edit(False)).props('flat no-caps')
+            ui.label('Your code is kept with this block on the board. p: its settings · w: its weights · sample: the '
+                     'sample; torch, F, math and np too. Comments like “# 1. what it does” make the steps.') \
+                .classes('sm-tertiary text-xs')
+            return
+        source = block_source(node, block)
+        lines = [re.sub(r'\s*<span class="c1">.*?</span>', '', line) for line in code_lines(source)]
+        ran = set(block['layers'][layer]) if block and block.get('layers') else set()
+        for step in steps(source):
+            self.lab.step_row(step, block or {}, None, layer, lines, ran, None)
+
+    def turn(self, change: int) -> None:
+        self.state['layer'] = max(0, self.state['layer'] + change)
+        self.draw()
+
+    def edit(self, on: bool) -> None:
+        self.state['editing'] = on
+        self.draw()
+
+    async def save(self, code: str) -> None:
+        kind = self.parent.node(self.node_id)['data']['kind']
+        self.parent.set_data(self.node_id, {'code': '' if code.strip() == default_code(kind).strip() else code})
+        self.state['editing'] = False
+        self.draw()
+        await self.lab.run(part=self.node_id)
 
 
 def _letters(n: int) -> str:

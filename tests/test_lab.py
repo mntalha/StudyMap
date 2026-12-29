@@ -179,3 +179,13 @@ def test_detection_matches_queries_to_objects_and_goes_backward(tmp_path):
     matched = [value for line in loss['layers'][0].values() for name, value in line['values'] if name == 'matched'][0]
     assert len(set(matched['numbers'].strip('[]').split())) == 2  # two objects, two different queries
     assert 'grad' in result['nodes']['q']
+
+
+def test_a_blocks_own_page_knows_its_block_on_the_board_above(tmp_path, monkeypatch):
+    import storage
+    monkeypatch.setattr(storage, 'DATA', tmp_path)
+    topic = storage.create_topic('Transformer', [])
+    storage.write_board(topic, layers._chain([('text', 'Text', {}), ('tokens', 'Tokenizer', {})]))
+    storage.ensure_part(f'{topic}/tokenizer', 'Tokenizer')
+    assert lab.block_of(f'{topic}/tokenizer') == 'n1'
+    assert lab.block_of(topic) is None and lab.block_of(f'{topic}/notes') is None

@@ -784,6 +784,29 @@ body {
   transition: right 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 .sm-inspector.sm-inspector-wide { width: 400px; max-width: calc(100% - 24px); }
+/* a block's own page starts with the block itself, full size */
+.sm-blockpage { padding: 18px 20px 20px !important; }
+.sm-blockpage-fact {
+  padding: 1px 9px;
+  border-radius: 999px;
+  background: var(--sm-accent-tint);
+  color: var(--sm-accent);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.sm-blockpage .sm-sbs-step { background: var(--sm-fill); }
+.sm-blockpage .sm-sbs-step .sm-sbs-code { background: #fff; }
+.sm-blockpage-flow { flex: 1 1 0; min-width: 0; padding: 10px 12px; border-radius: 14px; background: var(--sm-fill); }
+.sm-blockpage-layer {
+  flex: none;
+  width: 150px;
+  padding: 12px;
+  border-radius: 16px;
+  background: var(--tint);
+  border: 1.5px solid color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.sm-blockpage-layer-icon { font-size: 26px; color: var(--accent); }
 /* inside a block, in the panel: its code a step at a time, with the value each step made */
 .sm-block-code { padding-top: 2px; }
 .sm-block-step { padding: 8px 10px; border-radius: 12px; background: var(--sm-fill); }
