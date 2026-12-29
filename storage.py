@@ -342,6 +342,24 @@ def topics() -> list[dict]:
     return sorted(result, key=place)
 
 
+NUMBER_RE = re.compile(r'^\s*\d+\s*(?:·|[.:)\-–](?=\s))\s*')  # “3 · ”, “3. ”, “3) ” at the start of a title
+
+
+def order_topics(paths: list[str]) -> None:
+    """Number the topics in this order (“1 · Transformer”, “2 · …”), as Topics lists them by their number.
+    Topics left out keep their order, after these. Their “changed” date stays: only their name changed."""
+    known = [topic['path'] for topic in topics()]
+    order = [path for path in dict.fromkeys(paths) if path in known] + [path for path in known if path not in paths]
+    for number, path in enumerate(order, 1):
+        old = title(path)
+        new = f'{number} · {NUMBER_RE.sub("", old).strip() or path}'
+        if new != old:
+            file = part_dir(path) / 'part.json'
+            when = file.stat().st_mtime
+            set_title(path, new)
+            os.utime(file, (when, when))
+
+
 def create_topic(name: str, part_names: list[str]) -> str:
     base = slugify(name)
     slug, n = base, 2

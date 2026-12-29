@@ -38,6 +38,18 @@ def test_numbered_topics_come_in_their_order_then_the_others():
         ['1 · How AI Models Work', '2 · Transformer', '10 · DeepSeek', 'Scratch']
 
 
+def test_dragging_a_topic_numbers_them_in_the_new_order_and_keeps_their_dates():
+    for name in ('1 · How AI Models Work', '2 · Transformer', '3 · DeepSeek', 'Scratch'):
+        storage.create_topic(name, [])
+    changed = {topic['path']: topic['changed'] for topic in storage.topics()}
+    path = {topic['title']: topic['path'] for topic in storage.topics()}
+    storage.order_topics([path['3 · DeepSeek'], path['1 · How AI Models Work'], 'gone'])  # DeepSeek to the front
+    topics = storage.topics()
+    assert [topic['title'] for topic in topics] == \
+        ['1 · DeepSeek', '2 · How AI Models Work', '3 · Transformer', '4 · Scratch']
+    assert all(topic['changed'] == changed[topic['path']] for topic in topics)
+
+
 def test_old_versions_and_removed_things_are_kept():
     slug = storage.create_topic('Transformer', ['Tokenization'])
     for version in ('v1', 'v2', 'v3'):  # quick saves in the same second must not overwrite each other

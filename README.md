@@ -49,6 +49,7 @@ The window shows the app with Microsoft Edge WebView2 (part of Windows), just li
 | To… | Do this |
 |---|---|
 | Start a topic | **New Topic**. List its main parts, one per line: each becomes a block, connected left to right. Start its name with a number (“3 · Vision Transformer”) and Topics lists it in that order. |
+| Change the order of topics | Drag a topic card to another place on **Topics**. The topics are numbered again in the new order (“1 · …”, “2 · …”). |
 | Add a block | **Library** (top left of the board): drag a part onto the board, or click it. Search finds parts fast. A layer added while a block is selected comes after it, connected: click Image, then Conv2d, and you have Image → Conv2d. |
 | Start from a whole model | Library → **Ready-made**: GPT, ViT, small CNN, a Transformer or ResNet block from the inside. |
 | Connect blocks | Drag from the dot on the right of one block to the dot on the left of the next. |

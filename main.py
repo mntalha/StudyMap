@@ -380,6 +380,14 @@ def editor_dialog(title: str, on_save) -> tuple[ui.dialog, ui.element]:
 def home_page() -> None:
     header('', None)
     home()
+    ui.on('topics_reordered', reorder_topics)
+
+
+def reorder_topics(e) -> None:
+    """A topic card was dragged to another place: number the topics in the new order."""
+    paths = e.args[0] if e.args and isinstance(e.args[0], list) else e.args
+    storage.order_topics([str(path) for path in paths or []])
+    home.refresh()
 
 
 @ui.refreshable
@@ -406,7 +414,8 @@ def home() -> None:
 def topic_card(topic: dict) -> None:
     """A topic as a card with a picture of its board, like a board in Freeform."""
     picture = preview_svg(clean_board(storage.read_board(topic['path'])) or {})
-    with ui.card().classes('sm-card sm-topic gap-0').on('click', lambda: ui.navigate.to(f'/t/{topic["path"]}')):
+    with ui.card().classes('sm-card sm-topic gap-0').props(f'draggable=true data-path={topic["path"]}') \
+            .on('click', lambda: ui.navigate.to(f'/t/{topic["path"]}')):
         with ui.element('div').classes('sm-thumb w-full'):
             if picture:
                 ui.html(picture).classes('sm-thumb-picture')
