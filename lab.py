@@ -1123,7 +1123,7 @@ class LabPanel:
                     elif backward and backward.get('error'):
                         ui.label(f'backward: {backward["error"]}').classes('text-negative text-xs truncate')
                 elif not record and not self.progress:
-                    ui.label('Run runs every block. To run only some: select them (Ctrl+click, or Shift+drag a box), '
+                    ui.label('Run runs every block. To run only some: drag a box around them (or Ctrl+click), '
                              'then ▶ Run Selected.').classes('sm-tertiary text-xs truncate')
             self.settings(fit)
             if len(self.runs) > 1:

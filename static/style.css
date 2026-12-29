@@ -569,6 +569,16 @@ body {
   scrollbar-width: none;
 }
 .sm-toolbar::-webkit-scrollbar { display: none; }
+/* dragging on the board draws a soft blue box: the blocks it touches get selected; with the hand, it moves the board */
+.sm-board:not(.sm-panning) .vue-flow__pane { cursor: default; }
+.sm-board.sm-panning .vue-flow__pane { cursor: grab; }
+.sm-board.sm-panning .vue-flow__pane.dragging { cursor: grabbing; }
+.sm-board .vue-flow__selection {
+  background: rgba(10, 132, 255, 0.08);
+  border: 1px solid rgba(10, 132, 255, 0.55);
+  border-radius: 6px;
+}
+.sm-board .vue-flow__nodesselection { display: none; } /* it would cover the blocks: dragging one selected block moves them all anyway */
 /* the blocks you selected: run only those (and what feeds them) */
 .sm-pickbar {
   position: absolute;

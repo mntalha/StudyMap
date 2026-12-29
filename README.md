@@ -55,6 +55,7 @@ The window shows the app with Microsoft Edge WebView2 (part of Windows), just li
 | Connect blocks | Drag from the dot on the right of one block to the dot on the left of the next. |
 | Check the shapes | Lines turn **green** when the shapes fit, **red** (and the block gets a ⚑ flag) when they don't. The top bar says how many problems there are; tap it to jump to the first one. Tap a line to see why. |
 | Change a block | Tap it. The panel on the right has its name, type and settings (like `heads` or `kernel`), its input and output shapes, and **My notes**: write right there (the pencil changes them). They are the notes of the block's part. |
+| Select several, move around | Drag on the empty board: a box selects every block it touches (or Ctrl+click blocks one by one). To move the board: drag with the right mouse button, hold Space and drag, or tap the hand in the toolbar. The mouse wheel zooms. |
 | Go deeper | Double-click a block, or tap **Open**. Each block is a part with its own notes, files and board. To go back, use **‹** on the board or the path above the title: you land where you were, with the block selected. |
 | See the big picture or the details | Each block shows what matters about it, even zoomed out: “×12 layers · 12 heads · width 768 · MLP 3,072”, “16×16 patches”, “64 filters 3×3”. And its input and output shapes (after a run, the real ones). Zoom in: hints, the start of each block's notes, a small picture of its own board. |
 | Group blocks | Add a **Frame** (toolbar) and drag blocks into it; they move with it. Give it a name and a repeat count (×12). |
@@ -77,7 +78,7 @@ The sample is the first block: a **Text** block holds the sentence (“The cat s
 it. Opening a part runs its board once; **Run** (above the board) runs it again. Each block runs its PyTorch code on
 your GPU and shows what really came out, right on the board: the shape, and a picture of the numbers (blue below 0,
 orange above). Tap a block and its run comes first in the panel on the right. **Run** runs every block. **To run only
-some**: select them (click one, Ctrl+click more, or hold Shift and drag a box), then **▶ Run Selected** in the bar that
+some**: select them (drag a box around them on the empty board, or click one and Ctrl+click more), then **▶ Run Selected** in the bar that
 appears under the toolbar: those blocks run, with the blocks that feed them (they need their inputs), and get a blue dot.
 The other blocks keep showing their latest run, dimmed (like Run A, while Run B ran only the selected ones).
 

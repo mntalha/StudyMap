@@ -98,6 +98,8 @@ export default {
       docs: {}, // HTML figures by url
       flash: [], // ids of things that just arrived
       aiOpen: false,
+      hand: false, // the hand tool: dragging the board moves it, instead of drawing a selection box
+      spaceHeld: false, // holding Space moves the board too, for a moment
     };
   },
   computed: {
@@ -135,6 +137,9 @@ export default {
     pickedLayers() {
       return this.flow.getSelectedNodes.value.filter((node) => node.type === "layer");
     },
+    panning() {
+      return this.hand || this.spaceHeld;
+    },
     zoomClass() {
       // far away: names and output shapes, drawn bigger so they stay readable; close up: every detail
       if (this.zoom < 0.22) return "zoom-far zoom-tiny";
@@ -168,8 +173,15 @@ export default {
       } else if (this.steps && !event.target.closest(TYPING) && ["ArrowRight", "ArrowLeft"].includes(event.key)) {
         event.preventDefault();
         this.moveStep(event.key === "ArrowRight" ? 1 : -1);
+      } else if (event.code === "Space" && !event.target.closest(`${TYPING}, button`) && this.$el.contains(event.target)) {
+        event.preventDefault(); // held down: drag to move the board
+        this.spaceHeld = true;
       }
     };
+    this.onKeyUp = (event) => {
+      if (event.code === "Space") this.spaceHeld = false;
+    };
+    this.onBlur = () => (this.spaceHeld = false);
     this.onPaste = (event) => this.pasted(event);
     this.onHide = () => {
       if (document.visibilityState === "hidden") {
@@ -179,12 +191,16 @@ export default {
     };
     this.onMessage = (event) => this.picked(event);
     window.addEventListener("keydown", this.onKey);
+    window.addEventListener("keyup", this.onKeyUp);
+    window.addEventListener("blur", this.onBlur);
     window.addEventListener("message", this.onMessage);
     document.addEventListener("paste", this.onPaste);
     document.addEventListener("visibilitychange", this.onHide);
   },
   unmounted() {
     window.removeEventListener("keydown", this.onKey);
+    window.removeEventListener("keyup", this.onKeyUp);
+    window.removeEventListener("blur", this.onBlur);
     window.removeEventListener("message", this.onMessage);
     document.removeEventListener("paste", this.onPaste);
     document.removeEventListener("visibilitychange", this.onHide);
@@ -759,12 +775,14 @@ export default {
     },
   },
   template: `
-    <div class="sm-board" :class="[zoomClass, { 'sm-shown': shown, 'sm-board-full': full, 'sm-ai-open': aiOpen, 'sm-stepping': steps }]"
+    <div class="sm-board" :class="[zoomClass, { 'sm-shown': shown, 'sm-board-full': full, 'sm-ai-open': aiOpen, 'sm-stepping': steps, 'sm-panning': panning }]"
          :style="boardStyle" tabindex="0"
          @keydown="keydown" @pointerdown.capture="grabFocus" @dragover.prevent="dragOver" @drop.prevent="drop">
       <VueFlow :id="flowId" :nodes="startNodes" :edges="startEdges" :min-zoom="0.06" :max-zoom="3"
                :snap-to-grid="true" :snap-grid="[10, 10]" :delete-key-code="null" :zoom-on-double-click="false"
                :connection-radius="40" :elevate-nodes-on-select="false"
+               :selection-key-code="panning ? null : true" :pan-on-drag="panning ? true : [1, 2]"
+               :pan-activation-key-code="null" selection-mode="partial"
                @nodes-change="changed" @edges-change="changed" @connect="connect" @move="moved" @move-end="saveView"
                @pane-ready="ready" @nodes-initialized="initialized" @node-drag-stop="dragStopped" @node-click="clicked"
                @edge-click="edgeClicked" @node-double-click="doubleClicked" @pane-click="paneClicked">
@@ -899,7 +917,7 @@ export default {
       <div v-if="pickedLayers.length && !steps" class="sm-pickbar sm-glass" :class="{ 'sm-pickbar-beside': showPanel }">
         <span class="material-symbols-rounded sm-pickbar-icon">select</span>
         <span class="sm-pickbar-count">{{ pickedLayers.length === 1 ? (pickedLayers[0].data.name || "1 block") : pickedLayers.length + " blocks" }} selected</span>
-        <span class="sm-pickbar-tip">Ctrl+click or Shift+drag to pick more</span>
+        <span class="sm-pickbar-tip">Drag a box or Ctrl+click to pick more</span>
         <button class="sm-pickbar-run" @click="runPicked" title="Run only these blocks, and the blocks that feed them">
           <span class="material-symbols-rounded">play_arrow</span>Run Selected
         </button>
@@ -924,6 +942,10 @@ export default {
         <button @click="pickFiles" title="Add images, HTML figures or PDFs"><span class="material-symbols-rounded">add_photo_alternate</span></button>
         <span class="sm-sep"></span>
         <button @click="fit" title="Show everything"><span class="material-symbols-rounded">fit_screen</span></button>
+        <button :class="{ on: hand }" @click="hand = !hand"
+                :title="hand ? 'Hand: dragging moves the board. Tap to select by dragging again' : 'Drag on the board to select blocks in a box. Tap for the hand, to move the board by dragging (or hold Space, or drag with the right mouse button)'">
+          <span class="material-symbols-rounded">{{ hand ? "pan_tool" : "arrow_selector_tool" }}</span>
+        </button>
         <button @click="full = !full" :title="full ? 'Exit full screen (Esc)' : 'Full screen'">
           <span class="material-symbols-rounded">{{ full ? "close_fullscreen" : "open_in_full" }}</span>
         </button>
