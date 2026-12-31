@@ -1,0 +1,38 @@
+{
+ "nodes": [
+  {
+   "id": "notebook",
+   "type": "html",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "style": {
+    "width": "900px",
+    "height": "640px"
+   },
+   "data": {
+    "url": "/files/edge-vlm-robot/7-tensorrt-on-jetson/06_tensorrt_jetson_deployment.html",
+    "name": "06_tensorrt_jetson_deployment.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 940,
+    "y": 0
+   },
+   "style": {
+    "width": "420px"
+   },
+   "data": {
+    "text": "**7 · TensorRT on Jetson**\n\nEngines built for the Jetson.",
+    "html": "<p><strong>7 · TensorRT on Jetson</strong></p>\n\n<p>Engines built for the Jetson.</p>\n",
+    "color": "yellow"
+   }
+  }
+ ],
+ "edges": []
+}

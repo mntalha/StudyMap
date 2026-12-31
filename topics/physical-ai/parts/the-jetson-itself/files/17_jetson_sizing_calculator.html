@@ -1,0 +1,275 @@
+<!doctype html><html><head><meta charset="utf-8"><title>17 · Jetson sizing calculator: &quot;which module does this customer need?&quot;</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><div class="cell"><h1>17 · Jetson sizing calculator: "which module does this customer need?"</h1>
+
+<p><strong>JD mapping:</strong> <em>"Translate customer requirements into practical NVIDIA-based architectures"</em>, <em>"guide customers on tradeoffs"</em>, <em>"feed field insights into product feedback and roadmap priorities"</em>.</p>
+
+<p>This is the conversation you will have most often. A customer describes a robot (cameras, models, rates, power budget, price) and you answer: which Jetson, which software stack, what headroom, which risks. The answer must be <strong>quantitative but honest about uncertainty</strong>. This notebook gives you a reusable method:</p>
+
+<ol>
+<li><strong>Spec table</strong> (verified Nov 2026) and derived roofline numbers per module.</li>
+<li><strong>Projection models</strong>: compute-bound stages scale with Tensor Core throughput, memory-bound stages with DRAM bandwidth, LLM/VLM decode with bandwidth ÷ weight bytes × an efficiency calibrated on NVIDIA's published numbers.</li>
+<li><strong>Whole-robot budget</strong>: GPU time, unified memory and DRAM bandwidth summed over all stages, with headroom rules → recommendation.</li>
+</ol>
+
+<blockquote>
+  <p>Every projection here is a <strong>planning estimate</strong>. Say so, and close with "we'll validate on the target with your data and your power mode."</p>
+</blockquote>
+
+<h2>Module cheat sheet (Nov 2026)</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Module</th>
+  <th>GPU</th>
+  <th>AI perf (headline, sparse)</th>
+  <th>Memory / BW</th>
+  <th>Power</th>
+  <th>Dev kit</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Orin Nano 8GB (Super)</td>
+  <td>Ampere 1024c</td>
+  <td>67 INT8 TOPS</td>
+  <td>8 GB / 102 GB/s</td>
+  <td>7–25 W</td>
+  <td>$399</td>
+</tr>
+<tr>
+  <td>Orin NX 16GB (Super)</td>
+  <td>Ampere 1024c + 2 DLA</td>
+  <td>157 INT8 TOPS</td>
+  <td>16 GB / 102 GB/s</td>
+  <td>10–40 W</td>
+  <td>n/a</td>
+</tr>
+<tr>
+  <td>AGX Orin 64GB</td>
+  <td>Ampere 2048c + 2 DLA</td>
+  <td>275 INT8 TOPS</td>
+  <td>64 GB / 205 GB/s</td>
+  <td>15–60 W</td>
+  <td>$3,499</td>
+</tr>
+<tr>
+  <td>AGX Thor T4000</td>
+  <td>Blackwell 1536c</td>
+  <td>1200 FP4 TFLOPS</td>
+  <td>64 GB / 273 GB/s</td>
+  <td>40–90 W (sources vary)</td>
+  <td>n/a</td>
+</tr>
+<tr>
+  <td><strong>AGX Thor T5000</strong></td>
+  <td>Blackwell 2560c</td>
+  <td><strong>2070 FP4 TFLOPS</strong></td>
+  <td><strong>128 GB / 273 GB/s</strong></td>
+  <td>40–130 W</td>
+  <td><strong>$5,499</strong></td>
+</tr>
+<tr>
+  <td>Thor T3000 / T2000</td>
+  <td>Blackwell</td>
+  <td>865 / 400 FP4 TFLOPS</td>
+  <td>32 / 16 GB</td>
+  <td>lower</td>
+  <td>announced Jul 2026, <strong>avail. Q1 2027</strong></td>
+</tr>
+</tbody>
+</table>
+
+<p>Notes: Thor has <strong>no DLA</strong> (Orin AGX/NX do) and has PVA 3.0. Orin Nano has no DLA, no PVA and <strong>no NVENC</strong>. Orin supports INT8/FP16 (no FP8/FP4). Thor supports FP8 and <strong>NVFP4</strong>. JetPack 7.2.1 (Ubuntu 24.04, CUDA 13.2, TensorRT 10.16) now covers both Orin and Thor. JetPack 6.2.3 is the sustaining Orin branch.</p>
+</div>
+<div class="cell"><pre><code>import sys, math, json
+sys.path.insert(0, &quot;.&quot;)
+from common import *
+import numpy as np
+from jetson_specs import JETSON, PUBLISHED, JETSON_ANNOUNCED
+
+banner(&quot;17 - Jetson sizing&quot;, [&quot;translate customer requirements into architectures&quot;, &quot;tradeoffs&quot;])
+rows = [{&quot;module&quot;: k, &quot;arch&quot;: v[&quot;arch&quot;], &quot;mem_GB&quot;: v[&quot;mem_gb&quot;], &quot;BW_GB/s&quot;: v[&quot;bw_gbs&quot;], &quot;FP16_dense_TF(derived)&quot;: v[&quot;fp16_dense_tflops&quot;],
+         &quot;FP8&quot;: v[&quot;fp8_dense_tflops&quot;] or &quot;-&quot;, &quot;FP4&quot;: v[&quot;fp4_dense_tflops&quot;] or &quot;-&quot;, &quot;DLA&quot;: v[&quot;dla&quot;],
+         &quot;ridge_FP16 (FLOP/B)&quot;: round(v[&quot;fp16_dense_tflops&quot;] * 1e12 / (v[&quot;bw_gbs&quot;] * 1e9), 1)} for k, v in JETSON.items()]
+show_table(rows)
+roof = next((r for r in reversed(load_results(&quot;00&quot;)) if r.get(&quot;key&quot;) == &quot;roofline&quot;), None)
+if roof:
+    print(f&quot;your desktop (measured): FP16 {roof[&#x27;fp16_tflops&#x27;]:.0f} TFLOPS, DRAM {roof[&#x27;dram_gbs&#x27;]:.0f} GB/s, &quot;
+          f&quot;ridge {roof[&#x27;ridge_fp16_flop_per_byte&#x27;]:.0f} FLOP/B&quot;)
+else:
+    roof = {&quot;fp16_tflops&quot;: 100.0, &quot;dram_gbs&quot;: 800.0}
+    print(&quot;run notebook 00 for measured desktop numbers (using placeholders)&quot;)</code></pre></div>
+<div class="cell"><h2>1 · Projection model for DNN stages measured on your desktop</h2>
+
+<p>For a stage measured at <code>t_desk</code> ms on your RTX:</p>
+
+<ul>
+<li><strong>compute-bound</strong> (big convs/GEMMs at good utilization): <code>t_jetson ≈ t_desk × (TFLOPS_desk / TFLOPS_jetson) / u</code></li>
+<li><strong>memory-bound</strong> (pre-processing, small-batch layers, decode): <code>t_jetson ≈ t_desk × (BW_desk / BW_jetson) / u</code></li>
+<li><code>u</code> (utilization ratio, ≤ 1) absorbs launch overhead on a slower CPU, smaller caches and lower clocks in reduced power modes. <strong>0.7</strong> is a reasonable planning default at MAXN for TensorRT engines. Use ~0.5 for PyTorch eager, and re-derive it as soon as you have one real measurement.</li>
+</ul>
+
+<p>The calibration cell below checks this model against GR00T N1.7's published numbers.</p>
+</div>
+<div class="cell"><pre><code>def project_ms(t_desk_ms, target, bound=&quot;compute&quot;, precision=&quot;fp16&quot;, u=0.7, desk=None):
+    desk = desk or roof
+    s = JETSON[target]
+    if bound == &quot;memory&quot;:
+        return t_desk_ms * (desk[&quot;dram_gbs&quot;] / s[&quot;bw_gbs&quot;]) / u
+    peak_j = s.get(f&quot;{precision}_dense_tflops&quot;) or s[&quot;fp16_dense_tflops&quot;]
+    return t_desk_ms * (desk[&quot;fp16_tflops&quot;] / peak_j) / u
+
+# Calibration against published GR00T N1.7 TensorRT numbers (RTX Pro 6000 Blackwell -&gt; Thor / Orin)
+g = PUBLISHED[&quot;gr00t_n17_e2e_ms&quot;]
+rtxpro = {&quot;fp16_tflops&quot;: 500.0, &quot;dram_gbs&quot;: 1792.0}   # RTX Pro 6000 Blackwell, approximate dense FP16/BF16 and BW
+for tgt in [&quot;AGX Thor T5000&quot;, &quot;AGX Orin 64GB&quot;]:
+    pc = project_ms(g[(&quot;RTX Pro 6000 Blackwell&quot;, &quot;trt&quot;)], tgt, &quot;compute&quot;, desk=rtxpro, u=1.0)
+    pm = project_ms(g[(&quot;RTX Pro 6000 Blackwell&quot;, &quot;trt&quot;)], tgt, &quot;memory&quot;, desk=rtxpro, u=1.0)
+    actual = g[(tgt, &quot;trt&quot;)]
+    print(f&quot;{tgt:16s} GR00T TRT published {actual:6.1f} ms | compute-scaled {pc:6.1f} ms | bandwidth-scaled {pm:6.1f} ms &quot;
+          f&quot;-&gt; implied u: compute {pc / actual:.2f}, memory {pm / actual:.2f}&quot;)</code></pre></div>
+<div class="cell"><p><strong>Lesson from the calibration:</strong> neither ratio model reproduces the published numbers exactly; errors up to ~2× <em>in either direction</em> are normal. A big desktop GPU running batch 1 is under-utilized (launch- and latency-bound), so scaling its time by peak-throughput ratios tends to be <strong>pessimistic</strong> for a small Jetson. Memory-heavy stages behave closer to the bandwidth ratio. Use ratio models for first-pass sizing only. For a commitment, you measure on the device. That's exactly why the job asks for hands-on Jetson experience: the last 2× lives in power modes, clocks, engine tactics and memory contention.</p>
+
+<h2>2 · LLM / VLM decode projection (bandwidth-bound), calibrated</h2>
+
+<p><code>tok/s ≈ η × BW / (params × bytes_per_param)</code>, with η calibrated per module from NVIDIA's published TensorRT Edge-LLM numbers.</p>
+</div>
+<div class="cell"><pre><code>BPP = {&quot;INT4-AWQ&quot;: 0.53, &quot;NVFP4&quot;: 0.5625, &quot;FP8&quot;: 1.0, &quot;FP16&quot;: 2.0}
+SIZES = {&quot;Qwen3-0.6B&quot;: 0.6e9, &quot;Qwen3-1.7B&quot;: 1.7e9, &quot;Qwen3-8B&quot;: 8.2e9, &quot;Qwen3-VL-2B&quot;: 2.1e9}
+eta = {}
+for (plat, mdl, prec), tok in PUBLISHED[&quot;edge_llm_decode_tok_s&quot;].items():
+    bound = JETSON[plat][&quot;bw_gbs&quot;] * 1e9 / (SIZES[mdl] * BPP[prec])
+    eta.setdefault(plat, []).append((SIZES[mdl], tok / bound))
+    print(f&quot;{plat:22s} {mdl:12s} {prec:8s} published {tok:6.1f} tok/s | bound {bound:6.1f} | eta {tok / bound:.2f}&quot;)
+
+def decode_tok_s(params, target, precision):
+    pts = sorted(eta.get(target, []) or [p for v in eta.values() for p in v])
+    sizes, etas = np.array([p[0] for p in pts]), np.array([p[1] for p in pts])
+    e = float(np.interp(math.log(params), np.log(sizes), etas)) if len(pts) &gt; 1 else float(etas[0])
+    return e * JETSON[target][&quot;bw_gbs&quot;] * 1e9 / (params * BPP[precision])
+
+proj = []
+for model_name, params in [(&quot;2B VLM (System 2)&quot;, 2.1e9), (&quot;4B (Cosmos3-Edge class)&quot;, 4e9), (&quot;8B LLM&quot;, 8.2e9)]:
+    for tgt, prec in [(&quot;Orin Nano 8GB (Super)&quot;, &quot;INT4-AWQ&quot;), (&quot;Orin NX 16GB (Super)&quot;, &quot;INT4-AWQ&quot;), (&quot;AGX Orin 64GB&quot;, &quot;INT4-AWQ&quot;),
+                      (&quot;AGX Thor T5000&quot;, &quot;NVFP4&quot;)]:
+        wgb = params * BPP[prec] / 1e9
+        proj.append({&quot;model&quot;: model_name, &quot;module&quot;: tgt, &quot;precision&quot;: prec, &quot;weights_GB&quot;: round(wgb, 2),
+                     &quot;fits (&lt;50% RAM)&quot;: wgb &lt; 0.5 * JETSON[tgt][&quot;mem_gb&quot;], &quot;decode_tok_s&quot;: round(decode_tok_s(params, tgt, prec), 1)})
+show_table(proj)
+save_result(&quot;17&quot;, &quot;decode_projection&quot;, {&quot;rows&quot;: proj})</code></pre></div>
+<div class="cell"><h2>3 · Whole-robot budget</h2>
+
+<p>Every stage contributes <strong>GPU time per second</strong> (<code>rate × latency</code>), <strong>memory</strong> (weights + activations + buffers) and <strong>DRAM traffic</strong> (GB/s). Rules of thumb for a production recommendation:</p>
+
+<ul>
+<li>GPU utilization ≤ <strong>70%</strong> at MAXN (headroom for spikes, thermal derating, future features).</li>
+<li>Memory ≤ <strong>75%</strong> of module RAM (shared with the OS, ROS 2, buffers, logging; that's unified memory).</li>
+<li>DRAM traffic ≤ <strong>60%</strong> of peak bandwidth (contention raises everyone's latency, including the CPU control loop).</li>
+<li>If the customer needs a lower power mode (battery), re-derive with that mode's clocks.</li>
+</ul>
+</div>
+<div class="cell"><pre><code>def budget(stages, target, gpu_cap=0.70, mem_cap=0.75, bw_cap=0.60, os_overhead_gb=2.5):
+    s = JETSON[target]
+    gpu = sum(st[&quot;rate_hz&quot;] * st[&quot;ms&quot;][target] / 1000 for st in stages)
+    mem = os_overhead_gb + sum(st[&quot;mem_gb&quot;] for st in stages)
+    bw = sum(st.get(&quot;gbs&quot;, 0) for st in stages)
+    verdict = &quot;fits&quot; if (gpu &lt;= gpu_cap and mem &lt;= mem_cap * s[&quot;mem_gb&quot;] and bw &lt;= bw_cap * s[&quot;bw_gbs&quot;]) else \
+              (&quot;tight&quot; if (gpu &lt;= 1.0 and mem &lt;= s[&quot;mem_gb&quot;] and bw &lt;= 0.85 * s[&quot;bw_gbs&quot;]) else &quot;does not fit&quot;)
+    return {&quot;module&quot;: target, &quot;GPU_util&quot;: round(gpu, 2), &quot;mem_GB&quot;: round(mem, 1), &quot;mem_cap_GB&quot;: round(mem_cap * s[&quot;mem_gb&quot;], 1),
+            &quot;DRAM_GB/s&quot;: round(bw, 1), &quot;BW_cap&quot;: round(bw_cap * s[&quot;bw_gbs&quot;], 1), &quot;verdict&quot;: verdict}
+
+def stage(name, rate_hz, desk_ms, bound, mem_gb, gbs=0.0, precision_by_arch=None, fixed_ms=None):
+    &quot;&quot;&quot;desk_ms measured on your RTX (or None if fixed_ms per module is supplied, e.g. from published numbers).&quot;&quot;&quot;
+    ms = {}
+    for t, sp in JETSON.items():
+        if fixed_ms and t in fixed_ms:
+            ms[t] = fixed_ms[t]
+        elif desk_ms is not None:
+            prec = (precision_by_arch or {}).get(sp[&quot;arch&quot;], &quot;fp16&quot;)
+            ms[t] = project_ms(desk_ms, t, bound, prec)
+        else:
+            ms[t] = float(&quot;inf&quot;)
+    return {&quot;name&quot;: name, &quot;rate_hz&quot;: rate_hz, &quot;ms&quot;: ms, &quot;mem_gb&quot;: mem_gb, &quot;gbs&quot;: gbs}
+
+def measured(nb, key, field, default):
+    r = next((x for x in reversed(load_results(nb)) if x.get(&quot;key&quot;) == key), None)
+    try:
+        return float(r[field]) if r and field in r else default
+    except (TypeError, ValueError):
+        return default
+
+det_ms = 0.8          # replace with your detector&#x27;s TensorRT FP16 latency at 640x640 (notebook 02 method)
+enh_ms = measured(&quot;18&quot;, &quot;enhancer_trt&quot;, &quot;fp16_480p_ms&quot;, 0.6)   # notebook 18 writes this (480p = VSLAM cameras)
+print(f&quot;desktop inputs: detector {det_ms} ms, low-light enhancer {enh_ms} ms&quot;)
+
+AMR = [
+    stage(&quot;4x 1080p30 ISP/rectify (VIC/ISP mostly)&quot;, 120, 0.15, &quot;memory&quot;, 0.6, gbs=6.0),
+    stage(&quot;object detector 640x640, 4 cams @15 Hz&quot;, 60, det_ms, &quot;compute&quot;, 0.4, gbs=2.0, precision_by_arch={&quot;Ampere&quot;: &quot;fp16&quot;, &quot;Blackwell&quot;: &quot;fp8&quot;}),
+    stage(&quot;low-light enhancer 480p, 2 VSLAM cams @30 Hz (proposal)&quot;, 60, enh_ms, &quot;compute&quot;, 0.2, gbs=2.0),
+    stage(&quot;cuVSLAM stereo&quot;, 30, None, &quot;compute&quot;, 0.8, gbs=2.0,
+          fixed_ms={&quot;Orin Nano 8GB (Super)&quot;: 9, &quot;Orin NX 16GB (Super)&quot;: 7, &quot;AGX Orin 64GB&quot;: 4, &quot;AGX Thor T4000&quot;: 2.5, &quot;AGX Thor T5000&quot;: 2}),
+    stage(&quot;nvblox mapping&quot;, 15, None, &quot;memory&quot;, 1.5, gbs=3.0,
+          fixed_ms={&quot;Orin Nano 8GB (Super)&quot;: 25, &quot;Orin NX 16GB (Super)&quot;: 20, &quot;AGX Orin 64GB&quot;: 10, &quot;AGX Thor T4000&quot;: 7, &quot;AGX Thor T5000&quot;: 6}),
+    stage(&quot;2B VLM System-2 (1 query / 5 s, 32 new tokens)&quot;, 0.2, None, &quot;memory&quot;, 2.0, gbs=1.0,
+          fixed_ms={t: 32 / decode_tok_s(2.1e9, t, &quot;INT4-AWQ&quot; if JETSON[t][&quot;arch&quot;] == &quot;Ampere&quot; else &quot;NVFP4&quot;) * 1000 + 150
+                    for t in JETSON}),
+]
+print(&quot;NOTE: cuVSLAM/nvblox per-module timings above are ILLUSTRATIVE placeholders; replace with ros2_benchmark / Isaac ROS &quot;
+      &quot;published numbers or your own measurements before using this with a customer.&quot;)
+amr_rows = [budget(AMR, t) for t in JETSON]
+show_table(amr_rows)
+save_result(&quot;17&quot;, &quot;amr_budget&quot;, {&quot;rows&quot;: amr_rows})</code></pre></div>
+<div class="cell"><h2>4 · Humanoid example: VLA + whole-body control</h2>
+
+<p>GR00T N1.7 (published TensorRT numbers) + 3 cameras + a 500 Hz whole-body controller (CPU, isolated RT cores, plus a small GPU kernel per tick).</p>
+</div>
+<div class="cell"><pre><code>HUM = [
+    stage(&quot;GR00T N1.7 policy @ 10 Hz&quot;, 10, None, &quot;compute&quot;, 9.0, gbs=25.0,
+          fixed_ms={&quot;AGX Orin 64GB&quot;: PUBLISHED[&quot;gr00t_n17_e2e_ms&quot;][(&quot;AGX Orin 64GB&quot;, &quot;trt&quot;)],
+                    &quot;AGX Thor T5000&quot;: PUBLISHED[&quot;gr00t_n17_e2e_ms&quot;][(&quot;AGX Thor T5000&quot;, &quot;trt_mixed_nvfp4&quot;)],
+                    &quot;AGX Thor T4000&quot;: PUBLISHED[&quot;gr00t_n17_e2e_ms&quot;][(&quot;AGX Thor T5000&quot;, &quot;trt_mixed_nvfp4&quot;)] * 1.4,
+                    &quot;Orin NX 16GB (Super)&quot;: 2.2 * PUBLISHED[&quot;gr00t_n17_e2e_ms&quot;][(&quot;AGX Orin 64GB&quot;, &quot;trt&quot;)],
+                    &quot;Orin Nano 8GB (Super)&quot;: float(&quot;inf&quot;)}),
+    stage(&quot;3x camera pre-proc&quot;, 90, 0.15, &quot;memory&quot;, 0.4, gbs=3.0),
+    stage(&quot;WBC GPU kernel @ 500 Hz&quot;, 500, 0.05, &quot;compute&quot;, 0.2, gbs=0.5),
+]
+hum_rows = [budget(HUM, t) for t in JETSON]
+show_table(hum_rows)
+print(&quot;GR00T at 10 Hz needs ~100 ms per call or better: Orin&#x27;s 149 ms (published, TRT) cannot sustain it, while Thor with NVFP4 &quot;
+      &quot;(~36 ms) leaves headroom. That&#x27;s the quantitative reason humanoid customers are pointed at Thor.&quot;)
+save_result(&quot;17&quot;, &quot;humanoid_budget&quot;, {&quot;rows&quot;: hum_rows})</code></pre></div>
+<div class="cell"><h2>5 · The recommendation template (paste into a customer email or architecture review)</h2>
+
+<blockquote>
+  <p><strong>Requirement summary:</strong> 4× 1080p30 cameras, detection at 30 FPS per camera, stereo VSLAM, local mapping, low-light robustness, a small VLM for task-level queries, 40 W power budget.<br />
+  <strong>Recommendation:</strong> <em>[module]</em>, at <em>[power mode]</em>, JetPack 7.2.1, Isaac ROS 5.0 (Lyrical) for perception/navigation, TensorRT FP16/INT8 (Orin) or FP8/NVFP4 (Thor) engines built on target.<br />
+  <strong>Budget at MAXN:</strong> GPU <em>x%</em>, memory <em>y GB of z</em>, DRAM <em>w GB/s of v</em>. Headroom for <em>[future features]</em>.<br />
+  <strong>Risks and validation plan:</strong> (1) power-mode derating: measure at the deployment mode; (2) detector INT8 calibration needs night data; (3) VLM TTFT with 2 camera images: measure; (4) 2-week PoC on a dev kit with the customer's rosbags, <code>ros2_benchmark</code> + Nsight Systems report.<br />
+  <strong>Alternatives:</strong> <em>[one module down]</em> if the VLM moves to a server, <em>[one module up]</em> if a VLA is planned within 12 months.</p>
+</blockquote>
+
+<h2>Exercises</h2>
+
+<ol>
+<li>Re-run the AMR budget at a 25 W power mode, assuming ~60% of MAXN GPU clocks. Which modules drop out?</li>
+<li>A customer wants GR00T at 25 Hz plus 6 cameras on a T4000. Is that plausible? What would you measure first?</li>
+<li>Fill <code>det_ms</code> with a real detector measurement (e.g. an RT-DETR or YOLO TensorRT FP16 engine from notebook 02's method) and re-run.</li>
+</ol>
+</div>
+<div class="cell"><pre><code>fit = [r[&quot;module&quot;] for r in amr_rows if r[&quot;verdict&quot;] == &quot;fits&quot;]
+x_post(&quot;Built a Jetson sizing calculator: GPU time + unified memory + DRAM bandwidth per stage, LLM decode calibrated &quot;
+       &quot;on NVIDIA&#x27;s published Edge-LLM numbers.\nExample AMR (4 cams, detection, VSLAM, mapping, VLM): fits {m}.\n&quot;
+       &quot;Projections != promises. #Jetson #EdgeAI&quot;,
+       m=fit[0] if fit else &quot;none of them (yet)&quot;)</code></pre></div></main></body></html>

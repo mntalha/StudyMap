@@ -1,0 +1,38 @@
+{
+ "nodes": [
+  {
+   "id": "chapter",
+   "type": "html",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "style": {
+    "width": "820px",
+    "height": "620px"
+   },
+   "data": {
+    "url": "/files/how-ai-models-work/11-what-makes-models-better/11_What_Makes_Models_Better.html",
+    "name": "11_What_Makes_Models_Better.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 660
+   },
+   "style": {
+    "width": "460px"
+   },
+   "data": {
+    "text": "**What makes models better**\n\nThe levers compared: **data**, **training** and **evaluation**.\n\nRead the chapter, then run its notebook.",
+    "html": "<p><strong>What makes models better</strong></p>\n\n<p>The levers compared: <strong>data</strong>, <strong>training</strong> and <strong>evaluation</strong>.</p>\n\n<p>Read the chapter, then run its notebook.</p>\n",
+    "color": "yellow"
+   }
+  }
+ ],
+ "edges": []
+}

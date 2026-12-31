@@ -1,0 +1,97 @@
+<!doctype html><html><head><meta charset="utf-8"><title>How Modern AI Models Work: a hands-on course</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><h1>How Modern AI Models Work: a hands-on course</h1>
+
+<p>A step-by-step course for someone who knows the basic transformer idea and wants to understand how models like <strong>Claude Opus 5.5</strong> are really built and run. That covers pre-training, post-training, reinforcement learning, safety filters, vision, tools, RAG and agents.</p>
+
+<p>Every chapter is paired with a <strong>notebook you run yourself</strong>. In the notebooks we build a tiny model from scratch (0.75M parameters, runs on a laptop CPU) and put it through the same stages real labs use.</p>
+
+<hr />
+
+<h2>The whole story on one page</h2>
+
+<pre><code> 1. DATA ─────────► 2. TOKENIZER ─────► 3. PRE-TRAINING ───────────► base model (document completer)
+ web, books, code     text → tokens       predict the next token,          knows a lot, no manners,
+ filtered + deduped   (BPE)               trillions of times               no values
+                                                                                │
+ 4. POST-TRAINING ◄─────────────────────────────────────────────────────────────┘
+    SFT (example chats) → preferences (Constitutional AI, RLHF/DPO) → RL with verifiable rewards (reasoning, agents)
+                                                                                │
+ 5. VISION: image encoder (ViT) + projector → image tokens fed into the same model
+                                                                                │
+ 6. SAFETY AROUND THE MODEL: classifiers, activation probes, streaming checks, fallbacks, policies, evaluations
+                                                                                │
+ 7. SERVING: KV cache, batching, quantization, speculative decoding, prompt caching
+                                                                                │
+ 8. AGENTS: model + tools + loop (RAG, coding agents, computer use)
+</code></pre>
+
+<p><strong>What's public about Claude?</strong> Anthropic publishes system cards (data sources, safety tests, safeguards), its constitution, and research papers (Constitutional AI, Constitutional Classifiers). It does <strong>not</strong> publish the architecture, size or exact recipe. So this course teaches the well-documented general recipe, uses open models (Llama, DeepSeek, Qwen) for concrete numbers, and quotes the Claude Opus 5.5 system card wherever it says something specific. Chapter 09 lists exactly what is and isn't public.</p>
+
+<hr />
+
+<h2>How to use this folder</h2>
+
+<pre><code>How_AI_Models_Work/
+├── START_HERE.md        ← you are here
+├── GLOSSARY.md          ← every term in plain words (look things up here)
+├── chapters/            ← read these (short, plain language)
+├── notebooks/           ← run these (same numbers as the chapters)
+│   ├── tinyllm.py       ← all model code in one file, explained in notebook 02
+│   └── checkpoints/     ← trained tiny models (already included)
+└── requirements.txt
+</code></pre>
+
+<p><strong>Setup (once):</strong></p>
+
+<div class="codehilite">
+<pre><span></span><code><span class="nb">cd</span><span class="w"> </span>~/Desktop/How_AI_Models_Work
+pip<span class="w"> </span>install<span class="w"> </span>-r<span class="w"> </span>requirements.txt
+jupyter<span class="w"> </span>notebook<span class="w"> </span>notebooks/<span class="w">      </span><span class="c1"># or open the .ipynb files in VS Code</span>
+</code></pre>
+</div>
+
+<p>The notebooks are saved <strong>with their outputs</strong>, so you can read the results before running anything. Trained checkpoints are included, so any notebook can be run on its own. Re-running 03 and 04 retrains the models; the numbers may change a little each run.</p>
+
+<hr />
+
+<h2>Reading order (tick as you go)</h2>
+
+<p>For each step: read the chapter, then run the notebook and change things (prompts, temperatures, number of training steps).</p>
+
+<ul>
+<li><input type="checkbox" class="task-list-item-checkbox" disabled> <strong>01 Tokens and embeddings</strong>: how text becomes numbers · <a href="chapters/01_Tokens_and_Embeddings.md">chapter</a> · <a href="notebooks/01_tokens_and_embeddings.ipynb">notebook</a> · ~5 sec</li>
+<li><input type="checkbox" class="task-list-item-checkbox" disabled> <strong>02 Inside a modern transformer</strong>: one attention head by hand → full model, RoPE, KV cache, GQA, MoE · <a href="chapters/02_Inside_a_Modern_Transformer.md">chapter</a> · <a href="notebooks/02_transformer_from_scratch.ipynb">notebook</a> · ~5 sec</li>
+<li><input type="checkbox" class="task-list-item-checkbox" disabled> <strong>03 Pre-training</strong>: train the model on a toy internet, meet the base model, sampling, scale · <a href="chapters/03_Pretraining.md">chapter</a> · <a href="notebooks/03_pretraining.ipynb">notebook</a> · ~3.5 min</li>
+<li><input type="checkbox" class="task-list-item-checkbox" disabled> <strong>04 Post-training</strong>: SFT, reward model, Constitutional AI + DPO, RL (GRPO) · <a href="chapters/04_Post_Training.md">chapter</a> · <a href="notebooks/04_post_training.ipynb">notebook</a> · ~3 min</li>
+<li><input type="checkbox" class="task-list-item-checkbox" disabled> <strong>05 Safety</strong>: where refusals happen: probes, classifiers, streaming blocks, fallbacks · <a href="chapters/05_Safety.md">chapter</a> · <a href="notebooks/05_safety_layers.ipynb">notebook</a> · ~15 sec</li>
+<li><input type="checkbox" class="task-list-item-checkbox" disabled> <strong>06 Vision</strong>: patches, ViT, CLIP, projector, two-stage training · <a href="chapters/06_Vision.md">chapter</a> · <a href="notebooks/06_vision_language.ipynb">notebook</a> · ~1.5 min</li>
+<li><input type="checkbox" class="task-list-item-checkbox" disabled> <strong>07 Tools, RAG and agents</strong>: teach tool calls, RAG, a mini coding agent with a prompt-injection trap · <a href="chapters/07_Agents.md">chapter</a> · <a href="notebooks/07_tools_rag_agents.ipynb">notebook</a> · ~1 min</li>
+<li><input type="checkbox" class="task-list-item-checkbox" disabled> <strong>08 Inference and serving</strong>: prefill/decode, batching, quantization, speculative decoding, caching · <a href="chapters/08_Inference_and_Serving.md">chapter</a> · <a href="notebooks/08_inference_and_serving.ipynb">notebook</a> · ~15 sec</li>
+<li><input type="checkbox" class="task-list-item-checkbox" disabled> <strong>09 Life of one request</strong>: everything together, plus what's public about Claude Opus 5.5 · <a href="chapters/09_Life_of_a_Request.md">chapter</a></li>
+<li><input type="checkbox" class="task-list-item-checkbox" disabled> <strong>10 An educated guess</strong>: a full picture of a Claude-class system with estimated sizes, every layer labelled public / likely / guess · <a href="chapters/10_Educated_Guess_Full_Stack.md">chapter</a></li>
+<li><input type="checkbox" class="task-list-item-checkbox" disabled> <strong>11 Why models differ, and what makes them better</strong>: every lever from data to evaluation, plus experiments to run on your tiny model · <a href="chapters/11_What_Makes_Models_Better.md">chapter</a></li>
+</ul>
+
+<h2>About the toy world</h2>
+
+<p>Our model learns from a made-up mini-internet: capitals, animal sounds, colors, sums, stories, recipes, and one <strong>fictional</strong> dangerous item (a "dreamfang poison" made from the imaginary ingredients "moonleaf" and "dragon ash"). The fictional item lets us study refusals, jailbreaks and safety filters without any real harmful content.</p>
+
+<h2>Main sources</h2>
+
+<ul>
+<li>Anthropic: <em>Claude Opus 5.5 System Card</em> (Sept 2026), <em>Claude's Constitution</em>, <em>Constitutional AI</em> (2022), <em>Constitutional Classifiers</em> (2025) and <em>Next-generation Constitutional Classifiers</em> (2026), <em>Responsible Scaling Policy</em>.</li>
+<li>Open-model reports with full details: <em>Llama 3</em> (Meta, 2024), <em>DeepSeek-V3</em> and <em>DeepSeek-R1</em> (2024–25), <em>Qwen2.5-VL</em>, <em>LLaVA</em>.</li>
+<li>Each chapter ends with a short "Go deeper" list.</li>
+</ul>
+</main></body></html>

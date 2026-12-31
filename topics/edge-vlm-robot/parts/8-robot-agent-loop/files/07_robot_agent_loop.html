@@ -1,0 +1,147 @@
+<!doctype html><html><head><meta charset="utf-8"><title>07 · The full robot agent loop &amp; the path to a real robot</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><div class="cell"><h1>07 · The full robot agent loop &amp; the path to a real robot</h1>
+
+<p>We now connect all the pieces: <strong>voice command → VLM planner → guardrail → skills</strong>. Then we map each simulated piece onto real hardware and the NVIDIA robotics stack.</p>
+</div>
+<div class="cell"><pre><code>import sys, pathlib
+ROOT = pathlib.Path.cwd().resolve()
+if ROOT.name == &#x27;notebooks&#x27;:
+    ROOT = ROOT.parent
+sys.path.insert(0, str(ROOT / &#x27;src&#x27;))
+
+import matplotlib.pyplot as plt
+from edge_vlm.train import load_or_train, VLMPolicy, get_device
+from edge_vlm.agent import FetchAgent
+from edge_vlm.sim import FetchWorld
+
+device = get_device()
+model, tok = load_or_train(ROOT / &#x27;checkpoints&#x27; / &#x27;tiny_robot_vlm.pt&#x27;, device=device)
+policy = VLMPolicy(model, tok, device=device)</code></pre></div>
+<div class="cell"><h2>1. Watch an episode through the robot's eyes</h2>
+</div>
+<div class="cell"><pre><code>world = FetchWorld(seed=31)
+command = world.command      # on the real robot this string comes from speech recognition
+frames = []
+
+class RecordingPolicy:
+    def act(self, state):
+        out = policy.act(state)
+        frames.append((state.image, f&#x27;{state.room}\nholding: {state.holding}\n-&gt; {out}&#x27;))
+        return out
+
+res = FetchAgent(RecordingPolicy()).run(world, command)
+print(&#x27;command:&#x27;, command, &#x27;| success:&#x27;, res.success)
+fig, axes = plt.subplots(1, len(frames), figsize=(3 * len(frames), 3.6), squeeze=False)
+for ax, (img, title) in zip(axes[0], frames):
+    ax.imshow(img); ax.set_title(title, fontsize=8); ax.axis(&#x27;off&#x27;)
+plt.tight_layout(); plt.show()</code></pre></div>
+<div class="cell"><h2>2. The guardrail is not optional</h2>
+
+<p>Models hallucinate. Every output goes through <code>parse_action</code> (is it a known skill with valid arguments?) and <code>check_preconditions</code> (does it make sense <em>now</em>?). Only then do we execute it. On hardware, add more checks: a battery threshold, a human detected too close, gripper force limits, and a timeout per skill.</p>
+</div>
+<div class="cell"><pre><code>from edge_vlm.actions import parse_action, check_preconditions
+for raw in [&#x27;pick red cup&#x27;, &#x27;{&quot;skill&quot;: &quot;navigate&quot;, &quot;room&quot;: &quot;garage&quot;}&#x27;, &#x27;handover&#x27;, &#x27;sure! I will go to the kitchen&#x27;, &#x27;navigate kitchen&#x27;]:
+    a = parse_action(raw)
+    verdict = &#x27;REJECT (unparseable)&#x27; if a is None else check_preconditions(a, room=&#x27;living_room&#x27;, holding=None)
+    print(f&#x27;{raw!r:45s} -&gt; {a}  {verdict}&#x27;)</code></pre></div>
+<div class="cell"><h2>3. Talk to it (text stands in for speech)</h2>
+
+<p>Try your own commands. The tiny model only knows its ~60-word vocabulary, so unknown words become <code>&lt;unk&gt;</code>. The SmolVLM policy from notebook 04 handles free-form phrasing.</p>
+</div>
+<div class="cell"><pre><code>world = FetchWorld(seed=5)
+world.reset(target=&#x27;blue bottle&#x27;, target_room=&#x27;bedroom&#x27;)
+for cmd in [&#x27;bring me the blue bottle&#x27;, &#x27;go to the bedroom and get the blue bottle&#x27;, &#x27;fetch my blue bottle quickly&#x27;]:
+    world.reset(target=&#x27;blue bottle&#x27;, target_room=&#x27;bedroom&#x27;)
+    r = FetchAgent(policy).run(world, cmd)
+    print(f&#x27;{cmd!r:50s} success={r.success} steps={r.steps}  unknown words={[w for w in cmd.split() if w not in tok.stoi]}&#x27;)</code></pre></div>
+<div class="cell"><h2>4. From simulation to the real robot</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Simulated piece</th>
+  <th>Real robot equivalent</th>
+  <th>NVIDIA / ROS 2 tools</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><code>world.command</code></td>
+  <td>Microphone + speech-to-text</td>
+  <td><strong>Riva</strong> ASR, or Whisper (TensorRT / whisper.cpp)</td>
+</tr>
+<tr>
+  <td><code>world.render()</code></td>
+  <td>RGB(-D) camera</td>
+  <td>Isaac ROS camera drivers (Argus for CSI, RealSense/ZED/Orbbec ROS 2 drivers)</td>
+</tr>
+<tr>
+  <td><code>obs.room</code></td>
+  <td>Localization on a map with room labels</td>
+  <td><strong>Isaac ROS Visual SLAM (cuVSLAM)</strong>, Nav2 AMCL; label room polygons on the map</td>
+</tr>
+<tr>
+  <td><code>navigate &lt;room&gt;</code> / <code>return</code></td>
+  <td>Drive to a room waypoint, avoid obstacles</td>
+  <td><strong>Nav2</strong> + <strong>Isaac ROS nvblox</strong> (GPU 3D costmap)</td>
+</tr>
+<tr>
+  <td><code>pick &lt;obj&gt;</code></td>
+  <td>Detect → 6-DoF pose → grasp</td>
+  <td>Open-vocab detector (e.g. Grounding DINO / NanoOWL), <strong>FoundationPose</strong>, <strong>cuMotion</strong> / MoveIt 2</td>
+</tr>
+<tr>
+  <td><code>handover</code></td>
+  <td>Arm presents the object, waits for a pull</td>
+  <td>arm controller + force/current sensing</td>
+</tr>
+<tr>
+  <td><code>FetchAgent</code> loop</td>
+  <td>ROS 2 node</td>
+  <td><code>deploy/ros2/vlm_planner_node.py</code> (skeleton)</td>
+</tr>
+</tbody>
+</table>
+
+<pre><code>      /voice_command ─┐
+/camera/image_raw ────┼─► vlm_planner (this repo, 1 Hz) ──► /robot/skill (JSON)
+      /robot/state ───┘                                            │
+                                        skill_executor ◄───────────┘
+                          ┌───────────────┼───────────────┐
+                     Nav2 goal       grasp pipeline     handover
+                          └──────► /robot/state (room, holding, busy) ──► back to planner
+</code></pre>
+
+<h3>A realistic first hardware build</h3>
+
+<ul>
+<li><strong>Compute:</strong> Jetson Orin Nano Super dev kit (8 GB) with an NVMe SSD. Upgrade to Orin NX 16 GB if memory gets tight.</li>
+<li><strong>Base:</strong> a differential-drive base with a ROS 2 driver and wheel odometry (many hobby/education kits exist).</li>
+<li><strong>Camera:</strong> one RGB-D camera (depth is needed for grasping and the nvblox costmap).</li>
+<li><strong>Arm:</strong> a small low-cost arm (for example the open-source SO-101 used by Hugging Face LeRobot) with a simple gripper.</li>
+<li><strong>Power:</strong> a battery able to supply ~25 W for the Jetson plus the motors.</li>
+</ul>
+
+<h3>Suggested milestones</h3>
+
+<ol>
+<li>Sim works end-to-end (this repo). ✅</li>
+<li>Jetson runs the tiny model with TensorRT and you have measured latency and power (notebook 06).</li>
+<li>Base drives to named rooms with Nav2 (no VLM yet, just publish skills by hand).</li>
+<li>VLM planner on real camera images. Collect ~200 real teleop decision points and fine-tune SmolVLM (notebook 04 recipe).</li>
+<li>Add the arm. Start with a fixed top-down grasp, then FoundationPose.</li>
+<li>Iterate: real-world failure cases become new data, then a new fine-tune, then a new evaluation.</li>
+<li>Stretch: replace skill selection + grasping with an end-to-end VLA (e.g. Isaac GR00T, LeRobot policies) and train it in <strong>Isaac Lab</strong>.</li>
+</ol>
+</div></main></body></html>

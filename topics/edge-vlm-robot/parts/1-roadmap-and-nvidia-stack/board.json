@@ -1,0 +1,38 @@
+{
+ "nodes": [
+  {
+   "id": "notebook",
+   "type": "html",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "style": {
+    "width": "900px",
+    "height": "640px"
+   },
+   "data": {
+    "url": "/files/edge-vlm-robot/1-roadmap-and-nvidia-stack/00_roadmap_and_nvidia_stack.html",
+    "name": "00_roadmap_and_nvidia_stack.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 940,
+    "y": 0
+   },
+   "style": {
+    "width": "420px"
+   },
+   "data": {
+    "text": "**1 · Roadmap and NVIDIA stack**\n\nThe plan, and the NVIDIA edge stack.",
+    "html": "<p><strong>1 · Roadmap and NVIDIA stack</strong></p>\n\n<p>The plan, and the NVIDIA edge stack.</p>\n",
+    "color": "yellow"
+   }
+  }
+ ],
+ "edges": []
+}

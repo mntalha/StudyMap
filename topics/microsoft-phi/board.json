@@ -1,0 +1,326 @@
+{
+ "nodes": [
+  {
+   "id": "img",
+   "type": "layer",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "data": {
+    "kind": "image",
+    "name": "Image",
+    "params": {}
+   }
+  },
+  {
+   "id": "patch",
+   "type": "layer",
+   "position": {
+    "x": 320,
+    "y": 0
+   },
+   "data": {
+    "kind": "patch_embed",
+    "name": "Patch embedding",
+    "params": {
+     "patch": 16,
+     "dim": 128
+    }
+   }
+  },
+  {
+   "id": "venc",
+   "type": "layer",
+   "position": {
+    "x": 640,
+    "y": 0
+   },
+   "data": {
+    "kind": "transformer",
+    "name": "SigLIP-2 vision encoder",
+    "params": {
+     "heads": 4,
+     "repeat": 2,
+     "causal": "no"
+    }
+   }
+  },
+  {
+   "id": "p1",
+   "type": "layer",
+   "position": {
+    "x": 960,
+    "y": 0
+   },
+   "data": {
+    "kind": "linear",
+    "name": "Projector 1",
+    "params": {
+     "out_features": 192
+    }
+   }
+  },
+  {
+   "id": "act",
+   "type": "layer",
+   "position": {
+    "x": 1280,
+    "y": 0
+   },
+   "data": {
+    "kind": "gelu",
+    "name": "GELU",
+    "params": {}
+   }
+  },
+  {
+   "id": "p2",
+   "type": "layer",
+   "position": {
+    "x": 1600,
+    "y": 0
+   },
+   "data": {
+    "kind": "linear",
+    "name": "Projector 2",
+    "params": {
+     "out_features": 192
+    }
+   }
+  },
+  {
+   "id": "text",
+   "type": "layer",
+   "position": {
+    "x": 0,
+    "y": 420
+   },
+   "data": {
+    "kind": "text",
+    "name": "Text",
+    "params": {},
+    "sample": "What is in this picture?"
+   }
+  },
+  {
+   "id": "tok",
+   "type": "layer",
+   "position": {
+    "x": 320,
+    "y": 420
+   },
+   "data": {
+    "kind": "tokens",
+    "name": "Tokenizer",
+    "params": {}
+   }
+  },
+  {
+   "id": "emb",
+   "type": "layer",
+   "position": {
+    "x": 640,
+    "y": 420
+   },
+   "data": {
+    "kind": "embedding",
+    "name": "Token embedding",
+    "params": {
+     "vocab": 50257,
+     "dim": 192
+    }
+   }
+  },
+  {
+   "id": "join",
+   "type": "layer",
+   "position": {
+    "x": 1920,
+    "y": 210
+   },
+   "data": {
+    "kind": "concat",
+    "name": "Join: image, then text",
+    "params": {
+     "dim": 1
+    }
+   }
+  },
+  {
+   "id": "pos",
+   "type": "layer",
+   "position": {
+    "x": 2240,
+    "y": 210
+   },
+   "data": {
+    "kind": "positional",
+    "name": "Positions",
+    "params": {}
+   }
+  },
+  {
+   "id": "lm",
+   "type": "layer",
+   "position": {
+    "x": 2560,
+    "y": 210
+   },
+   "data": {
+    "kind": "transformer",
+    "name": "Phi-4 language model",
+    "params": {
+     "heads": 6,
+     "repeat": 2,
+     "causal": "yes"
+    }
+   }
+  },
+  {
+   "id": "norm",
+   "type": "layer",
+   "position": {
+    "x": 2880,
+    "y": 210
+   },
+   "data": {
+    "kind": "layernorm",
+    "name": "RMSNorm",
+    "params": {}
+   }
+  },
+  {
+   "id": "head",
+   "type": "layer",
+   "position": {
+    "x": 3200,
+    "y": 210
+   },
+   "data": {
+    "kind": "lm_head",
+    "name": "LM head",
+    "params": {
+     "vocab": 50257
+    }
+   }
+  },
+  {
+   "id": "loss",
+   "type": "layer",
+   "position": {
+    "x": 3520,
+    "y": 210
+   },
+   "data": {
+    "kind": "cross_entropy",
+    "name": "Loss",
+    "params": {}
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 640
+   },
+   "style": {
+    "width": "620px"
+   },
+   "data": {
+    "text": "**Phi-4-reasoning-vision-15B** (Microsoft, March 2026: the newest Phi; no Phi-5 yet). A small VLM that reads screens, documents and charts, and thinks longer only when needed.\n\n- **Vision**: SigLIP-2, 27 blocks, width 1,152, 16×16 patches, **up to 3,600 patches** (dynamic resolution keeps small text readable).\n- **Projector**: Linear 1,152 → 5,120, GELU, Linear 5,120 → 5,120 (**mid-fusion**).\n- **Language model**: Phi-4, 40 blocks, 40 heads with 10 key-value heads, FFN 17,920; vocabulary 100,352; context 16,384.\n- Image tokens look at each other in both directions; text stays causal.\n\n**Training** (one epoch each): projector only (1.4B tokens) → everything (188.5B tokens) → long context, many images and safety (12B tokens).\n\nSources: [paper](https://arxiv.org/abs/2603.03975) · [model card](https://huggingface.co/microsoft/Phi-4-reasoning-vision-15B)",
+    "html": "<p><strong>Phi-4-reasoning-vision-15B</strong> (Microsoft, March 2026: the newest Phi; no Phi-5 yet). A small VLM that reads screens, documents and charts, and thinks longer only when needed.</p>\n\n<ul>\n<li><strong>Vision</strong>: SigLIP-2, 27 blocks, width 1,152, 16×16 patches, <strong>up to 3,600 patches</strong> (dynamic resolution keeps small text readable).</li>\n<li><strong>Projector</strong>: Linear 1,152 → 5,120, GELU, Linear 5,120 → 5,120 (<strong>mid-fusion</strong>).</li>\n<li><strong>Language model</strong>: Phi-4, 40 blocks, 40 heads with 10 key-value heads, FFN 17,920; vocabulary 100,352; context 16,384.</li>\n<li>Image tokens look at each other in both directions; text stays causal.</li>\n</ul>\n\n<p><strong>Training</strong> (one epoch each): projector only (1.4B tokens) → everything (188.5B tokens) → long context, many images and safety (12B tokens).</p>\n\n<p>Sources: <a href=\"https://arxiv.org/abs/2603.03975\">paper</a> · <a href=\"https://huggingface.co/microsoft/Phi-4-reasoning-vision-15B\">model card</a></p>\n",
+    "color": "yellow"
+   }
+  },
+  {
+   "id": "same",
+   "type": "note",
+   "position": {
+    "x": 680,
+    "y": 640
+   },
+   "style": {
+    "width": "420px"
+   },
+   "data": {
+    "text": "Same plan as **4 · Vision-Language Model**: encoder → projector → join → language model. Phi’s difference is mostly **data quality**: filtered, corrected and added training examples.",
+    "html": "<p>Same plan as <strong>4 · Vision-Language Model</strong>: encoder → projector → join → language model. Phi’s difference is mostly <strong>data quality</strong>: filtered, corrected and added training examples.</p>\n",
+    "color": "blue"
+   }
+  }
+ ],
+ "edges": [
+  {
+   "id": "e0",
+   "source": "img",
+   "target": "patch"
+  },
+  {
+   "id": "e1",
+   "source": "patch",
+   "target": "venc"
+  },
+  {
+   "id": "e2",
+   "source": "venc",
+   "target": "p1"
+  },
+  {
+   "id": "e3",
+   "source": "p1",
+   "target": "act"
+  },
+  {
+   "id": "e4",
+   "source": "act",
+   "target": "p2"
+  },
+  {
+   "id": "e5",
+   "source": "p2",
+   "target": "join"
+  },
+  {
+   "id": "e6",
+   "source": "text",
+   "target": "tok"
+  },
+  {
+   "id": "e7",
+   "source": "tok",
+   "target": "emb"
+  },
+  {
+   "id": "e8",
+   "source": "emb",
+   "target": "join"
+  },
+  {
+   "id": "e9",
+   "source": "join",
+   "target": "pos"
+  },
+  {
+   "id": "e10",
+   "source": "pos",
+   "target": "lm"
+  },
+  {
+   "id": "e11",
+   "source": "lm",
+   "target": "norm"
+  },
+  {
+   "id": "e12",
+   "source": "norm",
+   "target": "head"
+  },
+  {
+   "id": "e13",
+   "source": "head",
+   "target": "loss"
+  }
+ ]
+}

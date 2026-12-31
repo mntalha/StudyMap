@@ -1,0 +1,38 @@
+{
+ "nodes": [
+  {
+   "id": "notebook",
+   "type": "html",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "style": {
+    "width": "900px",
+    "height": "640px"
+   },
+   "data": {
+    "url": "/files/edge-vlm-robot/3-robot-world-and-data/02_robot_world_and_dataset.html",
+    "name": "02_robot_world_and_dataset.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 940,
+    "y": 0
+   },
+   "style": {
+    "width": "420px"
+   },
+   "data": {
+    "text": "**3 · Robot world and data**\n\nA simulator, and imitation data from it.",
+    "html": "<p><strong>3 · Robot world and data</strong></p>\n\n<p>A simulator, and imitation data from it.</p>\n",
+    "color": "yellow"
+   }
+  }
+ ],
+ "edges": []
+}

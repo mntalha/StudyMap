@@ -1,0 +1,240 @@
+{
+ "nodes": [
+  {
+   "id": "text",
+   "type": "layer",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "data": {
+    "kind": "text",
+    "name": "Text",
+    "params": {},
+    "sample": "The cat sat on the"
+   }
+  },
+  {
+   "id": "tok",
+   "type": "layer",
+   "position": {
+    "x": 320,
+    "y": 0
+   },
+   "data": {
+    "kind": "tokens",
+    "name": "Tokenizer",
+    "params": {}
+   }
+  },
+  {
+   "id": "emb",
+   "type": "layer",
+   "position": {
+    "x": 640,
+    "y": 0
+   },
+   "data": {
+    "kind": "embedding",
+    "name": "Token embedding",
+    "params": {
+     "vocab": 50257,
+     "dim": 768
+    }
+   }
+  },
+  {
+   "id": "pos",
+   "type": "layer",
+   "position": {
+    "x": 960,
+    "y": 0
+   },
+   "data": {
+    "kind": "positional",
+    "name": "Positional encoding",
+    "params": {}
+   }
+  },
+  {
+   "id": "block",
+   "type": "layer",
+   "position": {
+    "x": 1280,
+    "y": 0
+   },
+   "data": {
+    "kind": "transformer",
+    "name": "Transformer block",
+    "params": {
+     "heads": 12,
+     "mlp_ratio": 4,
+     "repeat": 12,
+     "causal": "yes"
+    }
+   }
+  },
+  {
+   "id": "norm",
+   "type": "layer",
+   "position": {
+    "x": 1600,
+    "y": 0
+   },
+   "data": {
+    "kind": "layernorm",
+    "name": "LayerNorm",
+    "params": {}
+   }
+  },
+  {
+   "id": "head",
+   "type": "layer",
+   "position": {
+    "x": 1920,
+    "y": 0
+   },
+   "data": {
+    "kind": "lm_head",
+    "name": "LM head",
+    "params": {
+     "vocab": 50257
+    }
+   }
+  },
+  {
+   "id": "loss",
+   "type": "layer",
+   "position": {
+    "x": 2240,
+    "y": 0
+   },
+   "data": {
+    "kind": "cross_entropy",
+    "name": "Loss",
+    "params": {}
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 320
+   },
+   "data": {
+    "text": "**From a sentence to the next word** (GPT-2, trained)\n\n1. **Text → Tokenizer**: the sentence becomes pieces, each with an id.\n2. **Embedding**: each id picks its vector (768 numbers).\n3. **Positions**: added, so the order is known.\n4. **Transformer block ×12**: attention looks at *earlier* tokens; the feed-forward works on each token alone; skips keep the input.\n5. **LM head**: a score for every word → the next word.\n6. **Loss**: −log(chance of the right next word) at every position. **Backward** sends its gradient back through every block.\n\n**From my earlier notes**\n\n- **Training**: the loss takes the LM head's **logits**; softmax happens inside cross-entropy. The targets are the input shifted left by one:\n$$\\mathcal{L} = -\\frac1T\\sum_t \\log p(x_{t+1}\\mid x_{\\le t})$$\n- **Inference**: softmax on the last position's logits, then sample the next token.\n- **Weight tying**: GPT-2 reuses the token embedding ($50257\\times768$) as the LM head's weights, which saves about 38M parameters.\n",
+    "html": "<p><strong>From a sentence to the next word</strong> (GPT-2, trained)</p>\n\n<ol>\n<li><strong>Text → Tokenizer</strong>: the sentence becomes pieces, each with an id.</li>\n<li><strong>Embedding</strong>: each id picks its vector (768 numbers).</li>\n<li><strong>Positions</strong>: added, so the order is known.</li>\n<li><strong>Transformer block ×12</strong>: attention looks at <em>earlier</em> tokens; the feed-forward works on each token alone; skips keep the input.</li>\n<li><strong>LM head</strong>: a score for every word → the next word.</li>\n<li><strong>Loss</strong>: −log(chance of the right next word) at every position. <strong>Backward</strong> sends its gradient back through every block.</li>\n</ol>\n\n<p><strong>From my earlier notes</strong></p>\n\n<ul>\n<li><strong>Training</strong>: the loss takes the LM head's <strong>logits</strong>; softmax happens inside cross-entropy. The targets are the input shifted left by one:</li>\n</ul>\n\n<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"block\"><mrow><mi>&#x02112;</mi><mo>&#x0003D;</mo><mo>&#x02212;</mo><mfrac><mn>1</mn><mi>T</mi></mfrac><munder><mo>&#x02211;</mo><mi>t</mi></munder><mi>log</mi><mi>p</mi><mo stretchy=\"false\">&#x00028;</mo><msub><mi>x</mi><mrow><mi>t</mi><mo>&#x0002B;</mo><mn>1</mn></mrow></msub><mo>&#x02223;</mo><msub><mi>x</mi><mrow><mo>&#x02264;</mo><mi>t</mi></mrow></msub><mo stretchy=\"false\">&#x00029;</mo></mrow></math>\n\n<ul>\n<li><strong>Inference</strong>: softmax on the last position's logits, then sample the next token.</li>\n<li><strong>Weight tying</strong>: GPT-2 reuses the token embedding (<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mn>50257</mn><mo>&#x000D7;</mo><mn>768</mn></mrow></math>) as the LM head's weights, which saves about 38M parameters.</li>\n</ul>\n",
+    "color": "yellow"
+   },
+   "style": {
+    "width": "520px"
+   }
+  },
+  {
+   "id": "steps",
+   "type": "html",
+   "position": {
+    "x": 580,
+    "y": 320
+   },
+   "data": {
+    "url": "/files/transformer/transformer_steps.html",
+    "name": "transformer_steps.html",
+    "kind": "html"
+   },
+   "style": {
+    "width": "900px",
+    "height": "600px"
+   }
+  },
+  {
+   "id": "gen",
+   "type": "frame",
+   "position": {
+    "x": 1690,
+    "y": 330
+   },
+   "data": {
+    "name": "Generation and the KV cache",
+    "repeat": ""
+   },
+   "style": {
+    "width": "330px",
+    "height": "190px"
+   },
+   "zIndex": -1
+  },
+  {
+   "id": "gen-note",
+   "type": "note",
+   "position": {
+    "x": 10,
+    "y": 40
+   },
+   "data": {
+    "text": "Making text one token at a time, keeping each token’s keys and values (the KV cache).",
+    "html": "<p>Making text one token at a time, keeping each token’s keys and values (the KV cache).</p>\n",
+    "color": "blue"
+   },
+   "parentNode": "gen",
+   "style": {
+    "width": "302px"
+   }
+  },
+  {
+   "id": "nmy78gtc71",
+   "type": "frame",
+   "position": {
+    "x": 1560,
+    "y": 550
+   },
+   "data": {
+    "name": "Frame",
+    "repeat": ""
+   },
+   "style": {
+    "width": "620px",
+    "height": "320px"
+   },
+   "zIndex": -1
+  }
+ ],
+ "edges": [
+  {
+   "id": "e0",
+   "source": "text",
+   "target": "tok"
+  },
+  {
+   "id": "e1",
+   "source": "tok",
+   "target": "emb"
+  },
+  {
+   "id": "e2",
+   "source": "emb",
+   "target": "pos"
+  },
+  {
+   "id": "e3",
+   "source": "pos",
+   "target": "block"
+  },
+  {
+   "id": "e4",
+   "source": "block",
+   "target": "norm"
+  },
+  {
+   "id": "e5",
+   "source": "norm",
+   "target": "head"
+  },
+  {
+   "id": "e6",
+   "source": "head",
+   "target": "loss"
+  }
+ ]
+}

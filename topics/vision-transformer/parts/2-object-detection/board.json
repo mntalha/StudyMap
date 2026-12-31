@@ -1,0 +1,255 @@
+{
+ "nodes": [
+  {
+   "id": "img",
+   "type": "layer",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "data": {
+    "kind": "image",
+    "name": "Image",
+    "params": {}
+   }
+  },
+  {
+   "id": "patch",
+   "type": "layer",
+   "position": {
+    "x": 320,
+    "y": 0
+   },
+   "data": {
+    "kind": "patch_embed",
+    "name": "Patch embedding",
+    "params": {
+     "patch": 16,
+     "dim": 64
+    }
+   }
+  },
+  {
+   "id": "queries",
+   "type": "layer",
+   "position": {
+    "x": 640,
+    "y": 0
+   },
+   "data": {
+    "kind": "det_tokens",
+    "name": "Object queries",
+    "params": {
+     "count": 3
+    }
+   }
+  },
+  {
+   "id": "pos",
+   "type": "layer",
+   "position": {
+    "x": 960,
+    "y": 0
+   },
+   "data": {
+    "kind": "positional",
+    "name": "Positional encoding",
+    "params": {}
+   }
+  },
+  {
+   "id": "enc",
+   "type": "layer",
+   "position": {
+    "x": 1280,
+    "y": 0
+   },
+   "data": {
+    "kind": "transformer",
+    "name": "Transformer block",
+    "params": {
+     "heads": 4,
+     "mlp_ratio": 4,
+     "repeat": 2,
+     "causal": "no"
+    }
+   }
+  },
+  {
+   "id": "take",
+   "type": "layer",
+   "position": {
+    "x": 1600,
+    "y": 0
+   },
+   "data": {
+    "kind": "take_last",
+    "name": "Take the queries",
+    "params": {
+     "count": 3
+    }
+   }
+  },
+  {
+   "id": "cls",
+   "type": "layer",
+   "position": {
+    "x": 1920,
+    "y": -160
+   },
+   "data": {
+    "kind": "linear",
+    "name": "Class head",
+    "params": {
+     "out_features": 3
+    }
+   }
+  },
+  {
+   "id": "box",
+   "type": "layer",
+   "position": {
+    "x": 1920,
+    "y": 160
+   },
+   "data": {
+    "kind": "linear",
+    "name": "Box head",
+    "params": {
+     "out_features": 4
+    }
+   }
+  },
+  {
+   "id": "squash",
+   "type": "layer",
+   "position": {
+    "x": 2240,
+    "y": 160
+   },
+   "data": {
+    "kind": "sigmoid",
+    "name": "Sigmoid",
+    "params": {}
+   }
+  },
+  {
+   "id": "loss",
+   "type": "layer",
+   "position": {
+    "x": 2560,
+    "y": 0
+   },
+   "data": {
+    "kind": "detection_loss",
+    "name": "Detection loss",
+    "params": {
+     "targets": "0: 0.25 0.55 0.48 0.88; 0: 0.76 0.41 0.46 0.73"
+    }
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 440
+   },
+   "style": {
+    "width": "560px"
+   },
+   "data": {
+    "text": "**Object detection** (DETR-style, small random weights)\n\n1. Patches as before, plus **3 object queries**: learned tokens, each looking for one object.\n2. After the blocks, each query gives **class scores** (cat, remote, *no object*) and a **box** (center x, center y, width, height, 0…1).\n3. **Matching**: try every pairing of queries with the real objects; keep the cheapest (unlikely class + far box).\n4. **Loss** = class loss (unmatched → “no object”) + 5 × box distance (L1).\n\nThe targets are the two cats of the sample photo. *vision-transformer-step-by-step* does the same with 2 queries on 8×8 shapes.",
+    "html": "<p><strong>Object detection</strong> (DETR-style, small random weights)</p>\n\n<ol>\n<li>Patches as before, plus <strong>3 object queries</strong>: learned tokens, each looking for one object.</li>\n<li>After the blocks, each query gives <strong>class scores</strong> (cat, remote, <em>no object</em>) and a <strong>box</strong> (center x, center y, width, height, 0…1).</li>\n<li><strong>Matching</strong>: try every pairing of queries with the real objects; keep the cheapest (unlikely class + far box).</li>\n<li><strong>Loss</strong> = class loss (unmatched → “no object”) + 5 × box distance (L1).</li>\n</ol>\n\n<p>The targets are the two cats of the sample photo. <em>vision-transformer-step-by-step</em> does the same with 2 queries on 8×8 shapes.</p>\n",
+    "color": "yellow"
+   }
+  },
+  {
+   "id": "training",
+   "type": "html",
+   "position": {
+    "x": 620,
+    "y": 440
+   },
+   "style": {
+    "width": "900px",
+    "height": "620px"
+   },
+   "data": {
+    "url": "/files/vision-transformer/vit_training.html",
+    "name": "vit_training.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "predictions",
+   "type": "image",
+   "position": {
+    "x": 0,
+    "y": 880
+   },
+   "style": {
+    "width": "520px",
+    "height": "340px"
+   },
+   "data": {
+    "url": "/files/vision-transformer/predictions.png",
+    "name": "predictions.png",
+    "kind": "image"
+   },
+   "zIndex": -2
+  }
+ ],
+ "edges": [
+  {
+   "id": "e0",
+   "source": "img",
+   "target": "patch"
+  },
+  {
+   "id": "e1",
+   "source": "patch",
+   "target": "queries"
+  },
+  {
+   "id": "e2",
+   "source": "queries",
+   "target": "pos"
+  },
+  {
+   "id": "e3",
+   "source": "pos",
+   "target": "enc"
+  },
+  {
+   "id": "e4",
+   "source": "enc",
+   "target": "take"
+  },
+  {
+   "id": "e5",
+   "source": "take",
+   "target": "cls"
+  },
+  {
+   "id": "e6",
+   "source": "cls",
+   "target": "loss"
+  },
+  {
+   "id": "e7",
+   "source": "take",
+   "target": "box"
+  },
+  {
+   "id": "e8",
+   "source": "box",
+   "target": "squash"
+  },
+  {
+   "id": "e9",
+   "source": "squash",
+   "target": "loss"
+  }
+ ]
+}

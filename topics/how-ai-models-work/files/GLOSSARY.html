@@ -1,0 +1,403 @@
+<!doctype html><html><head><meta charset="utf-8"><title>GLOSSARY</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><p># Glossary</p>
+
+<p>Every term in this course, in plain words, alphabetical. The number in brackets is the chapter that explains it.</p>
+
+<table>
+<thead>
+<tr>
+  <th>Term</th>
+  <th>Plain meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>Activation</strong></td>
+  <td>The numbers inside the model while it processes text; the internal vectors. [05]</td>
+</tr>
+<tr>
+  <td><strong>Activation probe</strong></td>
+  <td>A tiny classifier that reads activations to detect something (e.g. "this request is harmful"). Very cheap. [05]</td>
+</tr>
+<tr>
+  <td><strong>Agent</strong></td>
+  <td>A model in a loop with tools: decide → act → observe → repeat until done. [07]</td>
+</tr>
+<tr>
+  <td><strong>Alignment</strong></td>
+  <td>Making a model's behaviour match intended values (helpful, honest, harmless). [04]</td>
+</tr>
+<tr>
+  <td><strong>Alignment tax</strong></td>
+  <td>Capability lost when training for safety/behaviour. [04]</td>
+</tr>
+<tr>
+  <td><strong>Annealing / mid-training</strong></td>
+  <td>A late phase of pre-training on extra-high-quality data (and long documents) to boost skills. [03, 11]</td>
+</tr>
+<tr>
+  <td><strong>Attention</strong></td>
+  <td>The step where each token collects information from earlier tokens, weighted by relevance. [02]</td>
+</tr>
+<tr>
+  <td><strong>Attention head</strong></td>
+  <td>One independent attention computation; models run many in parallel. [02]</td>
+</tr>
+<tr>
+  <td><strong>Base model</strong></td>
+  <td>The model after pre-training only: a document completer, not an assistant. [03]</td>
+</tr>
+<tr>
+  <td><strong>Batching</strong></td>
+  <td>Processing many users' requests together in one pass. [08]</td>
+</tr>
+<tr>
+  <td><strong>Best-of-n</strong></td>
+  <td>Sample n answers, keep the one a reward model scores highest. [04]</td>
+</tr>
+<tr>
+  <td><strong>BPE (byte-pair encoding)</strong></td>
+  <td>How tokenizers are learned: repeatedly merge the most frequent pair of symbols. [01]</td>
+</tr>
+<tr>
+  <td><strong>Causal mask</strong></td>
+  <td>Blocks tokens from looking at future tokens. [02]</td>
+</tr>
+<tr>
+  <td><strong>Chat template</strong></td>
+  <td>How a conversation is laid out as one token sequence with role markers. [01]</td>
+</tr>
+<tr>
+  <td><strong>Classifier (safety)</strong></td>
+  <td>A separate model that flags harmful input/output, and can block it. [05]</td>
+</tr>
+<tr>
+  <td><strong>CLIP / SigLIP</strong></td>
+  <td>Training an image encoder by matching images with their captions. [06]</td>
+</tr>
+<tr>
+  <td><strong>Compaction</strong></td>
+  <td>Summarising old parts of an agent's context to free space. [07]</td>
+</tr>
+<tr>
+  <td><strong>Constitution</strong></td>
+  <td>Anthropic's written principles for Claude's values; used to guide training and classifiers. [04, 05]</td>
+</tr>
+<tr>
+  <td><strong>Constitutional AI (CAI)</strong></td>
+  <td>Anthropic's method: the model critiques and revises its answers and an AI judge ranks answers using the constitution. [04]</td>
+</tr>
+<tr>
+  <td><strong>Constitutional Classifiers</strong></td>
+  <td>Anthropic's safety classifiers trained on synthetic data generated from a constitution. [05]</td>
+</tr>
+<tr>
+  <td><strong>Context window</strong></td>
+  <td>The maximum number of tokens the model can see at once. [01, 08]</td>
+</tr>
+<tr>
+  <td><strong>Continuous batching</strong></td>
+  <td>Serving trick: users join and leave the shared batch at every decoding step. [08]</td>
+</tr>
+<tr>
+  <td><strong>Contrastive learning</strong></td>
+  <td>Pull matching pairs together, push non-matching pairs apart. [06]</td>
+</tr>
+<tr>
+  <td><strong>Cross-entropy loss</strong></td>
+  <td>The training error: −log(probability given to the right next token). [03]</td>
+</tr>
+<tr>
+  <td><strong>Curriculum</strong></td>
+  <td>Ordering training tasks from easy to hard, so learning (especially RL) gets a signal from the start. [04, 11]</td>
+</tr>
+<tr>
+  <td><strong>Decode</strong></td>
+  <td>The token-by-token writing phase. [08]</td>
+</tr>
+<tr>
+  <td><strong>Deduplication</strong></td>
+  <td>Removing repeated documents from training data. [03]</td>
+</tr>
+<tr>
+  <td><strong>Distillation</strong></td>
+  <td>Training a smaller model to imitate a bigger model's outputs. [11]</td>
+</tr>
+<tr>
+  <td><strong>DPO</strong></td>
+  <td>Preference training directly on (chosen, rejected) pairs, without a separate reward model. [04]</td>
+</tr>
+<tr>
+  <td><strong>Embedding</strong></td>
+  <td>The vector that represents a token (or an image patch, or a whole document for search). [01, 07]</td>
+</tr>
+<tr>
+  <td><strong>Exchange classifier</strong></td>
+  <td>A safety classifier that reads the prompt and the response together. [05]</td>
+</tr>
+<tr>
+  <td><strong>Fallback model</strong></td>
+  <td>A model that answers instead when a classifier blocks the main one. [05]</td>
+</tr>
+<tr>
+  <td><strong>Feed-forward network (FFN)</strong></td>
+  <td>The per-token two-layer network inside each block; stores much of the knowledge. [02]</td>
+</tr>
+<tr>
+  <td><strong>Fine-tuning</strong></td>
+  <td>Further training of an already trained model on specific data. [04]</td>
+</tr>
+<tr>
+  <td><strong>GQA (grouped-query attention)</strong></td>
+  <td>Several query heads share one key/value head, which shrinks the KV cache. [02]</td>
+</tr>
+<tr>
+  <td><strong>GRPO</strong></td>
+  <td>RL method: sample a group of answers, reward them, push up the above-average ones. [04]</td>
+</tr>
+<tr>
+  <td><strong>Hallucination</strong></td>
+  <td>Confident but false output; the model produced plausible text that isn't true. [09]</td>
+</tr>
+<tr>
+  <td><strong>Harness</strong></td>
+  <td>The ordinary program around the model that runs tools, manages context and enforces permissions. [07]</td>
+</tr>
+<tr>
+  <td><strong>Helpful-only model</strong></td>
+  <td>A model trained to answer everything, without safety training; used internally for testing. [04]</td>
+</tr>
+<tr>
+  <td><strong>Induction head</strong></td>
+  <td>An attention head that continues a repeated pattern by copying what followed it last time. [02]</td>
+</tr>
+<tr>
+  <td><strong>Inference</strong></td>
+  <td>Running a trained model to get outputs (as opposed to training it). [08]</td>
+</tr>
+<tr>
+  <td><strong>Interpretability</strong></td>
+  <td>Research into what a model's internal activations and weights actually compute. [03, 05]</td>
+</tr>
+<tr>
+  <td><strong>Jailbreak</strong></td>
+  <td>A prompt crafted to get around a model's safety behaviour. [05]</td>
+</tr>
+<tr>
+  <td><strong>Knowledge cutoff</strong></td>
+  <td>The date after which the model has no training data. [03]</td>
+</tr>
+<tr>
+  <td><strong>KV cache</strong></td>
+  <td>Stored keys/values of earlier tokens, so they aren't recomputed at every step. [02, 08]</td>
+</tr>
+<tr>
+  <td><strong>Load balancing (MoE)</strong></td>
+  <td>An extra training rule that stops the router from overusing a few favourite experts. [02]</td>
+</tr>
+<tr>
+  <td><strong>Logits</strong></td>
+  <td>Raw scores for every possible next token; softmax turns them into probabilities. [02]</td>
+</tr>
+<tr>
+  <td><strong>Loss masking</strong></td>
+  <td>Training only on some tokens (e.g. only the assistant's words). [04]</td>
+</tr>
+<tr>
+  <td><strong>MCP (Model Context Protocol)</strong></td>
+  <td>Open standard for connecting tools to AI agents. [07]</td>
+</tr>
+<tr>
+  <td><strong>MLA (multi-head latent attention)</strong></td>
+  <td>DeepSeek's compressed KV cache design. [02]</td>
+</tr>
+<tr>
+  <td><strong>Model Spec</strong></td>
+  <td>OpenAI's public document describing how its models should behave (comparable to Anthropic's constitution). [11]</td>
+</tr>
+<tr>
+  <td><strong>MoE (mixture of experts)</strong></td>
+  <td>Many FFN "experts" plus a router that picks a few per token. [02]</td>
+</tr>
+<tr>
+  <td><strong>Over-refusal</strong></td>
+  <td>Refusing harmless requests. [04, 05]</td>
+</tr>
+<tr>
+  <td><strong>Over-training</strong></td>
+  <td>Training on far more tokens than "compute-optimal", so a smaller model reaches high quality and is cheaper to serve. [03, 11]</td>
+</tr>
+<tr>
+  <td><strong>Paged attention</strong></td>
+  <td>Managing KV-cache memory in fixed-size pages so many conversations fit in GPU memory (vLLM). [08]</td>
+</tr>
+<tr>
+  <td><strong>Parameters / weights</strong></td>
+  <td>The learned numbers in the model. [02]</td>
+</tr>
+<tr>
+  <td><strong>Patch</strong></td>
+  <td>A small square of an image, treated like a token. [06]</td>
+</tr>
+<tr>
+  <td><strong>Perplexity</strong></td>
+  <td>e^loss; roughly how many choices the model is torn between. [03]</td>
+</tr>
+<tr>
+  <td><strong>Pre-training</strong></td>
+  <td>Training on huge text to predict the next token. [03]</td>
+</tr>
+<tr>
+  <td><strong>Prefill</strong></td>
+  <td>Processing the whole prompt in one parallel pass. [08]</td>
+</tr>
+<tr>
+  <td><strong>Prefill attack</strong></td>
+  <td>Writing the start of the assistant's answer to steer it past a refusal. [05]</td>
+</tr>
+<tr>
+  <td><strong>Projector</strong></td>
+  <td>Small network mapping image vectors into the LLM's embedding space. [06]</td>
+</tr>
+<tr>
+  <td><strong>Prompt caching</strong></td>
+  <td>Reusing the KV cache of a repeated prompt prefix. [08]</td>
+</tr>
+<tr>
+  <td><strong>Prompt injection</strong></td>
+  <td>Instructions hidden in data (files, web pages) that try to hijack an agent. [05, 07]</td>
+</tr>
+<tr>
+  <td><strong>Quantization</strong></td>
+  <td>Storing weights with fewer bits (8, 4) to save memory and speed up serving. [08]</td>
+</tr>
+<tr>
+  <td><strong>RAG</strong></td>
+  <td>Retrieval-augmented generation: search documents, paste the best into the prompt. [07]</td>
+</tr>
+<tr>
+  <td><strong>Reasoning / thinking model</strong></td>
+  <td>A model trained (with RL) to write hidden reasoning before answering. [04]</td>
+</tr>
+<tr>
+  <td><strong>Red-teaming</strong></td>
+  <td>Deliberately attacking a model to find failures. [05]</td>
+</tr>
+<tr>
+  <td><strong>Residual stream</strong></td>
+  <td>The running vector per token that every block adds to. [02]</td>
+</tr>
+<tr>
+  <td><strong>Reward hacking</strong></td>
+  <td>The model exploiting loopholes in the reward/checker instead of doing the task. [04]</td>
+</tr>
+<tr>
+  <td><strong>Reward model</strong></td>
+  <td>A model that scores answers, trained on human/AI preferences. [04]</td>
+</tr>
+<tr>
+  <td><strong>RLHF / RLAIF</strong></td>
+  <td>Reinforcement learning from human / AI feedback. [04]</td>
+</tr>
+<tr>
+  <td><strong>RLVR</strong></td>
+  <td>RL with verifiable rewards (tests, answer keys, rule checks). [04]</td>
+</tr>
+<tr>
+  <td><strong>RMSNorm</strong></td>
+  <td>Rescales each vector to a standard size; keeps training stable. [02]</td>
+</tr>
+<tr>
+  <td><strong>RoPE</strong></td>
+  <td>Rotary position embedding: rotates queries/keys by position so attention knows order. [02]</td>
+</tr>
+<tr>
+  <td><strong>RoPE scaling (e.g. YaRN)</strong></td>
+  <td>Adjusting RoPE's angles so a model works on longer contexts than it was first trained on. [02]</td>
+</tr>
+<tr>
+  <td><strong>RSP (Responsible Scaling Policy)</strong></td>
+  <td>Anthropic's framework for testing dangerous capabilities and requiring safeguards. [05]</td>
+</tr>
+<tr>
+  <td><strong>Sampling / temperature / top-p</strong></td>
+  <td>How the next token is chosen from the probabilities. [03]</td>
+</tr>
+<tr>
+  <td><strong>Scaling laws</strong></td>
+  <td>Loss improves predictably with more parameters, data and compute. [03]</td>
+</tr>
+<tr>
+  <td><strong>SFT</strong></td>
+  <td>Supervised fine-tuning on example conversations. [04]</td>
+</tr>
+<tr>
+  <td><strong>Snapshot / checkpoint</strong></td>
+  <td>A saved copy of the model at some point during training. [03]</td>
+</tr>
+<tr>
+  <td><strong>Special tokens</strong></td>
+  <td>Tokens for structure: roles, end of text, images, tool calls. [01]</td>
+</tr>
+<tr>
+  <td><strong>Speculative decoding</strong></td>
+  <td>A small model drafts tokens; the big model verifies several at once. [08]</td>
+</tr>
+<tr>
+  <td><strong>Sub-agent</strong></td>
+  <td>A helper agent with its own clean context for a sub-task. [07]</td>
+</tr>
+<tr>
+  <td><strong>SwiGLU</strong></td>
+  <td>The FFN variant used by most modern LLMs. [02]</td>
+</tr>
+<tr>
+  <td><strong>Sycophancy</strong></td>
+  <td>Telling users what they want to hear (flattery, agreeing with mistakes) instead of the truth. [04, 11]</td>
+</tr>
+<tr>
+  <td><strong>System card</strong></td>
+  <td>A lab's public report on a model's training, safety tests and capabilities. [09]</td>
+</tr>
+<tr>
+  <td><strong>System prompt</strong></td>
+  <td>Instructions from the app/operator placed before the conversation. [01, 05]</td>
+</tr>
+<tr>
+  <td><strong>Time to first token (TTFT)</strong></td>
+  <td>The wait before the first word appears; mostly prefill time. [08]</td>
+</tr>
+<tr>
+  <td><strong>Token</strong></td>
+  <td>A piece of text (word or sub-word) that the model reads and writes. [01]</td>
+</tr>
+<tr>
+  <td><strong>Tool call / tool use</strong></td>
+  <td>The model writing a structured request for the harness to run a function. [07]</td>
+</tr>
+<tr>
+  <td><strong>Transformer block (layer)</strong></td>
+  <td>Attention + FFN with norms and residual connections; models stack many. [02]</td>
+</tr>
+<tr>
+  <td><strong>ViT (vision transformer)</strong></td>
+  <td>A transformer that processes image patches. [06]</td>
+</tr>
+<tr>
+  <td><strong>Zero-shot</strong></td>
+  <td>Doing a task without task-specific training examples. [06]</td>
+</tr>
+</tbody>
+</table>
+</main></body></html>

@@ -1,0 +1,331 @@
+<!doctype html><html><head><meta charset="utf-8"><title>08 · Visual SLAM: build VO from scratch, then run NVIDIA cuVSLAM (and break it with low light)</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><div class="cell"><h1>08 · Visual SLAM: build VO from scratch, then run NVIDIA cuVSLAM (and break it with low light)</h1>
+
+<p><strong>JD mapping:</strong> <em>"Hands-on experience with NVIDIA Robotics libraries such as Isaac ROS and <strong>cuVSLAM</strong>"</em>, <em>"deploying robotics autonomy stacks, and sim-to-real validation workflows"</em>, <em>"camera ... pipelines"</em>.</p>
+
+<h2>Concepts in one page</h2>
+
+<ul>
+<li><strong>VO</strong> (visual odometry) estimates incremental camera motion and drifts without bound. <strong>VIO</strong> fuses an IMU for scale (mono), gravity direction, and robustness to fast motion and blur. <strong>SLAM</strong> adds a map, <strong>loop closure</strong> and <strong>relocalization</strong>, which bounds drift when you revisit places.</li>
+<li><strong>Front-end:</strong> detect and track features (or direct pixel alignment), reject outliers (RANSAC). <strong>Back-end:</strong> optimize poses and landmarks: bundle adjustment (BA) over a sliding window of keyframes, plus pose-graph optimization after loop closures.</li>
+<li><strong>Stereo vs mono:</strong> stereo gives metric scale from the baseline. Mono has scale ambiguity (fixed by an IMU or depth).</li>
+<li><strong>Failure modes customers hit:</strong> low texture (white walls), <strong>low light (noise kills corners)</strong>, motion blur (long exposures in the dark), rolling shutter, auto-exposure jumps, dynamic objects (people, forklifts), IR projector patterns from depth cameras, bad timestamps and extrinsics (notebook 06).</li>
+<li><strong>Metrics:</strong> <strong>ATE</strong> (absolute trajectory error, after rigid/similarity alignment, which measures global consistency) and <strong>RPE</strong> (relative pose error over a fixed distance or time, which measures local drift). Also report <strong>tracking-loss rate</strong> and <strong>compute per frame</strong>.</li>
+</ul>
+
+<p><strong>cuVSLAM</strong> is NVIDIA's CUDA-accelerated VO/SLAM library (paper: <em>Korovko et al., "cuVSLAM: CUDA accelerated visual odometry and mapping", arXiv:2506.04359</em>). Modes: Mono, RGB-D, Multicamera (stereo pairs, up to 32 cameras), Stereo-Inertial, and an experimental Multisensor mode (v17). SLAM adds loop closure (LSI or <strong>VPR</strong> place recognition) and map save/load/localize. It is open source since v15 (<code>github.com/nvidia-isaac/cuVSLAM</code>, NVIDIA Community License). Python bindings: <strong>PyCuVSLAM</strong>. It powers Isaac ROS <code>isaac_ros_cuvslam</code> and Isaac Perceptor. <strong>nvblox</strong> consumes its poses and builds GPU TSDF/ESDF maps for navigation.</p>
+</div>
+<div class="cell"><pre><code>import sys, math, time
+sys.path.insert(0, &quot;.&quot;)
+from common import *
+import numpy as np
+import cv2
+import matplotlib.pyplot as plt
+
+banner(&quot;08 - Visual SLAM + cuVSLAM&quot;, [&quot;cuVSLAM&quot;, &quot;sim-to-real validation&quot;, &quot;sensor pipelines&quot;])
+rng = np.random.default_rng(0)</code></pre></div>
+<div class="cell"><h2>Part A · Stereo VO from scratch on a synthetic world</h2>
+
+<p>A loop through a room with textured walls (3D landmarks). We know the ground-truth pose of every frame, so we can measure exactly how VO degrades when <strong>fewer features are detected, pixel noise grows and wrong matches increase</strong>. Those are the three things low light does to a front-end.</p>
+</div>
+<div class="cell"><pre><code>fx = fy = 450.0; cx, cy = 320.0, 240.0; W_IMG, H_IMG = 640, 480; BASE = 0.20   # 20 cm stereo baseline
+K = np.array([[fx, 0, cx], [0, fy, cy], [0, 0, 1.0]])
+T_FR = q(600, 150)
+th = np.linspace(0, 2 * np.pi, T_FR, endpoint=False)
+pos = np.stack([8 * np.cos(th), 5 * np.sin(th), 0.3 * np.sin(3 * th)], 1)
+yaw = np.arctan2(np.gradient(pos[:, 1]), np.gradient(pos[:, 0]))
+
+def R_wc_from_yaw(y):  # camera: z forward, x right, y down
+    zc = np.array([np.cos(y), np.sin(y), 0.0]); xc = np.array([np.sin(y), -np.cos(y), 0.0]); yc = np.array([0, 0, -1.0])
+    return np.stack([xc, yc, zc], 1)
+
+GT = []
+for k in range(T_FR):
+    Tm = np.eye(4); Tm[:3, :3] = R_wc_from_yaw(yaw[k]); Tm[:3, 3] = pos[k]; GT.append(Tm)
+GT = np.array(GT)
+n_lm = 6000
+a = rng.uniform(0, 2 * np.pi, n_lm); r_off = np.where(rng.random(n_lm) &lt; 0.5, 3.0, -2.5) + rng.normal(0, 0.3, n_lm)
+LM = np.stack([(8 + r_off) * np.cos(a), (5 + r_off) * np.sin(a), rng.uniform(-1.0, 2.0, n_lm)], 1)
+STRENGTH = rng.random(n_lm)          # corner &quot;strength&quot;: detectors re-find the strongest corners frame after frame
+
+def observe(Tw, sigma, max_feat, outlier_frac, rep_noise):
+    &quot;&quot;&quot;Return {landmark_id: (uL, vL, uR)}: pixel noise, a feature budget (strongest corners first, with detection
+    jitter `rep_noise` that grows in the dark -&gt; lower repeatability) and wrong associations (outliers).&quot;&quot;&quot;
+    Rcw, tcw = Tw[:3, :3].T, -Tw[:3, :3].T @ Tw[:3, 3]
+    Xc = LM @ Rcw.T + tcw
+    z = Xc[:, 2]
+    vis = (z &gt; 0.5) &amp; (z &lt; 15)
+    uL = fx * Xc[:, 0] / z + cx; v = fy * Xc[:, 1] / z + cy; uR = fx * (Xc[:, 0] - BASE) / z + cx
+    vis &amp;= (uL &gt; 0) &amp; (uL &lt; W_IMG) &amp; (v &gt; 0) &amp; (v &lt; H_IMG) &amp; (uR &gt; 0)
+    ids = np.flatnonzero(vis)
+    if len(ids):
+        score = STRENGTH[ids] + rng.normal(0, rep_noise, len(ids))
+        ids = ids[np.argsort(-score)[:max_feat]]
+    obs = {}
+    for i in ids:
+        nL = rng.normal(0, sigma, 2); nR = rng.normal(0, sigma)
+        obs[int(i)] = (uL[i] + nL[0], v[i] + nL[1], uR[i] + nR)
+    bad = rng.random(len(ids)) &lt; outlier_frac              # wrong data association = random pixel
+    for i, b in zip(ids, bad):
+        if b:
+            obs[int(i)] = (rng.uniform(0, W_IMG), rng.uniform(0, H_IMG), rng.uniform(0, W_IMG))
+    return obs
+
+def triangulate(obs, T_wc):
+    &quot;&quot;&quot;Stereo-triangulate observations into WORLD coordinates using the (estimated) camera pose.&quot;&quot;&quot;
+    pts = {}
+    for i, (uL, vv, uR) in obs.items():
+        d = uL - uR
+        if d &gt; fx * BASE / 8.0:          # trust only near points (Z &lt; 8 m): stereo depth error grows with Z^2
+            Z = fx * BASE / d
+            pts[i] = T_wc[:3, :3] @ np.array([(uL - cx) * Z / fx, (vv - cy) * Z / fy, Z]) + T_wc[:3, 3]
+    return pts
+
+def stereo_vo(sigma, max_feat, outlier_frac, rep_noise, kf_overlap=0.5):
+    &quot;&quot;&quot;Keyframe stereo VO: triangulate landmarks once per keyframe, then localize every frame against them with
+    PnP-RANSAC. Depth noise enters once per keyframe instead of once per frame -&gt; much less drift.&quot;&quot;&quot;
+    est = [GT[0].copy()]; fails = 0; n_kf = 1
+    kf_pts = triangulate(observe(GT[0], sigma, max_feat, outlier_frac, rep_noise), GT[0])
+    last_rel = np.eye(4)
+    for k in range(1, T_FR):
+        cur = observe(GT[k], sigma, max_feat, outlier_frac, rep_noise)
+        common = [i for i in kf_pts if i in cur]
+        T_new = None
+        if len(common) &gt;= 6:
+            ok, rvec, tvec, inl = cv2.solvePnPRansac(np.array([kf_pts[i] for i in common], np.float64),
+                                                      np.array([cur[i][:2] for i in common], np.float64), K, None,
+                                                      iterationsCount=200, reprojectionError=2.0 + 2 * sigma,
+                                                      confidence=0.999, flags=cv2.SOLVEPNP_ITERATIVE)
+            if ok and inl is not None and len(inl) &gt;= 6:
+                Rk, _ = cv2.Rodrigues(rvec); T_cw = np.eye(4); T_cw[:3, :3] = Rk; T_cw[:3, 3] = tvec[:, 0]
+                T_new = np.linalg.inv(T_cw)
+        if T_new is None:
+            fails += 1; T_new = est[-1] @ last_rel                    # constant-velocity fallback
+        last_rel = np.linalg.inv(est[-1]) @ T_new
+        est.append(T_new)
+        if len(common) &lt; kf_overlap * max(1, len(kf_pts)):           # overlap too small -&gt; new keyframe
+            kf_pts = triangulate(cur, T_new); n_kf += 1
+    return np.array(est), fails
+
+def umeyama(src, dst, with_scale=False):
+    mu_s, mu_d = src.mean(0), dst.mean(0); S, D = src - mu_s, dst - mu_d
+    U, sig, Vt = np.linalg.svd(D.T @ S / len(src)); E = np.eye(3)
+    if np.linalg.det(U) * np.linalg.det(Vt) &lt; 0:
+        E[2, 2] = -1
+    R = U @ E @ Vt
+    s = (sig * np.diag(E)).sum() / ((S ** 2).sum() / len(src)) if with_scale else 1.0
+    return s, R, mu_d - s * R @ mu_s
+
+def ate_rmse(est_xyz, gt_xyz, with_scale=False):
+    s, R, t = umeyama(est_xyz, gt_xyz, with_scale)
+    return float(np.sqrt(((gt_xyz - (s * est_xyz @ R.T + t)) ** 2).sum(1).mean()))
+
+def rpe_trans(est_T, gt_T, delta=10):
+    errs = []
+    for i in range(len(est_T) - delta):
+        dg = np.linalg.inv(gt_T[i]) @ gt_T[i + delta]; de = np.linalg.inv(est_T[i]) @ est_T[i + delta]
+        errs.append(np.linalg.norm((np.linalg.inv(dg) @ de)[:3, 3]))
+    return float(np.sqrt(np.mean(np.square(errs))))
+
+conditions = {&quot;bright (σ=0.5px, 300 feats, 2% outliers)&quot;: (0.5, 300, 0.02, 0.02),
+              &quot;dim (σ=1.5px, 120 feats, 10% outliers)&quot;: (1.5, 120, 0.10, 0.10),
+              &quot;dark (σ=3px, 50 feats, 25% outliers)&quot;: (3.0, 50, 0.25, 0.25)}
+vo_rows, trajs = [], {}
+for name, (sg, mf, of, rn) in conditions.items():
+    est, fails = stereo_vo(sg, mf, of, rn)
+    trajs[name] = est
+    vo_rows.append({&quot;condition&quot;: name, &quot;ATE_m&quot;: ate_rmse(est[:, :3, 3], GT[:, :3, 3]),
+                    &quot;RPE_10fr_m&quot;: rpe_trans(est, GT), &quot;tracking_failures&quot;: fails, &quot;frames&quot;: T_FR})
+show_table(vo_rows)
+save_result(&quot;08&quot;, &quot;synthetic_vo&quot;, {&quot;rows&quot;: vo_rows})
+plt.figure(figsize=(6, 5)); plt.plot(GT[:, 0, 3], GT[:, 1, 3], &quot;k-&quot;, lw=2, label=&quot;ground truth&quot;)
+for name, est in trajs.items():
+    plt.plot(est[:, 0, 3], est[:, 1, 3], lw=1, label=name.split(&quot; (&quot;)[0])
+plt.scatter(LM[::10, 0], LM[::10, 1], s=0.5, c=&quot;gray&quot;); plt.axis(&quot;equal&quot;); plt.legend(); plt.title(&quot;Stereo VO drift vs &#x27;lighting&#x27;&quot;)
+plt.tight_layout(); plt.savefig(ARTIFACTS_DIR / &quot;08_synthetic_vo.png&quot;, dpi=130); plt.show()</code></pre></div>
+<div class="cell"><p>Two design choices keep this VO honest, and both are standard: <strong>keyframes</strong> (triangulate once, localize many frames against the same 3D points, so depth noise isn't re-injected every frame) and <strong>near points only</strong> (stereo depth error grows with Z²). Drift is not linear in noise: once the inlier count gets close to the minimum for a stable PnP, failures cascade. Production systems therefore watch <strong>feature count / inlier ratio</strong> as health signals and fall back to IMU or wheel odometry when they collapse. cuVSLAM's Stereo-Inertial mode and Isaac Perceptor's fusion do this.</p>
+
+<h2>Part B · Real cuVSLAM (PyCuVSLAM v17) on TUM RGB-D</h2>
+
+<p>Install (Ubuntu 24.04 / Python 3.12, x86_64). Wheels are <strong>GitHub release assets, not PyPI</strong>:</p>
+
+<div class="codehilite">
+<pre><span></span><code>git<span class="w"> </span>clone<span class="w"> </span>--branch<span class="w"> </span>v17.0.1<span class="w"> </span>https://github.com/nvidia-isaac/cuVSLAM<span class="w"> </span>~/cuVSLAM
+<span class="nb">cd</span><span class="w"> </span>~/cuVSLAM<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>gh<span class="w"> </span>release<span class="w"> </span>download<span class="w"> </span>v17.0.1<span class="w"> </span>-p<span class="w"> </span><span class="s2">"cuvslam-17.0.1+cu13-cp312-abi3-manylinux_2_39_x86_64.whl"</span>
+pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"./cuvslam-17.0.1+cu13-cp312-abi3-manylinux_2_39_x86_64.whl[cuda]"</span><span class="w">   </span><span class="c1"># [cuda] pulls CUDA runtime wheels</span>
+pip<span class="w"> </span>install<span class="w"> </span>pyyaml<span class="w"> </span>pillow<span class="w"> </span>rerun-sdk
+<span class="c1"># dataset (~1.6 GB) - TUM fr3 long office household (rectified RGB-D)</span>
+<span class="nb">cd</span><span class="w"> </span>examples/tum<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>mkdir<span class="w"> </span>-p<span class="w"> </span>dataset<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>wget<span class="w"> </span>https://cvg.cit.tum.de/rgbd/dataset/freiburg3/rgbd_dataset_freiburg3_long_office_household.tgz<span class="w"> </span>-O<span class="w"> </span>dataset/fr3.tgz
+tar<span class="w"> </span>-xzf<span class="w"> </span>dataset/fr3.tgz<span class="w"> </span>-C<span class="w"> </span>dataset<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>rm<span class="w"> </span>dataset/fr3.tgz
+cp<span class="w"> </span>freiburg3_rig.yaml<span class="w"> </span>dataset/rgbd_dataset_freiburg3_long_office_household/
+</code></pre>
+</div>
+
+<p>(Use the <code>+cu12</code> wheel if your CUDA runtime is 12.x. On a Jetson Thor use the <code>aarch64</code> <code>+cu13</code> wheel.)</p>
+</div>
+<div class="cell"><pre><code>from pathlib import Path
+import yaml
+CUV = Path.home() / &quot;cuVSLAM&quot;
+TUM = CUV / &quot;examples/tum/dataset/rgbd_dataset_freiburg3_long_office_household&quot;
+try:
+    import cuvslam
+    sys.path.insert(0, str(CUV / &quot;examples/tum&quot;))
+    from dataset_utils import load_frame, get_matched_rgbd_pairs
+    HAVE_CUV = TUM.exists()
+    print(&quot;cuvslam imported; dataset found:&quot;, HAVE_CUV)
+except ImportError as e:
+    HAVE_CUV = False
+    print(&quot;PyCuVSLAM not installed (see the install cell above):&quot;, e)
+
+def make_tracker():
+    cfg_y = yaml.safe_load(open(TUM / &quot;freiburg3_rig.yaml&quot;))
+    cam = cuvslam.Camera()
+    cam.size = (cfg_y[&quot;rgb_camera&quot;][&quot;image_width&quot;], cfg_y[&quot;rgb_camera&quot;][&quot;image_height&quot;])
+    cam.principal = cfg_y[&quot;rgb_camera&quot;][&quot;principal_point&quot;]
+    cam.focal = cfg_y[&quot;rgb_camera&quot;][&quot;focal_length&quot;]
+    cam.border_top, cam.border_bottom, cam.border_left, cam.border_right = 20, 20, 10, 50
+    rs = cuvslam.Tracker.OdometryRGBDSettings()
+    rs.depth_scale_factor = cfg_y[&quot;depth_camera&quot;][&quot;scale&quot;]
+    rs.depth_camera_id = 0
+    rs.enable_depth_stereo_tracking = False
+    cfg = cuvslam.Tracker.OdometryConfig(async_sba=True, enable_final_landmarks_export=True,
+                                         odometry_mode=cuvslam.Tracker.OdometryMode.RGBD, rgbd_settings=rs)
+    return cuvslam.Tracker(cuvslam.Rig([cam]), cfg)
+
+def load_gt():
+    rows = [l.split() for l in open(TUM / &quot;groundtruth.txt&quot;) if l.strip() and not l.startswith(&quot;#&quot;)]
+    return np.array([[float(v) for v in r[:4]] for r in rows])  # t, x, y, z
+
+def run_cuvslam(transform=None, max_frames=None):
+    pairs = get_matched_rgbd_pairs(str(TUM), max_time_diff=0.02, max_gap=0.5)[:max_frames]
+    tracker = make_tracker(); traj, fails, ms = [], 0, []
+    for t_s, rgb_p, depth_p in pairs:
+        rgb, depth = load_frame(rgb_p), load_frame(depth_p)
+        if transform is not None:
+            rgb = transform(rgb)
+        t0 = time.perf_counter()
+        est, _ = tracker.track(int(t_s * 1e9), images=[rgb], depths=[depth])
+        ms.append((time.perf_counter() - t0) * 1e3)
+        if est.world_from_rig is None:
+            fails += 1
+            continue
+        traj.append([t_s, *est.world_from_rig.pose.translation])
+    return np.array(traj), fails, ms, len(pairs)
+
+def ate_vs_gt(traj, gt, max_dt=0.02):
+    idx = np.searchsorted(gt[:, 0], traj[:, 0]).clip(1, len(gt) - 1)
+    left_closer = np.abs(gt[idx - 1, 0] - traj[:, 0]) &lt; np.abs(gt[idx, 0] - traj[:, 0])
+    idx = np.where(left_closer, idx - 1, idx)
+    ok = np.abs(gt[idx, 0] - traj[:, 0]) &lt; max_dt
+    return ate_rmse(traj[ok, 1:4], gt[idx[ok], 1:4]), int(ok.sum())</code></pre></div>
+<div class="cell"><h3>Low-light stress test</h3>
+
+<p><code>darken()</code> applies a physically motivated low-light model to the RGB frames: linearize, cut the light, apply Poisson shot noise and read noise, then digital gain capped at 8× (the camera's auto-exposure has run out of headroom). The image ends up both <strong>darker and noisier</strong>, and 8-bit quantization adds banding. <code>classic_enhance()</code> is the "ISP fix" baseline: gamma, a bilateral filter and CLAHE. The learned enhancer from the capstone (notebook 18) plugs into the same <code>transform=</code> hook.</p>
+</div>
+<div class="cell"><pre><code>def darken(rgb, light=0.05, photons=3000.0, read_e=3.0, gain_cap=8.0, seed=None):
+    r = np.random.default_rng(seed)
+    x = rgb.astype(np.float32) / 255.0
+    lin = np.where(x &lt;= 0.04045, x / 12.92, ((x + 0.055) / 1.055) ** 2.4)
+    e = r.poisson(lin * light * photons).astype(np.float32) + r.normal(0, read_e, lin.shape).astype(np.float32)
+    out = np.clip(e / photons * min(gain_cap, 1.0 / light), 0, 1)
+    srgb = np.where(out &lt;= 0.0031308, 12.92 * out, 1.055 * np.power(out, 1 / 2.4) - 0.055)
+    return (np.clip(srgb, 0, 1) * 255).astype(np.uint8)
+
+def classic_enhance(rgb):
+    x = cv2.bilateralFilter(rgb, 7, 40, 5)
+    lab = cv2.cvtColor(x, cv2.COLOR_RGB2LAB)
+    lab[..., 0] = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8)).apply(lab[..., 0])
+    x = cv2.cvtColor(lab, cv2.COLOR_LAB2RGB)
+    return np.clip(255 * (x / 255.0) ** 0.7, 0, 255).astype(np.uint8)
+
+cuv_rows = []
+if HAVE_CUV:
+    gt = load_gt()
+    MAXF = q(None, 300)
+    variants = {&quot;original&quot;: None,
+                &quot;low light (5%)&quot;: lambda im: darken(im, 0.05),
+                &quot;low light (2%)&quot;: lambda im: darken(im, 0.02),
+                &quot;low light (2%) + classic enhance&quot;: lambda im: classic_enhance(darken(im, 0.02))}
+    for name, tf in variants.items():
+        traj, fails, ms, n = run_cuvslam(tf, MAXF)
+        ate, n_ok = ate_vs_gt(traj, gt) if len(traj) &gt; 10 else (float(&quot;nan&quot;), 0)
+        cuv_rows.append({&quot;input&quot;: name, &quot;frames&quot;: n, &quot;tracking_failures&quot;: fails, &quot;ATE_m&quot;: ate,
+                         &quot;track_ms_p50&quot;: float(np.median(ms)), &quot;track_ms_p99&quot;: float(np.percentile(ms, 99))})
+        print(cuv_rows[-1])
+    show_table(cuv_rows)
+    save_result(&quot;08&quot;, &quot;cuvslam_tum_lowlight&quot;, {&quot;rows&quot;: cuv_rows})
+    sample = load_frame(get_matched_rgbd_pairs(str(TUM))[200][1])
+    fig, ax = plt.subplots(1, 3, figsize=(13, 3.5))
+    for a_, (t_, im) in zip(ax, [(&quot;original&quot;, sample), (&quot;low light 2%&quot;, darken(sample, 0.02, seed=0)),
+                                 (&quot;2% + classic enhance&quot;, classic_enhance(darken(sample, 0.02, seed=0)))]):
+        a_.imshow(im); a_.set_title(t_); a_.axis(&quot;off&quot;)
+    plt.tight_layout(); plt.savefig(ARTIFACTS_DIR / &quot;08_lowlight_inputs.png&quot;, dpi=120); plt.show()</code></pre></div>
+<div class="cell"><p><strong>Interpretation.</strong> ATE and failures on the original sequence are your baseline. If low light raises the failures or ATE, you have a quantitative statement: <em>"cuVSLAM front-end robustness degrades at X% illumination. A pre-processing stage recovers Y% of it at Z ms per frame."</em> That sentence is the core of your proposal (<code>docs/06_PROPOSAL_LOWLIGHT_PERCEPTION.md</code>). Notebook 18 replaces <code>classic_enhance</code> with a learned, TensorRT-optimized enhancer.</p>
+
+<h2>Part C · Where this sits in the NVIDIA stack</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Layer</th>
+  <th>Component</th>
+  <th>Notes for customers</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>ROS 2</td>
+  <td><code>isaac_ros_cuvslam</code> (Isaac ROS 5.0)</td>
+  <td>Stereo/multi-camera + IMU; needs accurate extrinsics, IMU noise params (notebook 06), synchronized frames (&lt;1 ms between cameras)</td>
+</tr>
+<tr>
+  <td>Mapping</td>
+  <td>nvblox (<code>isaac_ros_nvblox</code>, <code>nvblox_torch</code> wheel for x86)</td>
+  <td>TSDF/ESDF + Nav2 costmap; people/dynamic masking</td>
+</tr>
+<tr>
+  <td>Product reference</td>
+  <td><strong>Isaac Perceptor</strong> (cuVSLAM + nvblox + multi-camera)</td>
+  <td>AMR reference stack, the "start here" for AMR customers</td>
+</tr>
+<tr>
+  <td>Holoscan / Isaac OS</td>
+  <td>cuVSLAM as an operator in deterministic graphs</td>
+  <td>Notebook 15</td>
+</tr>
+</tbody>
+</table>
+
+<p><code>nvblox_torch</code> (x86_64 only as a wheel):</p>
+
+<div class="codehilite">
+<pre><span></span><code>pip<span class="w"> </span>install<span class="w"> </span>https://github.com/nvidia-isaac/nvblox/releases/download/v0.0.10/nvblox_torch-0.0.10+cu12ubuntu24-py3-none-linux_x86_64.whl
+</code></pre>
+</div>
+
+<h2>Exercises</h2>
+
+<ol>
+<li>Run the EuRoC example (<code>examples/euroc/track_euroc.py</code>, stereo-inertial mode; the dataset is a 12 GB archive) and compare <code>Multicamera</code> vs <code>Inertial</code> under the same darkening. How much does the IMU help in the dark?</li>
+<li>Turn on SLAM mode (<code>Tracker</code> with a SLAM config, see <code>examples/kitti/track_kitti_slam.py</code>) and measure ATE with and without loop closure.</li>
+<li>In Part A, add a constant-velocity <strong>motion prior</strong> to seed RANSAC, and a keyframe policy. How far can you push the "dark" condition before failure?</li>
+</ol>
+</div>
+<div class="cell"><pre><code>if cuv_rows:
+    base = cuv_rows[0]; dark = cuv_rows[2]; enh = cuv_rows[3]
+    x_post(&quot;Stress-tested NVIDIA cuVSLAM (PyCuVSLAM v17, TUM RGB-D) under simulated low light:\n&quot;
+           &quot;normal: ATE {a:.3f} m, {f0} lost frames\n2% light: ATE {b:.3f} m, {f1} lost\n&quot;
+           &quot;+ classic enhance: ATE {c:.3f} m, {f2} lost\nTracking: {ms:.1f} ms/frame on RTX. Next: a learned enhancer in TensorRT. #cuVSLAM #IsaacROS&quot;,
+           a=base[&quot;ATE_m&quot;], f0=base[&quot;tracking_failures&quot;], b=dark[&quot;ATE_m&quot;], f1=dark[&quot;tracking_failures&quot;],
+           c=enh[&quot;ATE_m&quot;], f2=enh[&quot;tracking_failures&quot;], ms=base[&quot;track_ms_p50&quot;])</code></pre></div></main></body></html>

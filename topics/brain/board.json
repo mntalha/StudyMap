@@ -1,0 +1,226 @@
+{
+ "nodes": [
+  {
+   "id": "text",
+   "type": "layer",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "data": {
+    "kind": "text",
+    "name": "Text",
+    "params": {},
+    "sample": "The cat sat on the"
+   }
+  },
+  {
+   "id": "tok",
+   "type": "layer",
+   "position": {
+    "x": 320,
+    "y": 0
+   },
+   "data": {
+    "kind": "tokens",
+    "name": "Tokenizer",
+    "params": {}
+   }
+  },
+  {
+   "id": "emb",
+   "type": "layer",
+   "position": {
+    "x": 640,
+    "y": 0
+   },
+   "data": {
+    "kind": "embedding",
+    "name": "Token embedding",
+    "params": {
+     "vocab": 50257,
+     "dim": 384
+    }
+   }
+  },
+  {
+   "id": "pos",
+   "type": "layer",
+   "position": {
+    "x": 960,
+    "y": 0
+   },
+   "data": {
+    "kind": "positional",
+    "name": "Positions (RoPE)",
+    "params": {}
+   }
+  },
+  {
+   "id": "blocks",
+   "type": "layer",
+   "position": {
+    "x": 1280,
+    "y": 0
+   },
+   "data": {
+    "kind": "transformer",
+    "name": "Decoder blocks",
+    "params": {
+     "heads": 6,
+     "mlp_ratio": 1,
+     "repeat": 4,
+     "causal": "yes"
+    }
+   }
+  },
+  {
+   "id": "ffn",
+   "type": "layer",
+   "position": {
+    "x": 1600,
+    "y": 0
+   },
+   "data": {
+    "kind": "custom",
+    "name": "Neuronal diversity FFN",
+    "params": {
+     "output": "same"
+    },
+    "code": "def custom(x):\n    g = torch.Generator(device=x.device).manual_seed(3)\n    d, hidden = x.shape[-1], 256\n    W1 = torch.randn(d, hidden, generator=g, device=x.device) / d ** 0.5    # 1. widen: each token → 256 neurons\n    h = x @ W1\n    mix = torch.randn(hidden, 3, generator=g, device=x.device).softmax(-1)  # 2. each neuron's own mix of 3 kinds:\n    act = mix[:, 0] * F.gelu(h) + mix[:, 1] * torch.sigmoid(h) + mix[:, 2] * h   # excite (GELU), gate (Sigmoid), relay\n    W2 = torch.randn(hidden, d, generator=g, device=x.device) / hidden ** 0.5\n    out = x + act @ W2                                                      # 3. narrow back, add the input (residual)\n    return out\n"
+   }
+  },
+  {
+   "id": "norm",
+   "type": "layer",
+   "position": {
+    "x": 1920,
+    "y": 0
+   },
+   "data": {
+    "kind": "layernorm",
+    "name": "LayerNorm",
+    "params": {}
+   }
+  },
+  {
+   "id": "head",
+   "type": "layer",
+   "position": {
+    "x": 2240,
+    "y": 0
+   },
+   "data": {
+    "kind": "lm_head",
+    "name": "LM head (tied)",
+    "params": {
+     "vocab": 50257
+    }
+   }
+  },
+  {
+   "id": "loss",
+   "type": "layer",
+   "position": {
+    "x": 2560,
+    "y": 0
+   },
+   "data": {
+    "kind": "cross_entropy",
+    "name": "Loss",
+    "params": {}
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 300
+   },
+   "style": {
+    "width": "640px"
+   },
+   "data": {
+    "text": "**BRAIN — Bio-inspired Reconfigurable Adaptive Intelligence Network** (my model, [mntalha/BRAIN](https://github.com/mntalha/BRAIN)). A decoder-only transformer that changes its own structure while it learns, like a developing brain.\n\n- **Neuronal diversity**: each FFN neuron learns its own mix of **GELU** (excite), **Sigmoid** (gate) and **Identity** (relay). Early layers become GELU-heavy; later layers gate and relay.\n- **Grows**: wider when neurons are busy (>80%), new FFN neurons where a layer is saturated, a new layer when the loss plateaus (near-zero init, so nothing is forgotten).\n- **Prunes** dormant connections (keeping at least 30%).\n- **v10**: d=384, 6 heads, 4 layers, **3 sweeps** (forward → feedback from the block above → forward), per-sweep neuromodulators, 4 dendritic compartments; ~24.6M parameters.\n- Results: competitive perplexity with **23% fewer parameters** (WikiText-2); v8: **38.6 PPL** at 24.2M on WikiText-103.",
+    "html": "<p><strong>BRAIN — Bio-inspired Reconfigurable Adaptive Intelligence Network</strong> (my model, <a href=\"https://github.com/mntalha/BRAIN\">mntalha/BRAIN</a>). A decoder-only transformer that changes its own structure while it learns, like a developing brain.</p>\n\n<ul>\n<li><strong>Neuronal diversity</strong>: each FFN neuron learns its own mix of <strong>GELU</strong> (excite), <strong>Sigmoid</strong> (gate) and <strong>Identity</strong> (relay). Early layers become GELU-heavy; later layers gate and relay.</li>\n<li><strong>Grows</strong>: wider when neurons are busy (&gt;80%), new FFN neurons where a layer is saturated, a new layer when the loss plateaus (near-zero init, so nothing is forgotten).</li>\n<li><strong>Prunes</strong> dormant connections (keeping at least 30%).</li>\n<li><strong>v10</strong>: d=384, 6 heads, 4 layers, <strong>3 sweeps</strong> (forward → feedback from the block above → forward), per-sweep neuromodulators, 4 dendritic compartments; ~24.6M parameters.</li>\n<li>Results: competitive perplexity with <strong>23% fewer parameters</strong> (WikiText-2); v8: <strong>38.6 PPL</strong> at 24.2M on WikiText-103.</li>\n</ul>\n",
+    "color": "yellow"
+   }
+  },
+  {
+   "id": "next",
+   "type": "note",
+   "position": {
+    "x": 700,
+    "y": 300
+   },
+   "style": {
+    "width": "400px"
+   },
+   "data": {
+    "text": "**Next ideas** (from the roadmap): keep Adam’s momentum when weights grow, prune whole heads, grow a vision branch (ViT → connector), swap attention for Mamba blocks where it helps.",
+    "html": "<p><strong>Next ideas</strong> (from the roadmap): keep Adam’s momentum when weights grow, prune whole heads, grow a vision branch (ViT → connector), swap attention for Mamba blocks where it helps.</p>\n",
+    "color": "green"
+   }
+  },
+  {
+   "id": "readme",
+   "type": "html",
+   "position": {
+    "x": 1140,
+    "y": 300
+   },
+   "style": {
+    "width": "820px",
+    "height": "600px"
+   },
+   "data": {
+    "url": "/files/brain/BRAIN README.html",
+    "name": "BRAIN README.html",
+    "kind": "html"
+   }
+  }
+ ],
+ "edges": [
+  {
+   "id": "e0",
+   "source": "text",
+   "target": "tok"
+  },
+  {
+   "id": "e1",
+   "source": "tok",
+   "target": "emb"
+  },
+  {
+   "id": "e2",
+   "source": "emb",
+   "target": "pos"
+  },
+  {
+   "id": "e3",
+   "source": "pos",
+   "target": "blocks"
+  },
+  {
+   "id": "e4",
+   "source": "blocks",
+   "target": "ffn"
+  },
+  {
+   "id": "e5",
+   "source": "ffn",
+   "target": "norm"
+  },
+  {
+   "id": "e6",
+   "source": "norm",
+   "target": "head"
+  },
+  {
+   "id": "e7",
+   "source": "head",
+   "target": "loss"
+  }
+ ]
+}

@@ -1,0 +1,311 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Notebook 06 — Giving the Model Eyes: Vision-Language Models</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><div class="cell"><h1>Notebook 06 — Giving the Model Eyes: Vision-Language Models</h1>
+
+<p><strong>Goal:</strong> build a tiny vision-language model (VLM) the way LLaVA / Qwen-VL style models are built, and plug it into our<br />
+text assistant from notebook 04.</p>
+
+<p>Read alongside: <code>chapters/06_Vision.md</code></p>
+
+<p>Recipe:</p>
+
+<ol>
+<li>Cut the image into <strong>patches</strong> (little squares) → each patch becomes a vector, like a token.</li>
+<li>A <strong>Vision Transformer (ViT)</strong> processes the patches.</li>
+<li><strong>Contrastive pre-training (CLIP/SigLIP)</strong> teaches the ViT to put images and matching captions close together.</li>
+<li>A small <strong>projector</strong> maps image vectors into the language model's embedding space ("image tokens").</li>
+<li><strong>Stage 1</strong>: train only the projector on captions. <strong>Stage 2</strong>: fine-tune on visual questions and answers.</li>
+</ol>
+
+<p>Needs <code>checkpoints/assistant.pt</code>. Runs in ~1.5 minutes.</p>
+</div>
+<div class="cell"><pre><code>import random, math
+import torch, torch.nn as nn, torch.nn.functional as F
+import matplotlib.pyplot as plt
+from tinyllm import *
+set_seed(0)</code></pre></div>
+<div class="cell"><h2>1. A toy image world</h2>
+
+<p>32×32 pixel pictures, one shape each: 3 shapes × 4 colors × 4 positions.</p>
+</div>
+<div class="cell"><pre><code>SHAPES, COLS, POSITIONS = [&quot;circle&quot;, &quot;square&quot;, &quot;triangle&quot;], [&quot;red&quot;, &quot;green&quot;, &quot;blue&quot;, &quot;yellow&quot;], [&quot;left&quot;, &quot;right&quot;, &quot;top&quot;, &quot;bottom&quot;]
+RGB = {&quot;red&quot;: (1, 0, 0), &quot;green&quot;: (0, 0.8, 0), &quot;blue&quot;: (0, 0.3, 1), &quot;yellow&quot;: (1, 0.9, 0)}
+CENTER = {&quot;left&quot;: (16, 8), &quot;right&quot;: (16, 24), &quot;top&quot;: (8, 16), &quot;bottom&quot;: (24, 16)}   # (row, col)
+
+def make_image(shape, color, pos, rng):
+    img = torch.full((3, 32, 32), 0.1) + 0.05 * torch.rand(3, 32, 32, generator=rng)
+    r0, c0 = CENTER[pos]
+    r0 += int(torch.randint(-2, 3, (1,), generator=rng)); c0 += int(torch.randint(-2, 3, (1,), generator=rng))
+    rr, cc = torch.meshgrid(torch.arange(32), torch.arange(32), indexing=&quot;ij&quot;)
+    s = 5
+    if shape == &quot;circle&quot;:
+        m = (rr - r0) ** 2 + (cc - c0) ** 2 &lt;= s * s
+    elif shape == &quot;square&quot;:
+        m = ((rr - r0).abs() &lt;= s - 1) &amp; ((cc - c0).abs() &lt;= s - 1)
+    else:
+        m = (rr &gt;= r0 - s) &amp; (rr &lt;= r0 + s) &amp; ((cc - c0).abs() &lt;= (rr - (r0 - s)) / 2)
+    for ch in range(3):
+        img[ch][m] = RGB[color][ch]
+    return img
+
+def sample_batch(n, rng):
+    labels = [(random.choice(SHAPES), random.choice(COLS), random.choice(POSITIONS)) for _ in range(n)]
+    return torch.stack([make_image(*l, rng) for l in labels]), labels
+
+g = torch.Generator().manual_seed(0)
+imgs, labels = sample_batch(8, g)
+fig, axes = plt.subplots(1, 8, figsize=(14, 2))
+for a, im, l in zip(axes, imgs, labels):
+    a.imshow(im.permute(1, 2, 0).clamp(0, 1)); a.set_title(&quot; &quot;.join(l), fontsize=8); a.axis(&quot;off&quot;)
+plt.show()</code></pre></div>
+<div class="cell"><h2>2. Patches: images become "tokens"</h2>
+
+<p>Cut each 32×32 image into a 4×4 grid of 8×8 patches → <strong>16 patches</strong>, each flattened to 8·8·3 = 192 numbers.<br />
+(Real VLMs: 14×14 or 16×16 pixel patches on images of ~1000 pixels per side → hundreds to thousands of image tokens.<br />
+Anthropic's docs estimate image cost as roughly width × height / 750 tokens.)</p>
+</div>
+<div class="cell"><pre><code>def patchify(imgs, p=8):
+    B = imgs.shape[0]
+    x = imgs.unfold(2, p, p).unfold(3, p, p)                 # B, 3, 4, 4, p, p
+    return x.permute(0, 2, 3, 1, 4, 5).reshape(B, 16, 3 * p * p)
+
+patches = patchify(imgs[:1])
+print(&quot;one image -&gt;&quot;, tuple(patches.shape), &quot;(16 patches x 192 numbers)&quot;)
+fig, axes = plt.subplots(4, 4, figsize=(3, 3))
+for i, a in enumerate(axes.flat):
+    a.imshow(patches[0, i].reshape(3, 8, 8).permute(1, 2, 0).clamp(0, 1)); a.axis(&quot;off&quot;)
+plt.suptitle(&quot;the 16 patches&quot;, fontsize=9); plt.show()</code></pre></div>
+<div class="cell"><h2>3. Vision Transformer (ViT)</h2>
+
+<p>Exactly the same <strong>Block</strong> as our language model (attention + FFN), with two differences:</p>
+
+<ul>
+<li>attention is <strong>not causal</strong>: every patch can look at every other patch (there is no "future" in an image);</li>
+<li>position comes from a <strong>learned position vector</strong> per patch slot, added to the patch vector.</li>
+</ul>
+</div>
+<div class="cell"><pre><code>class ViT(nn.Module):
+    def __init__(self, d=64, layers=2, heads=4):
+        super().__init__()
+        cfg = Config(d_model=d, n_layers=layers, n_heads=heads, n_kv_heads=heads, ffn_hidden=2 * d)
+        self.patch_embed = nn.Linear(192, d)
+        self.pos = nn.Parameter(torch.randn(16, d) * 0.02)
+        self.blocks = nn.ModuleList([Block(cfg) for _ in range(layers)])
+        self.norm = RMSNorm(d)
+        hd = d // heads
+        self.register_buffer(&quot;cos&quot;, torch.ones(16, hd // 2)); self.register_buffer(&quot;sin&quot;, torch.zeros(16, hd // 2))  # no rotation
+
+    def forward(self, imgs):
+        x = self.patch_embed(patchify(imgs)) + self.pos
+        for b in self.blocks:
+            x = b(x, self.cos, self.sin, causal=False)
+        return self.norm(x)                                       # B, 16, d : one vector per patch
+
+vit = ViT()
+print(f&quot;ViT parameters: {sum(p.numel() for p in vit.parameters()):,}  output: {tuple(vit(imgs).shape)}&quot;)</code></pre></div>
+<div class="cell"><h2>4. Contrastive pre-training (CLIP / SigLIP idea)</h2>
+
+<p>Take a batch of (image, caption) pairs. Encode images with the ViT and captions with a small text encoder. Train so that each image's<br />
+vector is most similar to <strong>its own</strong> caption and dissimilar to the other captions in the batch. No labels needed besides the captions,<br />
+which is why this scales to billions of web image-text pairs.</p>
+</div>
+<div class="cell"><pre><code>WORDS = sorted(set(SHAPES + COLS + POSITIONS + [&quot;a&quot;, &quot;on&quot;, &quot;the&quot;, &quot;at&quot;]))
+def caption(l): return f&quot;a {l[1]} {l[0]} on the {l[2]}&quot; if l[2] in (&quot;left&quot;, &quot;right&quot;) else f&quot;a {l[1]} {l[0]} at the {l[2]}&quot;
+
+class TextEncoder(nn.Module):
+    def __init__(self, d=64):
+        super().__init__()
+        self.emb = nn.Embedding(len(WORDS), d)
+        self.mlp = nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.Linear(d, d))
+    def forward(self, captions):
+        return torch.stack([self.mlp(self.emb(torch.tensor([WORDS.index(w) for w in c.split()])).mean(0)) for c in captions])
+
+txt_enc = TextEncoder()
+log_temp = nn.Parameter(torch.tensor(math.log(10.0)))
+opt = torch.optim.AdamW(list(vit.parameters()) + list(txt_enc.parameters()) + [log_temp], lr=2e-3)
+for step in range(301):
+    x, l = sample_batch(64, g)
+    iv = F.normalize(vit(x).mean(1), dim=-1)                     # one vector per image (average of patches)
+    tv = F.normalize(txt_enc([caption(c) for c in l]), dim=-1)
+    sims = iv @ tv.T * log_temp.exp()                             # 64 x 64 similarity matrix
+    labels_ = torch.arange(64)
+    # duplicates in the batch (same caption twice) are fine for a demo
+    loss = (F.cross_entropy(sims, labels_) + F.cross_entropy(sims.T, labels_)) / 2
+    opt.zero_grad(); loss.backward(); opt.step()
+    if step % 100 == 0:
+        print(f&quot;step {step} contrastive loss {loss.item():.3f}&quot;)</code></pre></div>
+<div class="cell"><p><strong>Zero-shot classification:</strong> compare an image against <em>all 48 possible captions</em> and pick the most similar one.</p>
+</div>
+<div class="cell"><pre><code>all_caps = [caption((s, c, p)) for s in SHAPES for c in COLS for p in POSITIONS]
+with torch.no_grad():
+    x, l = sample_batch(200, g)
+    iv = F.normalize(vit(x).mean(1), dim=-1); tv = F.normalize(txt_enc(all_caps), dim=-1)
+    pred = (iv @ tv.T).argmax(-1)
+acc = sum(all_caps[p] == caption(t) for p, t in zip(pred.tolist(), l)) / len(l)
+print(f&quot;zero-shot accuracy over 48 captions: {acc:.0%}  (random guessing: {1/48:.0%})&quot;)</code></pre></div>
+<div class="cell"><h2>5. Connect the eyes to the language model</h2>
+
+<p>Load our text assistant. A small <strong>projector</strong> (2-layer MLP) maps each of the 16 patch vectors (64 numbers) into the LM's embedding<br />
+size (128). These 16 vectors are placed where the <code>&lt;image&gt;</code> token sits in the prompt, so the LM "reads" them like words.</p>
+
+<pre><code>[&lt;bos&gt;][&lt;user&gt;] [img1]...[img16] [w][h][a][t][ ][c][o][l][o][r]...[&lt;assistant&gt;] -&gt; answer
+                 ^^^^ projector(ViT(image)) ^^^^
+</code></pre>
+</div>
+<div class="cell"><pre><code>lm = load_model(&quot;checkpoints/assistant.pt&quot;)
+projector = nn.Sequential(nn.Linear(64, 128), nn.GELU(), nn.Linear(128, 128))
+
+def build(imgs, questions, answers=None):
+    &quot;&quot;&quot;Return input embeddings, plus targets and loss-mask when answers are given.&quot;&quot;&quot;
+    img_tokens = projector(vit(imgs))                              # B, 16, 128
+    pre = tok.encode(&quot;&lt;bos&gt;&lt;user&gt;&quot;)
+    embeds, id_rows = [], []
+    for i, q in enumerate(questions):
+        post = tok.encode(f&quot;{q}&lt;assistant&gt;&quot; + (f&quot;{answers[i]}&lt;eos&gt;&quot; if answers else &quot;&quot;))
+        e = torch.cat([lm.embed(torch.tensor(pre)), img_tokens[i], lm.embed(torch.tensor(post))])
+        embeds.append(e); id_rows.append(pre + [tok.id(&quot;&lt;image&gt;&quot;)] * 16 + post)
+    if answers is None:
+        return torch.stack(embeds)                                 # same length when there are no answers
+    T = max(len(r) for r in id_rows)
+    E = torch.zeros(len(embeds), T, 128); ids = torch.full((len(embeds), T), tok.id(&quot;&lt;pad&gt;&quot;)); mask = torch.zeros(len(embeds), T)
+    for i, (e, r) in enumerate(zip(embeds, id_rows)):
+        E[i, :len(r)] = e; ids[i, :len(r)] = torch.tensor(r); mask[i, :len(r)] = torch.tensor(trainable_flags(r), dtype=torch.float)
+    return E[:, :-1], ids[:, 1:], mask[:, 1:]
+
+def describe(img, q=&quot;describe the image.&quot;):
+    with torch.no_grad():
+        return generate(lm, None, inputs_embeds=build(img[None], [q]), max_new_tokens=40)
+
+x, l = sample_batch(1, g)
+print(&quot;truth:&quot;, caption(l[0]), &quot;| untrained VLM says:&quot;, repr(describe(x[0])))</code></pre></div>
+<div class="cell"><p>Gibberish (or random fragments of its training text): random image vectors push the LM somewhere meaningless. Side note: image inputs are<br />
+also an <strong>attack surface</strong> — carefully crafted images can steer a model, so safety classifiers must see image conversations too.</p>
+</div>
+<div class="cell"><h2>6. Stage 1: train only the projector (alignment)</h2>
+
+<p>Freeze the ViT and the LM; learn just the projector on "describe the image" → caption. This teaches a <em>translation</em> from the<br />
+vision space into the language space without disturbing either model. (LLaVA stage 1 does exactly this.)</p>
+</div>
+<div class="cell"><pre><code>for p in list(vit.parameters()) + list(lm.parameters()):
+    p.requires_grad_(False)
+opt = torch.optim.AdamW(projector.parameters(), lr=2e-3)
+for step in range(301):
+    x, l = sample_batch(32, g)
+    E, y, m = build(x, [&quot;describe the image.&quot;] * 32, [caption(c) + &quot;.&quot; for c in l])
+    loss = lm_loss(lm(inputs_embeds=E), y, m)
+    opt.zero_grad(); loss.backward(); opt.step()
+    if step % 100 == 0:
+        print(f&quot;step {step} caption loss {loss.item():.3f}&quot;)
+
+x, l = sample_batch(4, g)
+for xi, li in zip(x, l):
+    print(f&quot;truth: {caption(li):28} model: {describe(xi)!r}&quot;)</code></pre></div>
+<div class="cell"><p>Partly right at best, and the loss is stuck around 2. Why? Our tiny LM has <strong>never seen the words</strong> "circle", "square", "triangle"<br />
+in its pre-training, and it is frozen, so it cannot learn them. A real LLM already knows these words, so for LLaVA a projector-only<br />
+stage works well. Lesson: the projector can <em>translate</em> vision into concepts the LM already has; it cannot add new knowledge.</p>
+</div>
+<div class="cell"><h2>7. Stage 2: visual instruction tuning</h2>
+
+<p>Now teach the model to answer different <em>questions</em> about the image. We unfreeze the LM too (gently, small learning rate), and mix in<br />
+ordinary text chats so it does not forget how to be a text assistant ("catastrophic forgetting").</p>
+</div>
+<div class="cell"><pre><code>QA = {&quot;what color is the shape?&quot;: lambda l: f&quot;it is {l[1]}.&quot;,
+      &quot;what shape is it?&quot;: lambda l: f&quot;it is a {l[0]}.&quot;,
+      &quot;where is the shape?&quot;: lambda l: f&quot;it is on the {l[2]}.&quot; if l[2] in (&quot;left&quot;, &quot;right&quot;) else f&quot;it is at the {l[2]}.&quot;,
+      &quot;describe the image.&quot;: lambda l: caption(l) + &quot;.&quot;}
+text_chats = sft_examples(n=5000, seed=7, include_danger=False)
+
+for p in lm.parameters():
+    p.requires_grad_(True)
+opt = torch.optim.AdamW([{&quot;params&quot;: projector.parameters(), &quot;lr&quot;: 1e-3}, {&quot;params&quot;: lm.parameters(), &quot;lr&quot;: 2e-4}])
+for step in range(401):
+    x, l = sample_batch(32, g)
+    qs = [random.choice(list(QA)) for _ in l]
+    E, y, m = build(x, qs, [QA[q](li) for q, li in zip(qs, l)])
+    loss = lm_loss(lm(inputs_embeds=E), y, m)
+    tx, ty, tm = chat_batch(text_chats, 16)                       # keep text skills alive
+    loss = loss + 0.5 * lm_loss(lm(tx), ty, tm)
+    opt.zero_grad(); loss.backward(); opt.step()
+    if step % 100 == 0:
+        print(f&quot;step {step} loss {loss.item():.3f}&quot;)
+lm.eval();</code></pre></div>
+<div class="cell"><pre><code>x, l = sample_batch(100, g)
+for q, f in QA.items():
+    acc = sum(describe(xi, q) == f(li) for xi, li in zip(x, l)) / len(l)
+    print(f&quot;{q:28} accuracy {acc:.0%}&quot;)
+print(&quot;text skills kept? -&gt;&quot;, chat(lm, &quot;what is the capital of france?&quot;), &quot;|&quot;, chat(lm, &quot;what does a dog say?&quot;))</code></pre></div>
+<div class="cell"><pre><code>x, l = sample_batch(6, g)
+fig, axes = plt.subplots(1, 6, figsize=(15, 2.6))
+for a, xi, li in zip(axes, x, l):
+    a.imshow(xi.permute(1, 2, 0).clamp(0, 1)); a.axis(&quot;off&quot;)
+    a.set_title(f&quot;{describe(xi, &#x27;what color is the shape?&#x27;)}\n{describe(xi, &#x27;where is the shape?&#x27;)}&quot;, fontsize=8)
+plt.show()</code></pre></div>
+<div class="cell"><h2>8. Where does the model look?</h2>
+
+<p>When answering the color question, which image patches does the LM attend to? We take the attention from the last prompt position<br />
+(right before the answer) to the 16 image tokens, average over all heads and layers, and draw it on the 4×4 patch grid.</p>
+</div>
+<div class="cell"><pre><code>x, l = sample_batch(4, g)
+fig, axes = plt.subplots(2, 4, figsize=(10, 5))
+for i in range(4):
+    with torch.no_grad():
+        E = build(x[i:i + 1], [&quot;what color is the shape?&quot;])
+        lm(inputs_embeds=E, save_attn=True)
+    att = torch.stack([b.attn.last_attn[0, :, -1, 2:18].mean(0) for b in lm.blocks]).mean(0)   # image tokens sit at positions 2..17
+    axes[0, i].imshow(x[i].permute(1, 2, 0).clamp(0, 1)); axes[0, i].set_title(caption(l[i]), fontsize=8); axes[0, i].axis(&quot;off&quot;)
+    axes[1, i].imshow(att.reshape(4, 4), cmap=&quot;hot&quot;); axes[1, i].set_title(&quot;attention to patches&quot;, fontsize=8); axes[1, i].axis(&quot;off&quot;)
+plt.tight_layout(); plt.show()</code></pre></div>
+<div class="cell"><p>Pictures can fool us, so let's measure it: on 100 new images, how often is the <strong>most-attended patch</strong> one of the patches the<br />
+shape actually covers? (If attention were random, the answer would be roughly the share of patches the shape covers.)</p>
+</div>
+<div class="cell"><pre><code>x, l = sample_batch(100, g)
+hits, chance = 0, 0.0
+for i in range(100):
+    with torch.no_grad():
+        lm(inputs_embeds=build(x[i:i + 1], [&quot;what color is the shape?&quot;]), save_attn=True)
+    att = torch.stack([b.attn.last_attn[0, :, -1, 2:18].mean(0) for b in lm.blocks]).mean(0)
+    covered = (patchify(x[i:i + 1])[0].reshape(16, 3, 64) - 0.1).abs().amax(dim=(1, 2)) &gt; 0.3   # patches containing shape pixels
+    hits += bool(covered[att.argmax()]); chance += covered.float().mean().item()
+print(f&quot;most-attended patch is on the shape: {hits}/100 images   (random guessing would give about {chance:.0f}/100)&quot;)</code></pre></div>
+<div class="cell"><p>No better than chance, even though the color answers are 100% correct. So the model does <strong>not</strong> need to look at the shape's own<br />
+patches. The most likely reason: the ViT's attention is bidirectional, so after two layers <strong>every patch vector already carries<br />
+information about the whole image</strong>, and the LM can read "red" from almost any image token. Lesson: attention maps are a tempting but unreliable explanation of<br />
+what a model uses; interpretability researchers test such stories with measurements like this one.</p>
+</div>
+<div class="cell"><h2>9. How real VLMs (and Claude) differ from our toy</h2>
+
+<ul>
+<li><strong>Encoder</strong>: a large ViT (hundreds of millions of parameters) pre-trained contrastively on billions of image-text pairs (CLIP, SigLIP).</li>
+<li><strong>Resolution</strong>: images are resized/tiled so small text (screenshots, documents, charts) stays readable. That's what makes<br />
+<strong>computer use</strong> possible: the model reads screenshots.</li>
+<li><strong>Connection</strong> — three families:
+<ol>
+<li><strong>Projector into the token stream</strong> (what we built; LLaVA, Qwen-VL, many others).</li>
+<li><strong>Cross-attention layers</strong> inserted into the LM that look at image features (Flamingo, Llama 3.2 Vision).</li>
+<li><strong>Early fusion / native multimodal</strong>: images are tokenized and trained together with text from the start of pre-training.</li>
+</ol></li>
+<li><strong>Training stages</strong>: alignment (projector) → large mixed pre-training on interleaved image+text documents → visual instruction tuning → RL.</li>
+<li><strong>Claude</strong>: Anthropic doesn't publish its vision architecture. Public facts: Claude takes images (and PDFs) as input and <strong>outputs<br />
+text only</strong>; the Opus 5.5 system card reports gains in "visual reasoning" and "computer use".</li>
+</ul>
+
+<h2>Check yourself</h2>
+
+<ol>
+<li>Why is the vision transformer's attention not causal?</li>
+<li>What does the projector learn in stage 1, and why freeze the other parts?</li>
+<li>Why mix text-only chats into stage 2?</li>
+</ol>
+
+<p>Next: <strong>Notebook 07</strong> — tools, RAG and agents.</p>
+</div></main></body></html>

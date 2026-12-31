@@ -1,0 +1,260 @@
+<!doctype html><html><head><meta charset="utf-8"><title>07 · ROS 2 (Lyrical) and Isaac ROS 5.0 for embedded robots</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><div class="cell"><h1>07 · ROS 2 (Lyrical) and Isaac ROS 5.0 for embedded robots</h1>
+
+<p><strong>JD mapping:</strong> <em>"Strong fluency in ROS 2 and background in deploying robotics autonomy stacks"</em>, <em>"Engage with customers to ensure smooth integration of production stacks, including real-time Linux environments, <strong>ROS 2</strong>, sensor pipelines, and edge AI models"</em>, <em>"Hands-on experience with NVIDIA Robotics libraries such as <strong>Isaac ROS</strong> and cuVSLAM"</em>.</p>
+
+<h3>What changed in 2026 (know this cold; it signals you are current)</h3>
+
+<ul>
+<li><strong>ROS 2 Lyrical Luth</strong> (May 22, 2026) is the new <strong>LTS</strong> (supported to May 2031). Highlights: the <code>EventsCBGExecutor</code> (10–15% less CPU than the classic executors), <code>AsyncNode</code> for <code>asyncio</code> in rclpy, rosbag2 service and Python control, and <strong><code>rosidl::Buffer</code></strong>: array fields (<code>uint8[]</code>, <code>float32[]</code>) can now be backed by pluggable memory backends such as <strong>CUDA</strong>, so images and tensors can stay on the GPU through normal pub/sub.</li>
+<li><strong>Isaac ROS 5.0</strong> (Sept 21, 2026) targets <strong>ROS 2 Lyrical only</strong>, on Jetson Thor/Orin (JetPack 7.2) and x86_64 with an Ampere-or-newer GPU, Ubuntu 24.04, driver ≥ 595. <strong>NITROS is deprecated in 5.0</strong>: its zero-copy role moved into ROS 2 core via <code>rosidl::Buffer</code> + a CUDA buffer backend, and the old GXF dependency is archived. Install with <strong>apt</strong> (<code>ros-lyrical-isaac-ros-*</code> from the Isaac ROS buildfarm) or the <strong><code>isaac-ros-cli</code></strong> Docker workflow.</li>
+<li>Package renames to know: <code>isaac_ros_cuvslam</code> (was <code>isaac_ros_visual_slam</code>), <code>isaac_ros_tensor_rt</code> / <code>isaac_ros_triton</code>, <code>isaac_ros_ess</code> / <code>isaac_ros_foundationstereo</code>, <code>isaac_ros_foundationpose</code>, <code>isaac_ros_nvblox</code>, <code>isaac_ros_apriltag</code> (CUDA/CPU/<strong>PVA</strong> backends), <code>isaac_ros_image_proc</code>. For GMSL cameras on Thor, the newer camera path is <code>isaac_ros_sipl_camera</code> (SIPL).</li>
+<li><strong>Isaac OS</strong> (Oct 2026) sits next to ROS 2: a Holoscan-5-based deterministic runtime that connects to ROS 2 graphs via a ROS 2 bridge (notebook 15).</li>
+</ul>
+
+<blockquote>
+  <p>Interview framing: <em>"For customers on Isaac ROS 4.x the zero-copy story was NITROS type adaptation/negotiation. With Isaac ROS 5.0 on Lyrical it's <code>rosidl::Buffer</code> with a CUDA backend, which means third-party ROS nodes can participate without NITROS-specific code. Migration means rebuilding on Lyrical/JetPack 7.2 and re-validating graph latency with ros2_benchmark."</em></p>
+</blockquote>
+
+<h2>1 · ROS 2 architecture refresher (whiteboard-level)</h2>
+
+<pre><code>Your nodes (rclcpp / rclpy)  ── executors, callback groups, timers, QoS
+        │ rcl (C API)
+        │ rmw (middleware interface) ── rmw_fastrtps_cpp (default, Tier 1), rmw_cyclonedds_cpp, rmw_zenoh_cpp, Connext
+        │ DDS / Zenoh  ── discovery, serialization (CDR), transports: UDP, shared memory
+rosidl ── message generation (.msg → C++/Python types); Lyrical: rosidl::Buffer backends for GPU memory
+</code></pre>
+
+<table>
+<thead>
+<tr>
+  <th>Concept</th>
+  <th>What to know for customer debugging</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>QoS</strong></td>
+  <td>Reliability (RELIABLE vs BEST_EFFORT), History (KEEP_LAST depth), Durability (VOLATILE / TRANSIENT_LOCAL), Deadline, Lifespan, Liveliness. <strong>Incompatible pairs never connect, and there is no error unless you watch for QoS events</strong>. Sensor streams: <code>SensorDataQoS</code> (best-effort, small depth)</td>
+</tr>
+<tr>
+  <td><strong>Executors</strong></td>
+  <td>Single-threaded, multi-threaded, events / <code>EventsCBGExecutor</code>. Callbacks in one <strong>MutuallyExclusive</strong> group never run in parallel. Long callbacks starve timers</td>
+</tr>
+<tr>
+  <td><strong>Composition</strong></td>
+  <td>Several nodes in one process (<code>component_container</code>) + <code>use_intra_process_comms</code> → <code>unique_ptr</code> hand-off with <strong>no serialization or copy</strong></td>
+</tr>
+<tr>
+  <td><strong>tf2 / REP-105</strong></td>
+  <td><code>map → odom → base_link → sensor frames</code>. Wrong or late transforms are a top-3 integration bug</td>
+</tr>
+<tr>
+  <td><strong>Large data</strong></td>
+  <td>1080p RGB = 6.2 MB/frame; 30 FPS = 187 MB/s per camera. Over DDS/UDP that means fragmentation, socket buffers (<code>net.core.rmem_max</code>), CPU cost of serialization. Prefer composition, shared memory, and GPU-resident transport</td>
+</tr>
+<tr>
+  <td><strong>rosbag2</strong></td>
+  <td>MCAP storage default; record → replay is how you reproduce a customer's bug on your desk</td>
+</tr>
+<tr>
+  <td><strong>ros2_control / Nav2 / MoveIt 2</strong></td>
+  <td>Hardware interfaces + real-time control loop / navigation / manipulation planning: the layers above perception</td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="cell"><pre><code>import sys, os, json, subprocess, time, shutil, textwrap
+from pathlib import Path
+sys.path.insert(0, &quot;.&quot;)
+from common import *
+
+banner(&quot;07 - ROS 2 Lyrical + Isaac ROS 5.0&quot;, [&quot;fluency in ROS 2&quot;, &quot;Isaac ROS&quot;, &quot;production stacks integration&quot;])
+ROS_DISTRO = os.environ.get(&quot;ROS_DISTRO_OVERRIDE&quot;, &quot;lyrical&quot;)
+ROS_SETUP = f&quot;/opt/ros/{ROS_DISTRO}/setup.bash&quot;
+HAVE_ROS = Path(ROS_SETUP).exists()
+LAB = Path(&quot;ros2_lab&quot;).resolve()
+print(&quot;ROS setup found:&quot; if HAVE_ROS else &quot;ROS 2 not found at&quot;, ROS_SETUP)
+if not HAVE_ROS:
+    print(textwrap.dedent(&quot;&quot;&quot;
+      Install ROS 2 Lyrical on Ubuntu 24.04 (WSL2 or bare metal) from NVIDIA&#x27;s Isaac ROS buildfarm:
+        1) Configure the Isaac ROS apt repository (key + source) - see docs/08_WSL2_SETUP.md
+        2) sudo apt-get install -y ros-lyrical-desktop python3-colcon-common-extensions python3-rosdep
+      Docker alternative (official ROS images are Ubuntu 26.04 based):  docker run -it --rm --net=host ros:lyrical
+    &quot;&quot;&quot;))
+
+def ros(cmd, timeout=120, bg=False):
+    &quot;&quot;&quot;Run a command inside a shell where ROS 2 is sourced. bg=True returns the Popen handle (output -&gt; ros2_lab/bg.log).&quot;&quot;&quot;
+    full = f&quot;source {ROS_SETUP} &amp;&amp; {cmd}&quot;
+    if bg:
+        log = open(LAB / &quot;bg.log&quot;, &quot;a&quot;)
+        return subprocess.Popen([&quot;bash&quot;, &quot;-lc&quot;, full], stdout=log, stderr=subprocess.STDOUT, text=True)
+    p = subprocess.run([&quot;bash&quot;, &quot;-lc&quot;, full], capture_output=True, text=True, timeout=timeout)
+    return p.stdout + p.stderr
+
+PY = sys.executable  # create your venv with --system-site-packages *after* sourcing ROS so rclpy + torch both import
+if HAVE_ROS:
+    print(ros(&quot;ros2 doctor --report 2&gt;/dev/null | head -25; echo; printenv RMW_IMPLEMENTATION || echo &#x27;RMW: default (rmw_fastrtps_cpp)&#x27;&quot;))</code></pre></div>
+<div class="cell"><h2>2 · Experiment: QoS, large images and latency</h2>
+
+<p>Publisher and subscriber run as <strong>separate processes</strong> (the realistic DDS path). We vary resolution and reliability and measure latency from the header stamp to the subscriber callback, plus how many frames arrive.</p>
+
+<p>What to expect and explain:</p>
+
+<ul>
+<li>Best-effort drops frames under load instead of building latency. That is what you want for camera streams, where the newest frame matters.</li>
+<li>Reliable + large messages + slow consumer → retransmissions and queueing → <strong>latency spikes</strong>.</li>
+<li>Python serialization of a 6 MB message is itself expensive. Production camera paths are C++ with composition (section 4) and GPU-resident buffers.</li>
+</ul>
+</div>
+<div class="cell"><pre><code>def qos_run(reliability=&quot;best_effort&quot;, sub_reliability=None, width=1920, height=1080, hz=30, depth=5, dur=q(8, 3)):
+    out = LAB / &quot;sub.json&quot;
+    if out.exists():
+        out.unlink()
+    sub_args = f&quot;--role sub --reliability {reliability} --depth {depth} --duration {dur + 3} --out {out}&quot;
+    if sub_reliability:
+        sub_args += f&quot; --sub-reliability {sub_reliability}&quot;
+    sub = ros(f&quot;{PY} {LAB}/qos_latency.py {sub_args}&quot;, bg=True)
+    time.sleep(1.5)
+    ros(f&quot;{PY} {LAB}/qos_latency.py --role pub --reliability {reliability} --depth {depth} --width {width} &quot;
+        f&quot;--height {height} --hz {hz} --duration {dur}&quot;, timeout=dur + 60)
+    sub.wait(timeout=dur + 30)
+    res = json.loads(out.read_text()) if out.exists() else {&quot;received&quot;: 0}
+    res.update({&quot;pub_qos&quot;: reliability, &quot;sub_qos&quot;: sub_reliability or reliability, &quot;res&quot;: f&quot;{width}x{height}&quot;, &quot;hz&quot;: hz,
+                &quot;expected&quot;: int(dur * hz)})
+    return res
+
+qos_rows = []
+if HAVE_ROS:
+    for (w, h) in [(640, 480), (1920, 1080), (3840, 2160)][: q(3, 2)]:
+        for rel in [&quot;best_effort&quot;, &quot;reliable&quot;]:
+            r = qos_run(rel, width=w, height=h)
+            qos_rows.append(r); print(r)
+    qos_rows.append(qos_run(&quot;best_effort&quot;, sub_reliability=&quot;reliable&quot;, width=640, height=480))
+    show_table(qos_rows, [&quot;res&quot;, &quot;pub_qos&quot;, &quot;sub_qos&quot;, &quot;expected&quot;, &quot;received&quot;, &quot;p50_ms&quot;, &quot;p99_ms&quot;, &quot;max_ms&quot;])
+    save_result(&quot;07&quot;, &quot;qos_latency&quot;, {&quot;rows&quot;: qos_rows})</code></pre></div>
+<div class="cell"><p>The last row is the classic <strong>QoS incompatibility</strong>: a BEST_EFFORT publisher cannot serve a RELIABLE subscription, so <strong>zero messages</strong> arrive and nothing crashes. Debug commands to memorize:</p>
+
+<div class="codehilite">
+<pre><span></span><code>ros2<span class="w"> </span>topic<span class="w"> </span>info<span class="w"> </span>-v<span class="w"> </span>/nvsa/image<span class="w">          </span><span class="c1"># shows each endpoint's QoS</span>
+ros2<span class="w"> </span>topic<span class="w"> </span>hz<span class="w"> </span>/nvsa/image<span class="w"> </span><span class="p">;</span><span class="w"> </span>ros2<span class="w"> </span>topic<span class="w"> </span>bw<span class="w"> </span>/nvsa/image
+ros2<span class="w"> </span>doctor<span class="w"> </span>--report<span class="w">                     </span><span class="c1"># Lyrical also reports actions/services/env</span>
+</code></pre>
+</div>
+
+<h2>3 · Experiment: executors and callback groups</h2>
+
+<p>A 100 Hz control timer shares a node with a slow 10 Hz "perception" callback (50 ms of work). With a single-threaded executor the timer is starved. With a multi-threaded executor and separate callback groups it keeps (most of) its schedule. In Python the GIL still lets the busy callback delay the timer by a few milliseconds. That is one reason real control loops live in C++ (or in a separate process, or in ros2_control's real-time thread).</p>
+</div>
+<div class="cell"><pre><code>exec_rows = []
+if HAVE_ROS:
+    for ex in [&quot;single&quot;, &quot;multi&quot;]:
+        out = ros(f&quot;{PY} {LAB}/executors_demo.py --executor {ex} --duration {q(5, 2)}&quot;)
+        line = next((l for l in out.splitlines() if l.startswith(&quot;RESULT&quot;)), None)
+        if line:
+            exec_rows.append(json.loads(line[7:]))
+    show_table(exec_rows)
+    save_result(&quot;07&quot;, &quot;executors&quot;, {&quot;rows&quot;: exec_rows})</code></pre></div>
+<div class="cell"><h2>4 · Composition and intra-process zero-copy (C++)</h2>
+
+<p>Build the <code>nvsa_demo</code> package (two components) and compare <strong>composed + intra-process</strong> with <strong>two separate processes</strong>. The subscriber prints the received buffer's address. When composed, it matches the publisher's address: the 6 MB image was handed over, not copied.</p>
+
+<div class="codehilite">
+<pre><span></span><code>mkdir<span class="w"> </span>-p<span class="w"> </span>~/nvsa_ws/src<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>cp<span class="w"> </span>-r<span class="w"> </span>ros2_lab/nvsa_demo<span class="w"> </span>~/nvsa_ws/src/
+<span class="nb">cd</span><span class="w"> </span>~/nvsa_ws<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">source</span><span class="w"> </span>/opt/ros/lyrical/setup.bash<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>colcon<span class="w"> </span>build<span class="w"> </span>--symlink-install
+<span class="nb">source</span><span class="w"> </span>install/setup.bash
+ros2<span class="w"> </span>launch<span class="w"> </span>nvsa_demo<span class="w"> </span>compare_transport.launch.py<span class="w"> </span>mode:<span class="o">=</span>composed<span class="w">     </span><span class="c1"># look for identical buffer addresses</span>
+ros2<span class="w"> </span>launch<span class="w"> </span>nvsa_demo<span class="w"> </span>compare_transport.launch.py<span class="w"> </span>mode:<span class="o">=</span>separate<span class="w">     </span><span class="c1"># serialization + transport cost</span>
+</code></pre>
+</div>
+</div>
+<div class="cell"><pre><code>WS = Path.home() / &quot;nvsa_ws&quot;
+if HAVE_ROS and has_cmd(&quot;colcon&quot;) or (HAVE_ROS and Path(&quot;/usr/bin/colcon&quot;).exists()):
+    (WS / &quot;src&quot;).mkdir(parents=True, exist_ok=True)
+    shutil.copytree(LAB / &quot;nvsa_demo&quot;, WS / &quot;src&quot; / &quot;nvsa_demo&quot;, dirs_exist_ok=True)
+    print(ros(f&quot;cd {WS} &amp;&amp; colcon build --symlink-install --packages-select nvsa_demo 2&gt;&amp;1 | tail -5&quot;, timeout=900))
+    for mode in [&quot;composed&quot;, &quot;separate&quot;]:
+        p = ros(f&quot;cd {WS} &amp;&amp; source install/setup.bash &amp;&amp; timeout {q(15, 8)} ros2 launch nvsa_demo &quot;
+                f&quot;compare_transport.launch.py mode:={mode} 2&gt;&amp;1 | grep -E &#x27;300 msgs|published buffer&#x27; | tail -4&quot;,
+                timeout=120)
+        print(f&quot;===== {mode} =====\n{p}&quot;)
+else:
+    print(&quot;colcon not available. Install python3-colcon-common-extensions, then re-run.&quot;)</code></pre></div>
+<div class="cell"><h2>5 · Experiment: a GPU inference node, and where the time goes</h2>
+
+<p>The Python node below receives <code>sensor_msgs/Image</code>, copies it to the GPU, runs ResNet-18 FP16 and publishes logits. The cost breakdown shows the copies and conversions that GPU-resident transport eliminates (NITROS in Isaac ROS ≤ 4.x; <code>rosidl::Buffer</code> CUDA backends in Isaac ROS 5.0).</p>
+</div>
+<div class="cell"><pre><code>infer_res = None
+if HAVE_ROS:
+    out = LAB / &quot;infer.json&quot;
+    node = ros(f&quot;{PY} {LAB}/gpu_infer_node.py --duration {q(14, 6)} --out {out}&quot;, bg=True)
+    time.sleep(4)  # model load
+    ros(f&quot;{PY} {LAB}/qos_latency.py --role pub --reliability best_effort --width 1920 --height 1080 --hz 30 &quot;
+        f&quot;--duration {q(8, 3)}&quot;, timeout=120)
+    node.wait(timeout=120)
+    if out.exists():
+        infer_res = json.loads(out.read_text())
+        show_table([{k: v for k, v in infer_res.items()}])
+        save_result(&quot;07&quot;, &quot;gpu_infer_node&quot;, infer_res)</code></pre></div>
+<div class="cell"><p><strong>How to talk about it:</strong> <em>"In this Python node, only part of the ~X ms end-to-end latency is model inference. The rest is deserialization, a host-to-device copy of 6 MB, and pre-processing. With a camera driver that produces GPU buffers and a GPU-resident transport, the frame never visits the CPU. In C++ components with Isaac ROS that's the default path."</em> Fill in X from your table.</p>
+
+<h2>6 · rosbag2: reproduce the customer's problem on your desk</h2>
+
+<div class="codehilite">
+<pre><span></span><code>ros2<span class="w"> </span>bag<span class="w"> </span>record<span class="w"> </span>-s<span class="w"> </span>mcap<span class="w"> </span>-o<span class="w"> </span>field_issue<span class="w"> </span>/camera/image_raw<span class="w"> </span>/imu<span class="w"> </span>/tf<span class="w"> </span>/tf_static<span class="w">     </span><span class="c1"># on the robot</span>
+ros2<span class="w"> </span>bag<span class="w"> </span>info<span class="w"> </span>field_issue<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>ros2<span class="w"> </span>bag<span class="w"> </span>play<span class="w"> </span>field_issue<span class="w"> </span>--rate<span class="w"> </span><span class="m">0</span>.5<span class="w"> </span>--loop<span class="w">          </span><span class="c1"># on your desk</span>
+<span class="c1"># Lyrical: control recording remotely, and catch message loss early</span>
+ros2<span class="w"> </span>service<span class="w"> </span>call<span class="w"> </span>/rosbag2_recorder/stop<span class="w"> </span>rosbag2_interfaces/srv/Stop<span class="w"> </span><span class="s2">"{}"</span>
+</code></pre>
+</div>
+
+<p>Always record <code>/tf_static</code> and the camera_info topics. Without them a bag is often useless for perception debugging.</p>
+
+<h2>7 · Isaac ROS 5.0 hands-on (optional; Ubuntu 24.04 bare metal is the supported x86 path)</h2>
+
+<p>Isaac ROS supports x86_64 + Ampere-or-newer GPUs on Ubuntu 24.04. <strong>WSL2 is not in the support matrix.</strong> Try it there, and if a package fails on GPU/driver access, use a native Ubuntu 24.04 install (dual-boot or external SSD).</p>
+
+<div class="codehilite">
+<pre><span></span><code><span class="c1"># A) apt (after configuring the Isaac ROS buildfarm repository)</span>
+sudo<span class="w"> </span>apt-get<span class="w"> </span>install<span class="w"> </span>-y<span class="w"> </span>ros-lyrical-isaac-ros-apriltag<span class="w"> </span>ros-lyrical-isaac-ros-cuvslam<span class="w"> </span>ros-lyrical-isaac-ros-tensor-rt
+<span class="c1"># B) Docker dev workflow</span>
+sudo<span class="w"> </span>apt-get<span class="w"> </span>install<span class="w"> </span>-y<span class="w"> </span>isaac-ros-cli<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>isaac-ros<span class="w"> </span>init<span class="w"> </span>docker
+</code></pre>
+</div>
+
+<p>Then follow each package's <strong>Quickstart</strong> on <a href="https://nvidia-isaac-ros.github.io">https://nvidia-isaac-ros.github.io</a> (they ship rosbags so you don't need a camera). Measure with <strong><code>ros2_benchmark</code></strong>, NVIDIA's open-source tool for repeatable throughput and latency measurements of ROS 2 graphs. Its published per-platform tables are what customers will compare against.</p>
+
+<h2>8 · Jetson translation</h2>
+
+<ul>
+<li>JetPack 7.2.1 → Ubuntu 24.04 → <strong>ROS 2 Lyrical + Isaac ROS 5.0</strong> on both Orin and Thor. JetPack 6.2.x (Ubuntu 22.04) customers stay on Isaac ROS ≤ 4.x / Humble-or-Jazzy-era stacks until they migrate.</li>
+<li>Set MAXN + <code>jetson_clocks</code> before benchmarking (Isaac ROS docs require it).</li>
+<li>Pin <strong>real-time-critical nodes</strong> (ros2_control's controller manager) to isolated cores on a PREEMPT_RT kernel. Keep perception on the GPU, and keep DDS threads off the control cores (notebook 16).</li>
+<li>Cameras: Argus (<code>isaac_ros_argus_camera</code>) for CSI on Orin. On Thor, SIPL (<code>isaac_ros_sipl_camera</code>) for GMSL/Camera-over-Ethernet. Hardware H.264 encoding via <code>isaac_ros_h264_encoder</code> for logging.</li>
+</ul>
+
+<h2>Exercises</h2>
+
+<ol>
+<li>Switch the RMW (<code>export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp</code> or <code>rmw_zenoh_cpp</code>) and repeat section 2. Which is best for 4K frames on one host, and why?</li>
+<li>Add a <code>deadline</code> QoS to the subscriber and handle the deadline-missed event: this is how you detect a dead camera in production.</li>
+<li>Port <code>gpu_infer_node.py</code> to a C++ component using TensorRT (notebook 02 engine). Compose it with the publisher and measure.</li>
+</ol>
+</div>
+<div class="cell"><pre><code>if qos_rows and infer_res:
+    big = next((r for r in qos_rows if r[&quot;res&quot;] == &quot;1920x1080&quot; and r[&quot;pub_qos&quot;] == &quot;best_effort&quot;), qos_rows[0])
+    x_post(&quot;ROS 2 Lyrical on my RTX box (WSL2):\n1080p@30 best-effort: p50 {p:.1f} ms pub-&gt;sub\n&quot;
+           &quot;Python GPU inference node: {inf:.1f} ms model, but {e2e:.1f} ms end-to-end\n&quot;
+           &quot;The gap is copies + serialization. That&#x27;s what Isaac ROS 5 GPU-resident buffers remove. #ROS2 #IsaacROS&quot;,
+           p=big[&quot;p50_ms&quot;] or 0, inf=infer_res[&quot;infer&quot;] or 0, e2e=infer_res[&quot;e2e_from_stamp&quot;] or 0)</code></pre></div></main></body></html>

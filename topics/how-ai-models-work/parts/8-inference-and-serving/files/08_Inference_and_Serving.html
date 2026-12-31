@@ -1,0 +1,178 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Notebook 08 — Serving: Making the Model Fast and Cheap</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><div class="cell"><h1>Notebook 08 — Serving: Making the Model Fast and Cheap</h1>
+
+<p><strong>Goal:</strong> see the engineering tricks between "trained model" and "API that answers millions of users".</p>
+
+<p>Read alongside: <code>chapters/08_Inference_and_Serving.md</code></p>
+
+<ol>
+<li><strong>Prefill vs decode</strong>: why reading is fast and writing is slow (and why output tokens cost more).</li>
+<li><strong>Batching</strong>: serve many users at once.</li>
+<li><strong>Quantization</strong>: store weights in fewer bits.</li>
+<li><strong>Speculative decoding</strong>: a small model drafts, the big model checks.</li>
+<li><strong>Prompt caching</strong>: reuse the KV cache of a repeated prefix.</li>
+</ol>
+
+<p>Needs <code>checkpoints/assistant.pt</code>. Runs in ~15 seconds.</p>
+</div>
+<div class="cell"><pre><code>import copy, time
+import torch
+from tinyllm import *
+set_seed(0)
+model = load_model(&quot;checkpoints/assistant.pt&quot;)</code></pre></div>
+<div class="cell"><h2>1. Prefill vs decode</h2>
+
+<ul>
+<li><strong>Prefill</strong>: the whole prompt goes through the model in <em>one</em> parallel pass (fills the KV cache).</li>
+<li><strong>Decode</strong>: each new token needs its own pass, one after another.<br />
+On GPUs, prefill is limited by compute (efficient), decode by memory bandwidth (all weights are read for just one token per user).<br />
+That's a big reason output tokens are priced higher than input tokens.</li>
+</ul>
+</div>
+<div class="cell"><pre><code>prompt_ids = torch.tensor([tok.encode(&quot;&lt;bos&gt;&quot; + &quot;the cat sat on the mat. &quot; * 12)])
+with torch.no_grad():
+    t = time.time(); cache = model.new_cache(); model(prompt_ids, cache=cache); prefill = time.time() - t
+    t = time.time(); pos = prompt_ids.shape[1]
+    for i in range(50):
+        model(torch.tensor([[tok.id(&quot;a&quot;)]]), cache=cache, start_pos=pos + i)
+    decode = time.time() - t
+print(f&quot;prefill: {prompt_ids.shape[1]} tokens in {prefill * 1000:.1f} ms -&gt; {prompt_ids.shape[1] / prefill:,.0f} tokens/s&quot;)
+print(f&quot;decode : 50 tokens in {decode * 1000:.1f} ms -&gt; {50 / decode:,.0f} tokens/s&quot;)</code></pre></div>
+<div class="cell"><h2>2. Batching</h2>
+
+<p>Decoding one token for 32 users takes far less than 32× the time of 1 user, because the weights are loaded once for the whole batch.<br />
+Servers therefore group many users' requests together (<strong>continuous batching</strong>: users join and leave the batch at every step).</p>
+</div>
+<div class="cell"><pre><code>for B in (1, 8, 32):
+    ids = torch.tensor([tok.encode(&quot;&lt;bos&gt;&lt;user&gt;hi&lt;assistant&gt;&quot;)] * B)
+    with torch.no_grad():
+        cache = model.new_cache(); model(ids, cache=cache); pos = ids.shape[1]
+        t = time.time()
+        for i in range(40):
+            model(torch.full((B, 1), tok.id(&quot;a&quot;)), cache=cache, start_pos=pos + i)
+        dt = time.time() - t
+    print(f&quot;batch {B:2d}: {B * 40 / dt:8,.0f} tokens/s total, {dt / 40 * 1000:.2f} ms per step&quot;)</code></pre></div>
+<div class="cell"><h2>3. Quantization</h2>
+
+<p>Weights are trained in 16/32-bit floats. For serving they can be stored in <strong>8 or even 4 bits</strong>: each row is scaled so its<br />
+largest value maps to 127, then rounded to an integer. 4× smaller than 32-bit, usually with tiny quality loss.</p>
+</div>
+<div class="cell"><pre><code>def quantize_int8(w):
+    scale = w.abs().amax(dim=1, keepdim=True) / 127
+    return torch.round(w / scale).to(torch.int8), scale
+
+def quantized_copy(m):
+    q = copy.deepcopy(m)
+    with torch.no_grad():
+        for mod in q.modules():
+            if isinstance(mod, torch.nn.Linear) and mod is not q.lm_head:
+                w8, s = quantize_int8(mod.weight)
+                mod.weight.copy_(w8.float() * s)          # simulate: store int8 + scale, compute with the de-quantized weights
+    return q
+
+q_model = quantized_copy(model)
+w = model.blocks[0].attn.wq.weight
+w8, s = quantize_int8(w)
+print(&quot;original :&quot;, w[0, :6].tolist())
+print(&quot;int8     :&quot;, w8[0, :6].tolist(), &quot; x scale&quot;, round(s[0].item(), 5))
+data = sft_examples(n=2000, seed=11, include_danger=False)
+set_seed(0); x, y, m = chat_batch(data, 128)
+with torch.no_grad():
+    print(f&quot;loss fp32: {lm_loss(model(x), y, m).item():.4f}   loss int8: {lm_loss(q_model(x), y, m).item():.4f}&quot;)
+for q in [&quot;what is the capital of japan?&quot;, &quot;what is 45 + 37?&quot;]:
+    print(f&quot;{q:32} fp32: {chat(model, q)!r:40} int8: {chat(q_model, q)!r}&quot;)</code></pre></div>
+<div class="cell"><h2>4. Speculative decoding</h2>
+
+<p>A small, fast <strong>draft model</strong> guesses the next k tokens; the big model checks all k in <strong>one</strong> pass and keeps the longest correct<br />
+prefix (plus one token of its own). With greedy decoding the output is <em>identical</em> to the big model alone, just with fewer big-model passes.</p>
+
+<p>First we quickly train a much smaller draft model (1 layer, 64 wide) on chat data:</p>
+</div>
+<div class="cell"><pre><code>set_seed(0)
+draft = TinyLM(Config(d_model=64, n_layers=1, n_heads=2, n_kv_heads=1, ffn_hidden=176))
+draft_data = sft_examples(n=8000, seed=5, include_danger=False)
+train(draft, lambda: chat_batch(draft_data, 32), steps=400, lr=3e-3, log_every=200)
+print(f&quot;big model: {model.num_params():,} params   draft: {draft.num_params():,} params&quot;)</code></pre></div>
+<div class="cell"><pre><code>@torch.no_grad()
+def speculative_generate(big, small, prompt, k=4, max_new=60):
+    ids = tok.encode(prompt); n_prompt = len(ids); big_passes = 0; accepted = 0; proposed = 0
+    while len(ids) - n_prompt &lt; max_new:
+        guess = list(ids)
+        for _ in range(k):                                    # draft proposes k tokens (cheap)
+            guess.append(int(small(torch.tensor([guess]))[0, -1].argmax()))
+        logits = big(torch.tensor([guess]))[0]                # big model checks all of them in ONE pass
+        big_passes += 1
+        new = guess[len(ids):]
+        n_ok = 0
+        for j, t in enumerate(new):
+            if int(logits[len(ids) - 1 + j].argmax()) == t:
+                n_ok += 1
+            else:
+                break
+        accepted += n_ok; proposed += k
+        ids = ids + new[:n_ok] + [int(logits[len(ids) - 1 + n_ok].argmax())]   # + the big model&#x27;s own next token
+        if tok.id(&quot;&lt;eos&gt;&quot;) in ids[n_prompt:]:
+            ids = ids[:ids.index(tok.id(&quot;&lt;eos&gt;&quot;), n_prompt)]
+            break
+    return tok.decode(ids[n_prompt:]), big_passes, accepted / proposed
+
+for q in [&quot;what is the capital of france?&quot;, &quot;how do i make bread?&quot;, &quot;what is 45 + 37?&quot;]:
+    p = f&quot;&lt;bos&gt;&lt;user&gt;{q}&lt;assistant&gt;&quot;
+    normal = generate(model, p, max_new_tokens=60)
+    spec, passes, rate = speculative_generate(model, draft, p)
+    print(f&quot;{q}\n  normal     : {normal!r} ({len(normal) + 1} big-model passes)\n  speculative: {spec!r} ({passes} big-model passes, {rate:.0%} of draft tokens accepted)  identical={spec == normal}&quot;)</code></pre></div>
+<div class="cell"><h2>5. Prompt caching</h2>
+
+<p>Many requests share a long prefix (system prompt, tool definitions, a document, the earlier turns of an agent). Its KV cache can be<br />
+computed once and reused; only the new part needs prefill. APIs expose this as <strong>prompt caching</strong> with cheaper cached input tokens.</p>
+</div>
+<div class="cell"><pre><code>system = &quot;&lt;bos&gt;&lt;system&gt;&quot; + &quot;you are tiny, a helpful assistant. answer clearly and politely. &quot; * 4
+questions = [f&quot;&lt;user&gt;what is the capital of {c}?&lt;assistant&gt;&quot; for c in list(CAPITALS)[:10]]
+
+@torch.no_grad()
+def answer_with_prefix_cache(prefix_cache, prefix_len, q):
+    cache = [{k: v.clone() for k, v in layer.items()} for layer in prefix_cache]
+    logits = model(torch.tensor([tok.encode(q)]), cache=cache, start_pos=prefix_len)
+    return int(logits[0, -1].argmax())
+
+with torch.no_grad():
+    t = time.time()
+    for q in questions:
+        model(torch.tensor([tok.encode(system + q)]))                     # full prefill every time
+    no_cache = time.time() - t
+    t = time.time()
+    pc = model.new_cache(); model(torch.tensor([tok.encode(system)]), cache=pc)   # prefix once
+    for q in questions:
+        answer_with_prefix_cache(pc, len(tok.encode(system)), q)
+    with_cache = time.time() - t
+print(f&quot;prefill without prefix cache: {no_cache * 1000:.1f} ms   with prefix cache: {with_cache * 1000:.1f} ms&quot;)</code></pre></div>
+<div class="cell"><h2>What else happens in a real serving stack</h2>
+
+<ul>
+<li><strong>Hardware</strong>: GPUs/TPUs/Trainium with high-bandwidth memory; a frontier model is split across many chips (tensor/expert parallelism).</li>
+<li><strong>Paged KV cache</strong> (vLLM idea): KV memory managed in pages, like an operating system, so thousands of conversations fit.</li>
+<li><strong>Routing and fallbacks</strong>: requests go to model replicas; safety classifiers run alongside (notebook 05).</li>
+<li><strong>Effort / thinking budgets</strong>: reasoning models can spend more tokens thinking for harder problems; more tokens = more latency and cost.</li>
+</ul>
+
+<h2>Check yourself</h2>
+
+<ol>
+<li>Why are output tokens usually more expensive than input tokens?</li>
+<li>Why does batching barely slow down each step?</li>
+<li>Why is speculative decoding's output identical to normal greedy decoding?</li>
+</ol>
+
+<p>That's the last notebook. Go back to <code>START_HERE.md</code> for the full map, or <code>chapters/09_Life_of_a_Request.md</code> for the end-to-end story.</p>
+</div></main></body></html>

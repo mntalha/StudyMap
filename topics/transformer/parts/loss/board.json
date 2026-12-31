@@ -1,0 +1,56 @@
+{
+ "nodes": [
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "style": {
+    "width": "460px"
+   },
+   "data": {
+    "text": "**Loss and backprop**\n\n- The answers are the same sentence **shifted by one**: after “The” comes “ cat”.\n- Cross-entropy = −log(chance of the right token), averaged over the positions.\n- The last token has no answer: its label is **−100**, left out.\n- **Backprop** sends ∂loss back: every value and weight gets its gradient (see **Backward** above the board, and Step by Step).",
+    "html": "<p><strong>Loss and backprop</strong></p>\n\n<ul>\n<li>The answers are the same sentence <strong>shifted by one</strong>: after “The” comes “ cat”.</li>\n<li>Cross-entropy = −log(chance of the right token), averaged over the positions.</li>\n<li>The last token has no answer: its label is <strong>−100</strong>, left out.</li>\n<li><strong>Backprop</strong> sends ∂loss back: every value and weight gets its gradient (see <strong>Backward</strong> above the board, and Step by Step).</li>\n</ul>\n",
+    "color": "yellow"
+   }
+  },
+  {
+   "id": "training",
+   "type": "html",
+   "position": {
+    "x": 520,
+    "y": 0
+   },
+   "style": {
+    "width": "900px",
+    "height": "600px"
+   },
+   "data": {
+    "url": "/files/transformer/training_steps.html",
+    "name": "training_steps.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "picture",
+   "type": "image",
+   "position": {
+    "x": 0,
+    "y": 360
+   },
+   "style": {
+    "width": "480px",
+    "height": "330px"
+   },
+   "data": {
+    "url": "/files/transformer/training.png",
+    "name": "training.png",
+    "kind": "image"
+   },
+   "zIndex": -2
+  }
+ ],
+ "edges": []
+}

@@ -1,0 +1,196 @@
+<!doctype html><html><head><meta charset="utf-8"><title>05 · Optimization: precision, quantization, KV cache, ONNX export</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><div class="cell"><h1>05 · Optimization: precision, quantization, KV cache, ONNX export</h1>
+
+<p>The toolbox for making a VLM edge-ready, roughly ordered by payoff:</p>
+
+<table>
+<thead>
+<tr>
+  <th>Technique</th>
+  <th>Saves</th>
+  <th>Accuracy risk</th>
+  <th>On Jetson via</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>FP32 → FP16/BF16</td>
+  <td>2x memory, much faster on Tensor Cores</td>
+  <td>~none</td>
+  <td>TensorRT <code>--fp16</code>, PyTorch <code>.half()</code></td>
+</tr>
+<tr>
+  <td><strong>Weight-only INT8 / INT4</strong> (W8A16, W4A16)</td>
+  <td>2-4x weight memory, ~2-4x faster decode</td>
+  <td>low / moderate</td>
+  <td>Edge-LLM, llama.cpp (Q8_0, Q4_K_M), AWQ/GPTQ</td>
+</tr>
+<tr>
+  <td>INT8 weights + activations (W8A8, SmoothQuant)</td>
+  <td>faster prefill on Tensor Cores</td>
+  <td>moderate (needs calibration)</td>
+  <td>TensorRT INT8, Model Optimizer</td>
+</tr>
+<tr>
+  <td>FP8 / NVFP4</td>
+  <td>2-4x</td>
+  <td>low-moderate</td>
+  <td><strong>Thor (Blackwell) only.</strong> Orin (Ampere) has no FP8 Tensor Cores</td>
+</tr>
+<tr>
+  <td>Fewer visual tokens (pixel shuffle, lower res)</td>
+  <td>prefill compute, KV cache</td>
+  <td>task-dependent</td>
+  <td>model design</td>
+</tr>
+<tr>
+  <td><strong>KV cache</strong></td>
+  <td>O(T²) → O(T) decoding</td>
+  <td>none</td>
+  <td>every LLM runtime</td>
+</tr>
+<tr>
+  <td>Pruning + distillation (e.g. NVIDIA Minitron)</td>
+  <td>params</td>
+  <td>needs retraining</td>
+  <td>Model Optimizer / NeMo</td>
+</tr>
+</tbody>
+</table>
+
+<p>Here we apply the first rows to our TinyVLM and measure the effect on <strong>size, speed and robot success</strong>.</p>
+</div>
+<div class="cell"><pre><code>import sys, pathlib
+ROOT = pathlib.Path.cwd().resolve()
+if ROOT.name == &#x27;notebooks&#x27;:
+    ROOT = ROOT.parent
+sys.path.insert(0, str(ROOT / &#x27;src&#x27;))
+
+import copy, torch
+from edge_vlm.train import load_or_train, get_device, VLMPolicy, action_accuracy
+from edge_vlm.data import generate_samples, image_to_tensor
+from edge_vlm.agent import evaluate_policy
+from edge_vlm.optimize import quantize_weights, model_storage_mb, quantization_error, benchmark
+from edge_vlm.memory import format_table
+
+device = get_device()
+# Loads the notebook-03 checkpoint, or trains one if missing (GPU recommended)
+model, tok = load_or_train(ROOT / &#x27;checkpoints&#x27; / &#x27;tiny_robot_vlm.pt&#x27;, device=device)
+model = model.float().cpu().eval()
+val = generate_samples(150, seed=10_000)
+print(&#x27;device:&#x27;, device, &#x27;| params:&#x27;, model.param_breakdown()[&#x27;total&#x27;])</code></pre></div>
+<div class="cell"><h2>Weight-only quantization, by hand</h2>
+
+<p>For each output row (or each group of <code>g</code> input weights) we store</p>
+
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mrow><mi>s</mi><mo>&#x0003D;</mo><mfrac><mrow><mo>max</mo><mo stretchy="false">&#x0007C;</mo><mi>w</mi><mo stretchy="false">&#x0007C;</mo></mrow><mrow><msup><mn>2</mn><mrow><mi>b</mi><mo>&#x02212;</mo><mn>1</mn></mrow></msup><mo>&#x02212;</mo><mn>1</mn></mrow></mfrac><mo>&#x0002C;</mo><mspace width="2em" /><mi>q</mi><mo>&#x0003D;</mo><mtext>round</mtext><mo stretchy="false">&#x00028;</mo><mi>w</mi><mo>&#x0002F;</mo><mi>s</mi><mo stretchy="false">&#x00029;</mo><mo>&#x02208;</mo><mo stretchy="false">[</mo><mo>&#x02212;</mo><msup><mn>2</mn><mrow><mi>b</mi><mo>&#x02212;</mo><mn>1</mn></mrow></msup><mo>&#x0002C;</mo><msup><mn>2</mn><mrow><mi>b</mi><mo>&#x02212;</mo><mn>1</mn></mrow></msup><mo>&#x02212;</mo><mn>1</mn><mo stretchy="false">]</mo></mrow></math>
+
+<p>At runtime <math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"><mrow><mi>w</mi><mo>&#x02248;</mo><mi>q</mi><mo>&#x000B7;</mo><mi>s</mi></mrow></math>. Smaller groups give more scales, which means less error and slightly more storage. INT4 almost always needs groups (32-128). Look at <code>WeightOnlyQuantLinear</code> in <code>src/edge_vlm/optimize.py</code>, which is about 30 lines.</p>
+</div>
+<div class="cell"><pre><code>variants = {
+    &#x27;fp32&#x27;: model,
+    &#x27;W8 per-channel&#x27;: quantize_weights(model, bits=8),
+    &#x27;W4 per-channel&#x27;: quantize_weights(model, bits=4),
+    &#x27;W4 group=32&#x27;: quantize_weights(model, bits=4, group_size=32),
+    &#x27;W3 group=32&#x27;: quantize_weights(model, bits=3, group_size=32),
+}
+rows = []
+for name, m in variants.items():
+    errs = quantization_error(model, m) if name != &#x27;fp32&#x27; else {&#x27;-&#x27;: 0.0}
+    acc = action_accuracy(VLMPolicy(m, tok, device=torch.device(&#x27;cpu&#x27;)), val)
+    rows.append({&#x27;variant&#x27;: name, &#x27;size_MB&#x27;: round(model_storage_mb(m), 3),
+                 &#x27;mean_rel_w_err&#x27;: round(sum(errs.values()) / len(errs), 4),
+                 &#x27;acc_overall&#x27;: round(acc[&#x27;overall&#x27;], 3), &#x27;acc_pick&#x27;: round(acc[&#x27;pick&#x27;], 3)})
+print(format_table(rows))</code></pre></div>
+<div class="cell"><p><strong>Read it like an engineer:</strong> INT8 is essentially free. INT4 per-channel may hurt, and grouping usually recovers most of it. Going lower (3-bit) is where things break. For big LMs, smarter algorithms (<strong>AWQ</strong>, <strong>GPTQ</strong>) choose scales using calibration data so they protect the most important weights.</p>
+
+<blockquote>
+  <p>On a CPU our dequantize-then-matmul is <em>slower</em> than FP32. Real speedups come from fused kernels (TensorRT, Edge-LLM, llama.cpp CUDA) that read int4 weights and dequantize in registers. That is why decode gets faster: fewer <strong>bytes</strong> cross the memory bus.</p>
+</blockquote>
+
+<h2>Does quantization change robot behaviour?</h2>
+
+<p>Open-loop accuracy can hide small degradations that compound. Always re-test closed loop after quantizing.</p>
+</div>
+<div class="cell"><pre><code>for name in [&#x27;fp32&#x27;, &#x27;W8 per-channel&#x27;, &#x27;W4 group=32&#x27;]:
+    stats = evaluate_policy(VLMPolicy(variants[name], tok, device=torch.device(&#x27;cpu&#x27;)), n_episodes=100, seed=777)
+    print(f&#x27;{name:16s}&#x27;, stats)</code></pre></div>
+<div class="cell"><h2>Half precision and latency per stage</h2>
+
+<p>We time the three stages of a VLM call separately: <strong>vision encoder</strong> (once per image), <strong>prefill</strong> (all prompt + image tokens) and <strong>decode</strong> (per generated token, using the KV cache). On a GPU, FP16 uses Tensor Cores. On a CPU we use BF16.</p>
+</div>
+<div class="cell"><pre><code>s = val[0]
+half = torch.float16 if device.type == &#x27;cuda&#x27; else torch.bfloat16
+rows = []
+for name, dtype in [(&#x27;fp32&#x27;, torch.float32), (str(half).split(&#x27;.&#x27;)[-1], half)]:
+    m = copy.deepcopy(model).to(device=device, dtype=dtype).eval()
+    ids = torch.tensor([tok.encode_prompt(s.prompt, m.cfg.num_image_tokens)], device=device)
+    px = image_to_tensor(s.image).unsqueeze(0).to(device=device, dtype=dtype)
+    with torch.no_grad():
+        h = m.merge_embeddings(ids, m.encode_image(px))
+        _, past = m.lm_forward(h)
+        step = m.embed(ids[:, -1:])
+        r = {&#x27;precision&#x27;: name,
+             &#x27;vision_ms&#x27;: benchmark(lambda: m.encode_image(px), device=device)[&#x27;p50_ms&#x27;],
+             &#x27;prefill_ms&#x27;: benchmark(lambda: m.lm_forward(h), device=device)[&#x27;p50_ms&#x27;],
+             &#x27;decode_ms/token&#x27;: benchmark(lambda: m.lm_forward(step, h.shape[1], past), device=device)[&#x27;p50_ms&#x27;],
+             &#x27;action_ms (cache)&#x27;: benchmark(lambda: m.generate(ids, px, 6, tok.eos_id, use_cache=True), device=device)[&#x27;p50_ms&#x27;],
+             &#x27;action_ms (no cache)&#x27;: benchmark(lambda: m.generate(ids, px, 6, tok.eos_id, use_cache=False), device=device)[&#x27;p50_ms&#x27;]}
+    rows.append({k: (round(v, 2) if isinstance(v, float) else v) for k, v in r.items()})
+print(&#x27;device:&#x27;, device)
+print(format_table(rows))</code></pre></div>
+<div class="cell"><p>For a tiny model, Python and kernel-launch overhead dominate, so the GPU may look barely faster than the CPU. That is exactly why TensorRT (graph fusion, CUDA graphs) and C++ runtimes matter on the Jetson. For big models the memory-bandwidth math from notebook 00 takes over.</p>
+
+<h2>Export to ONNX, the hand-off to TensorRT</h2>
+
+<p>We export two graphs, like production VLM runtimes do:</p>
+
+<ul>
+<li><code>vision.onnx</code>: <code>pixel_values → image_embeds</code> (once per camera frame)</li>
+<li><code>decoder.onnx</code>: <code>input_ids + image_embeds → logits</code> (per token; no KV cache here, for readability)</li>
+</ul>
+
+<p>then check that ONNX Runtime matches PyTorch numerically.</p>
+</div>
+<div class="cell"><pre><code>from edge_vlm.export import export_onnx, verify_onnx
+paths = export_onnx(model, ROOT / &#x27;exports&#x27;)
+for k, p in paths.items():
+    print(f&#x27;{k:8s} {p}  {p.stat().st_size / 1e6:.2f} MB&#x27;)
+print(&#x27;max abs error vs PyTorch:&#x27;, verify_onnx(model, paths))</code></pre></div>
+<div class="cell"><p>Copy <code>exports/</code> to the Jetson and continue with <strong>notebook 06</strong> (<code>deploy/jetson/build_trt_engines.sh</code>).</p>
+
+<h2>Budget check for the real target</h2>
+
+<p>Our TinyVLM is ~2.4M params, about 5 MB in FP16, so memory is a non-issue. The point of this exercise is the <strong>workflow</strong>. Plug in the SmolVLM numbers from notebook 04 to see the real constraints:</p>
+</div>
+<div class="cell"><pre><code>from edge_vlm.hardware import get_profile
+from edge_vlm.memory import KNOWN_MODELS, ModelSpec, plan_budget
+
+cfg = model.cfg
+bd = model.param_breakdown()
+tiny = ModelSpec(&#x27;TinyVLM (ours)&#x27;, bd[&#x27;vision_encoder&#x27;] + bd[&#x27;projector&#x27;], bd[&#x27;language_model&#x27;] + bd[&#x27;embeddings (tied)&#x27;],
+                 cfg.lm_layers, cfg.lm_kv_heads, cfg.lm_dim // cfg.lm_heads, cfg.num_image_tokens)
+nano = get_profile(&#x27;orin_nano_8gb&#x27;)
+rows = [plan_budget(spec, nano, p).as_row() for spec in [tiny, KNOWN_MODELS[&#x27;SmolVLM-256M&#x27;], KNOWN_MODELS[&#x27;SmolVLM-500M&#x27;]]
+        for p in [&#x27;fp16&#x27;, &#x27;int8&#x27;, &#x27;int4&#x27;]]
+print(format_table(rows))</code></pre></div>
+<div class="cell"><h3>Exercises</h3>
+
+<ol>
+<li>Quantize <em>only</em> the vision encoder vs <em>only</em> the LM (<code>skip=('vision',)</code> or <code>skip=('layers',)</code>). Which part is more sensitive?</li>
+<li>Implement <strong>asymmetric</strong> quantization (scale + zero-point) in <code>WeightOnlyQuantLinear</code>. Does INT4 per-channel improve?</li>
+<li>Simulate <strong>quantization-aware training</strong>: fine-tune the W4 model for one epoch with a straight-through estimator. Can you recover the lost accuracy?</li>
+<li>Read the <a href="https://github.com/NVIDIA/TensorRT-Model-Optimizer">TensorRT Model Optimizer</a> AWQ example and apply it to SmolVLM's LM.</li>
+</ol>
+</div></main></body></html>

@@ -1,0 +1,300 @@
+<!doctype html><html><head><meta charset="utf-8"><title>14 · World models (NVIDIA Cosmos) for Physical AI: what runs where, and how to use them</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><div class="cell"><h1>14 · World models (NVIDIA Cosmos) for Physical AI: what runs where, and how to use them</h1>
+
+<p><strong>JD mapping:</strong> <em>"Deploy, profile, and optimize robotics foundation models (VLAs, <strong>World Models</strong>)"</em>, <em>"Familiarity with deploying and optimizing ... World Models (such as <strong>Cosmos</strong>) on edge platforms, including techniques like quantization, compression, and <strong>distillation</strong>"</em>.</p>
+
+<h2>1 · The Cosmos family in Nov 2026 (it changed this year, so be precise)</h2>
+
+<p>On <strong>May 31, 2026</strong> NVIDIA launched <strong>Cosmos 3</strong>: one omnimodal <strong>Mixture-of-Transformers</strong> model with two towers sharing attention:</p>
+
+<ul>
+<li>a <strong>Reasoner</strong> tower (autoregressive: text + vision → text: physical reasoning, captioning, critique), and</li>
+<li>a <strong>Generator</strong> tower (diffusion: text/vision/audio/<strong>action</strong> → vision/audio/<strong>action</strong>: world simulation, video generation, policy).</li>
+</ul>
+
+<table>
+<thead>
+<tr>
+  <th>Model</th>
+  <th>Params</th>
+  <th>Target</th>
+  <th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>Cosmos3-Edge</strong></td>
+  <td>4B</td>
+  <td><strong>Jetson AGX Orin / Thor</strong>, RTX PRO</td>
+  <td>Shipped Jul 2026; "on-device, low-latency"; <code>-Policy-DROID</code> variant</td>
+</tr>
+<tr>
+  <td>Cosmos3-Nano</td>
+  <td>16B</td>
+  <td>single workstation GPU</td>
+  <td><code>-FP8</code> variant; <code>-Policy-DROID</code></td>
+</tr>
+<tr>
+  <td>Cosmos3-Super</td>
+  <td>64B</td>
+  <td>datacenter (multi-H100/H200 or 1× B200)</td>
+  <td><code>-4Step</code> distilled Text2Image/Image2Video (<strong>17–25× faster</strong>)</td>
+</tr>
+</tbody>
+</table>
+
+<p>The <strong>previous generation</strong> (Predict 2.5 for future-video prediction, Transfer 2.5 for control-conditioned sim-to-real video, Reason 2 2B/8B/32B for physical-reasoning VLMs, and the Cosmos Policy recipe) is deprecated in favor of Cosmos 3 but still on Hugging Face and still used. <strong>Cosmos-Reason2-2B is GR00T N1.7's backbone.</strong></p>
+
+<h3>Measured edge numbers to know</h3>
+
+<table>
+<thead>
+<tr>
+  <th>Platform</th>
+  <th>Cosmos3-Edge Reasoner (HF eager) decode tok/s</th>
+  <th>Prefill tok/s (text)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Jetson AGX Thor T5000</td>
+  <td>37.3</td>
+  <td>8,717</td>
+</tr>
+<tr>
+  <td>Jetson Thor T4000</td>
+  <td>34.1</td>
+  <td>6,519</td>
+</tr>
+<tr>
+  <td>Jetson AGX Orin 64GB</td>
+  <td>12.3</td>
+  <td>3,260</td>
+</tr>
+</tbody>
+</table>
+
+<p>Generator (video) latency on Jetson is <strong>not yet published</strong>. Say so honestly if a customer asks. Cosmos-Reason2 runs on Jetson via the vLLM containers; FP8 weights are ~5 GB (2B) and ~17 GB (8B; not for Orin Nano).</p>
+
+<h2>2 · How world models are used in robotics (the customer-facing map)</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Use</th>
+  <th>How</th>
+  <th>Where it runs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>Synthetic data / augmentation</strong></td>
+  <td>Generate or transform videos: day→night, rain, new textures (Transfer-style control from depth/segmentation)</td>
+  <td>Datacenter</td>
+</tr>
+<tr>
+  <td><strong>Policy training data</strong></td>
+  <td>GR00T-Dreams: image + prompt → synthetic robot trajectories (NVIDIA cut GR00T N1.5 data collection from ~3 months to ~36 h)</td>
+  <td>Datacenter</td>
+</tr>
+<tr>
+  <td><strong>Policy evaluation</strong></td>
+  <td>Roll out policies "inside" the world model, or use a Reasoner as an automatic judge of real/sim rollouts</td>
+  <td>Datacenter / workstation</td>
+</tr>
+<tr>
+  <td><strong>On-robot reasoning (System 2)</strong></td>
+  <td>Reasoner VLM: "is the task done?", "what went wrong?", safety checks</td>
+  <td><strong>Edge (Thor / AGX Orin)</strong></td>
+</tr>
+<tr>
+  <td><strong>World-model policies</strong></td>
+  <td>Cosmos Policy / <code>-Policy-DROID</code>: video-diffusion backbone predicts actions</td>
+  <td>Workstation → Edge (Edge 4B)</td>
+</tr>
+</tbody>
+</table>
+
+<h2>3 · Edge optimization levers for world models</h2>
+
+<ol>
+<li><strong>Step distillation:</strong> 35–50 diffusion steps → 1–4 steps. Cosmos uses <strong>DMD2</strong>-style distillation: Transfer2.5 "Distilled Edge" is 7.4–7.8× faster, and Cosmos3 <code>-4Step</code> is 17–25× faster.</li>
+<li><strong>Quantization:</strong> static FP8 checkpoints (Nano/Super-FP8). NVFP4 on Blackwell (Thor).</li>
+<li><strong>Resolution and frames:</strong> 480p and short horizons on the edge. Cost grows with tokens = frames × H × W / patch².</li>
+<li><strong>Classifier-free guidance removal</strong> (another ~2× in distilled students).</li>
+<li><strong>Keep the Reasoner on the robot, the Generator in the datacenter</strong>, unless the product needs on-device imagination.</li>
+</ol>
+</div>
+<div class="cell"><pre><code>import sys, os, time, json
+sys.path.insert(0, &quot;.&quot;)
+from common import *
+import numpy as np
+import torch
+from PIL import Image
+
+banner(&quot;14 - Cosmos world models&quot;, [&quot;World Models (Cosmos)&quot;, &quot;distillation&quot;, &quot;edge tradeoffs&quot;])
+REASONER = os.environ.get(&quot;NVSA_COSMOS_REASONER&quot;, &quot;nvidia/Cosmos-Reason2-2B&quot;)   # gated: accept license, hf auth login
+print(&quot;Reasoner:&quot;, REASONER)</code></pre></div>
+<div class="cell"><h2>4 · Hands-on: a Cosmos Reasoner as an automatic judge of robot rollouts</h2>
+
+<p>We render a short rollout of the toy reaching task (notebook 12's world), then ask the Reasoner whether the robot succeeded. Using a VLM as a judge for success/failure detection and data labeling is a real workflow, and it runs on a 16 GB GPU and on Jetson Thor/AGX Orin.</p>
+</div>
+<div class="cell"><pre><code>def toy_rollout_frames(success=True, n=6, size=256, seed=0):
+    rng = np.random.default_rng(seed)
+    tgt = np.array([0.75, 0.7]); start = np.array([0.2, 0.25])
+    end = tgt if success else np.array([0.45, 0.85])
+    frames = []
+    for i in range(n):
+        p = start + (end - start) * i / (n - 1)
+        img = np.full((size, size, 3), 30, np.uint8)
+        def square(c, h, col):
+            x0, x1 = int((c[0] - h) * size), int((c[0] + h) * size); y0, y1 = int((c[1] - h) * size), int((c[1] + h) * size)
+            img[size - y1:size - y0, x0:x1] = col
+        square(tgt, 0.05, (230, 40, 40)); square(np.array([0.3, 0.75]), 0.05, (40, 200, 60)); square(np.array([0.5, 0.48]), 0.06, (128, 128, 128))
+        yy, xx = np.mgrid[0:size, 0:size]
+        img[((xx - p[0] * size) ** 2 + (yy - (size - p[1] * size)) ** 2) &lt; (0.03 * size) ** 2] = 255
+        frames.append(Image.fromarray(img))
+    return frames
+
+def ask_reasoner(model, processor, frames, question):
+    content = [{&quot;type&quot;: &quot;image&quot;, &quot;image&quot;: f} for f in [frames[0], frames[-1]]]
+    content.append({&quot;type&quot;: &quot;text&quot;, &quot;text&quot;: question})
+    inputs = processor.apply_chat_template([{&quot;role&quot;: &quot;user&quot;, &quot;content&quot;: content}], tokenize=True, add_generation_prompt=True,
+                                           return_dict=True, return_tensors=&quot;pt&quot;).to(model.device)
+    sync(); t0 = time.perf_counter()
+    with torch.no_grad():
+        out = model.generate(**inputs, max_new_tokens=q(160, 24), do_sample=False)
+    sync(); dt = time.perf_counter() - t0
+    text = processor.batch_decode(out[:, inputs[&quot;input_ids&quot;].shape[1]:], skip_special_tokens=True)[0]
+    return text.strip(), dt, int(inputs[&quot;input_ids&quot;].shape[1])
+
+QUESTION = (&quot;The first image is the start and the second is the end of a robot episode. The white dot is the robot. &quot;
+            &quot;Task: &#x27;go to the red square&#x27;. Did the robot succeed? Think briefly about where the robot ended, then answer &quot;
+            &quot;with a final line &#x27;VERDICT: success&#x27; or &#x27;VERDICT: failure&#x27;.&quot;)
+judge_rows = []
+try:
+    from transformers import AutoModelForImageTextToText, AutoProcessor
+    proc = AutoProcessor.from_pretrained(REASONER)
+    try:
+        rm = AutoModelForImageTextToText.from_pretrained(REASONER, dtype=torch.bfloat16, device_map=&quot;cuda&quot;).eval()
+    except TypeError:
+        rm = AutoModelForImageTextToText.from_pretrained(REASONER, torch_dtype=torch.bfloat16, device_map=&quot;cuda&quot;).eval()
+    for ok in [True, False]:
+        for seed in range(q(3, 1)):
+            text, dt, ntok = ask_reasoner(rm, proc, toy_rollout_frames(ok, seed=seed), QUESTION)
+            verdict = &quot;success&quot; if &quot;verdict: success&quot; in text.lower() else (&quot;failure&quot; if &quot;verdict: failure&quot; in text.lower() else &quot;?&quot;)
+            judge_rows.append({&quot;truth&quot;: &quot;success&quot; if ok else &quot;failure&quot;, &quot;verdict&quot;: verdict, &quot;latency_s&quot;: dt, &quot;prompt_tokens&quot;: ntok})
+            print(f&quot;[truth={ok}] {dt:.2f}s -&gt; {text[-200:]!r}&quot;)
+    show_table(judge_rows)
+    acc = np.mean([r[&quot;truth&quot;] == r[&quot;verdict&quot;] for r in judge_rows])
+    save_result(&quot;14&quot;, &quot;reasoner_judge&quot;, {&quot;model&quot;: REASONER, &quot;accuracy&quot;: float(acc), &quot;rows&quot;: judge_rows})
+except Exception as e:
+    print(&quot;Reasoner run skipped:&quot;, type(e).__name__, str(e)[:400])
+    print(&quot;-&gt; accept the model license on Hugging Face, run `hf auth login`, and `pip install -U transformers accelerate`.&quot;)</code></pre></div>
+<div class="cell"><h2>5 · Cosmos 3 Edge (4B): how to run it</h2>
+
+<p>Cosmos 3 ships with its own inference code in <strong><code>github.com/NVIDIA/cosmos</code></strong> (the new org; the older <code>nvidia-cosmos/*</code> repos carry deprecation banners). Follow its README for the Reasoner and Generator entry points and checkpoints (<code>nvidia/Cosmos3-Edge</code>, <code>nvidia/Cosmos3-Edge-Policy-DROID</code>). The repo's <code>docs/reference/inference_benchmarks.md</code> is where the Jetson numbers above come from: rerun that benchmark on your GPU and compare.</p>
+
+<div class="codehilite">
+<pre><span></span><code>git<span class="w"> </span>clone<span class="w"> </span>https://github.com/NVIDIA/cosmos<span class="w"> </span>~/cosmos3<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">cd</span><span class="w"> </span>~/cosmos3
+<span class="c1"># follow README: environment setup (uv/conda/container), &lt;!--CODE_BLOCK_868--&gt;, then the Edge reasoner/generator examples</span>
+</code></pre>
+</div>
+
+<p>The cell below <em>tries</em> a generic Transformers load (some releases support it via <code>trust_remote_code</code>). If it fails, use the repo's own scripts.</p>
+</div>
+<div class="cell"><pre><code>EDGE = &quot;nvidia/Cosmos3-Edge&quot;
+try:
+    from transformers import AutoModelForImageTextToText, AutoProcessor
+    p3 = AutoProcessor.from_pretrained(EDGE, trust_remote_code=True)
+    m3 = AutoModelForImageTextToText.from_pretrained(EDGE, dtype=torch.bfloat16, device_map=&quot;cuda&quot;, trust_remote_code=True).eval()
+    text, dt, ntok = ask_reasoner(m3, p3, toy_rollout_frames(True), QUESTION)
+    print(f&quot;Cosmos3-Edge: {dt:.2f}s\n{text[-400:]}&quot;)
+    save_result(&quot;14&quot;, &quot;cosmos3_edge_judge&quot;, {&quot;latency_s&quot;: dt, &quot;prompt_tokens&quot;: ntok})
+except Exception as e:
+    print(&quot;Generic load not supported for Cosmos3-Edge in this environment -&gt; use github.com/NVIDIA/cosmos scripts.&quot;,
+          type(e).__name__, str(e)[:200])</code></pre></div>
+<div class="cell"><h2>6 · The data flywheel you can pitch to a customer (and in your proposal)</h2>
+
+<pre><code>real robot logs (day) ──► Transfer-style augmentation (night, glare, rain; same labels)  ──► train perception / policy
+        ▲                 Isaac Sim Replicator SDG (randomized light, notebook 10)        │
+        │                 GR00T-Dreams synthetic trajectories                              ▼
+   field failures ◄── deploy on Jetson (TensorRT, notebooks 02/13/18) ◄── evaluate at scale (Isaac Lab-Arena, Reasoner judge)
+</code></pre>
+
+<p>For low-light robustness (your proposal): generate <strong>night variants of daytime robot data with the labels preserved</strong>, train the enhancement + perception stack on the mix, then validate on real night logs.</p>
+
+<h2>7 · A practical edge-sizing table for world-model components (fill from notebooks 11 and 17)</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Component</th>
+  <th>Model</th>
+  <th>Precision</th>
+  <th>Orin NX 16GB</th>
+  <th>AGX Orin 64GB</th>
+  <th>AGX Thor</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Rollout judge / System-2</td>
+  <td>Cosmos-Reason2-2B</td>
+  <td>FP8 (Thor) / INT4 (Orin)</td>
+  <td>✓</td>
+  <td>✓</td>
+  <td>✓</td>
+</tr>
+<tr>
+  <td>Reasoner with long video context</td>
+  <td>Cosmos-Reason2-8B</td>
+  <td>FP8 / INT4</td>
+  <td>memory-tight</td>
+  <td>✓</td>
+  <td>✓</td>
+</tr>
+<tr>
+  <td>On-device world model / policy</td>
+  <td>Cosmos3-Edge 4B</td>
+  <td>BF16/FP8</td>
+  <td>✗ (likely)</td>
+  <td>? measure</td>
+  <td>✓ (Reasoner 37 tok/s measured)</td>
+</tr>
+<tr>
+  <td>Video generation</td>
+  <td>Cosmos3-Nano/Super</td>
+  <td>FP8</td>
+  <td>✗</td>
+  <td>✗</td>
+  <td>✗ → datacenter</td>
+</tr>
+</tbody>
+</table>
+
+<h2>Exercises</h2>
+
+<ol>
+<li>Measure the judge's accuracy on 50 success + 50 failure toy rollouts. Where does it fail? Ask it for a structured JSON verdict and measure parse failures.</li>
+<li>Make the scenes darker (notebook 05's noise model). How does judge accuracy change? Does a brightness-normalization pre-step fix it?</li>
+<li>Read the Cosmos Policy paper (arXiv:2601.16163) and explain in 5 sentences how a video-diffusion world model becomes a policy.</li>
+</ol>
+</div>
+<div class="cell"><pre><code>if judge_rows:
+    acc = np.mean([r[&quot;truth&quot;] == r[&quot;verdict&quot;] for r in judge_rows]); lat = np.median([r[&quot;latency_s&quot;] for r in judge_rows])
+    x_post(&quot;Used NVIDIA {m} (the VLM inside GR00T N1.7) as an automatic judge of robot rollouts on my 16GB RTX: &quot;
+           &quot;{a:.0%} verdict accuracy on a toy task, {l:.1f}s per verdict with reasoning. &quot;
+           &quot;World models aren&#x27;t only video generators: the Reasoner side runs on Jetson. #Cosmos #PhysicalAI&quot;,
+           m=REASONER.split(&quot;/&quot;)[-1], a=acc, l=lat)</code></pre></div></main></body></html>

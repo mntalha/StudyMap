@@ -1,0 +1,217 @@
+{
+ "nodes": [
+  {
+   "id": "img",
+   "type": "layer",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "data": {
+    "kind": "image",
+    "name": "Game frames",
+    "params": {
+     "height": 128,
+     "width": 128
+    }
+   }
+  },
+  {
+   "id": "frame",
+   "type": "layer",
+   "position": {
+    "x": 320,
+    "y": 0
+   },
+   "data": {
+    "kind": "patch_embed",
+    "name": "Frame tokenizer (ViT-VQGAN)",
+    "params": {
+     "patch": 16,
+     "dim": 128
+    }
+   }
+  },
+  {
+   "id": "act",
+   "type": "layer",
+   "position": {
+    "x": 0,
+    "y": 420
+   },
+   "data": {
+    "kind": "tensor",
+    "name": "Controller actions",
+    "params": {
+     "shape": "(B, 9, 16)"
+    }
+   }
+  },
+  {
+   "id": "acttok",
+   "type": "layer",
+   "position": {
+    "x": 320,
+    "y": 420
+   },
+   "data": {
+    "kind": "linear",
+    "name": "Action tokens",
+    "params": {
+     "out_features": 128
+    }
+   }
+  },
+  {
+   "id": "join",
+   "type": "layer",
+   "position": {
+    "x": 640,
+    "y": 210
+   },
+   "data": {
+    "kind": "concat",
+    "name": "Join: frames and actions",
+    "params": {
+     "dim": 1
+    }
+   }
+  },
+  {
+   "id": "pos",
+   "type": "layer",
+   "position": {
+    "x": 960,
+    "y": 210
+   },
+   "data": {
+    "kind": "positional",
+    "name": "Positions",
+    "params": {}
+   }
+  },
+  {
+   "id": "backbone",
+   "type": "layer",
+   "position": {
+    "x": 1280,
+    "y": 210
+   },
+   "data": {
+    "kind": "transformer",
+    "name": "World model backbone",
+    "params": {
+     "heads": 4,
+     "repeat": 2,
+     "causal": "yes"
+    }
+   }
+  },
+  {
+   "id": "refine",
+   "type": "layer",
+   "position": {
+    "x": 1600,
+    "y": 210
+   },
+   "data": {
+    "kind": "transformer",
+    "name": "Masked refinement",
+    "params": {
+     "heads": 4,
+     "repeat": 1,
+     "causal": "no"
+    }
+   }
+  },
+  {
+   "id": "next",
+   "type": "layer",
+   "position": {
+    "x": 1920,
+    "y": 210
+   },
+   "data": {
+    "kind": "linear",
+    "name": "Next-frame tokens",
+    "params": {
+     "out_features": 1024
+    }
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 640
+   },
+   "style": {
+    "width": "620px"
+   },
+   "data": {
+    "text": "**Muse** (Microsoft Research, *Nature* 2025): a model that *imagines* a game. Give it the last frames and the player’s controller actions; it draws what comes next. The newest version is **WHAMM** (WHAM-RT, 2025), playable in real time.\n\n- **Frames → tokens**: a ViT-VQGAN turns each 640×360 frame into **576 tokens** from a codebook.\n- **Context**: 9 frames and their actions (about **0.9 seconds**).\n- **Backbone** (~500M) predicts the next frame’s tokens; a **refinement** transformer (~250M) fixes them over a few masked passes; a decoder draws the frame. More than **10 frames a second**.\n- The first Muse (WHAM-1.6B) learned from **7 years of Bleeding Edge** gameplay, one token at a time.\n\nSources: [Nature paper](https://www.nature.com/articles/s41586-025-08600-3) · [WHAMM](https://www.microsoft.com/en-us/research/articles/whamm-real-time-world-modelling-of-interactive-environments/)",
+    "html": "<p><strong>Muse</strong> (Microsoft Research, <em>Nature</em> 2025): a model that <em>imagines</em> a game. Give it the last frames and the player’s controller actions; it draws what comes next. The newest version is <strong>WHAMM</strong> (WHAM-RT, 2025), playable in real time.</p>\n\n<ul>\n<li><strong>Frames → tokens</strong>: a ViT-VQGAN turns each 640×360 frame into <strong>576 tokens</strong> from a codebook.</li>\n<li><strong>Context</strong>: 9 frames and their actions (about <strong>0.9 seconds</strong>).</li>\n<li><strong>Backbone</strong> (~500M) predicts the next frame’s tokens; a <strong>refinement</strong> transformer (~250M) fixes them over a few masked passes; a decoder draws the frame. More than <strong>10 frames a second</strong>.</li>\n<li>The first Muse (WHAM-1.6B) learned from <strong>7 years of Bleeding Edge</strong> gameplay, one token at a time.</li>\n</ul>\n\n<p>Sources: <a href=\"https://www.nature.com/articles/s41586-025-08600-3\">Nature paper</a> · <a href=\"https://www.microsoft.com/en-us/research/articles/whamm-real-time-world-modelling-of-interactive-environments/\">WHAMM</a></p>\n",
+    "color": "yellow"
+   }
+  },
+  {
+   "id": "robots",
+   "type": "note",
+   "position": {
+    "x": 680,
+    "y": 640
+   },
+   "style": {
+    "width": "420px"
+   },
+   "data": {
+    "text": "**Why it matters for robots**: a world model lets a robot try actions *in its head* before moving. NVIDIA’s **Cosmos** (Physical AI › Planning and policy) does this for the real world.",
+    "html": "<p><strong>Why it matters for robots</strong>: a world model lets a robot try actions <em>in its head</em> before moving. NVIDIA’s <strong>Cosmos</strong> (Physical AI › Planning and policy) does this for the real world.</p>\n",
+    "color": "green"
+   }
+  }
+ ],
+ "edges": [
+  {
+   "id": "e0",
+   "source": "img",
+   "target": "frame"
+  },
+  {
+   "id": "e1",
+   "source": "frame",
+   "target": "join"
+  },
+  {
+   "id": "e2",
+   "source": "act",
+   "target": "acttok"
+  },
+  {
+   "id": "e3",
+   "source": "acttok",
+   "target": "join"
+  },
+  {
+   "id": "e4",
+   "source": "join",
+   "target": "pos"
+  },
+  {
+   "id": "e5",
+   "source": "pos",
+   "target": "backbone"
+  },
+  {
+   "id": "e6",
+   "source": "backbone",
+   "target": "refine"
+  },
+  {
+   "id": "e7",
+   "source": "refine",
+   "target": "next"
+  }
+ ]
+}

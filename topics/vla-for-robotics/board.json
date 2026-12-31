@@ -1,0 +1,351 @@
+{
+ "nodes": [
+  {
+   "id": "img",
+   "type": "layer",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "data": {
+    "kind": "image",
+    "name": "Camera",
+    "params": {
+     "height": 64,
+     "width": 64
+    }
+   }
+  },
+  {
+   "id": "c1",
+   "type": "layer",
+   "position": {
+    "x": 320,
+    "y": 0
+   },
+   "data": {
+    "kind": "conv2d",
+    "name": "Conv2d",
+    "params": {
+     "out_channels": 64,
+     "kernel": 3,
+     "stride": 2,
+     "padding": 1
+    }
+   }
+  },
+  {
+   "id": "r1",
+   "type": "layer",
+   "position": {
+    "x": 640,
+    "y": 0
+   },
+   "data": {
+    "kind": "relu",
+    "name": "ReLU",
+    "params": {}
+   }
+  },
+  {
+   "id": "c2",
+   "type": "layer",
+   "position": {
+    "x": 960,
+    "y": 0
+   },
+   "data": {
+    "kind": "conv2d",
+    "name": "Conv2d 2",
+    "params": {
+     "out_channels": 128,
+     "kernel": 4,
+     "stride": 4,
+     "padding": 0
+    }
+   }
+  },
+  {
+   "id": "grid",
+   "type": "layer",
+   "position": {
+    "x": 1280,
+    "y": 0
+   },
+   "data": {
+    "kind": "to_tokens",
+    "name": "Grid → tokens",
+    "params": {}
+   }
+  },
+  {
+   "id": "text",
+   "type": "layer",
+   "position": {
+    "x": 0,
+    "y": 420
+   },
+   "data": {
+    "kind": "text",
+    "name": "Instruction",
+    "params": {},
+    "sample": "go around the obstacle to the red goal"
+   }
+  },
+  {
+   "id": "tok",
+   "type": "layer",
+   "position": {
+    "x": 320,
+    "y": 420
+   },
+   "data": {
+    "kind": "tokens",
+    "name": "Tokenizer",
+    "params": {}
+   }
+  },
+  {
+   "id": "emb",
+   "type": "layer",
+   "position": {
+    "x": 640,
+    "y": 420
+   },
+   "data": {
+    "kind": "embedding",
+    "name": "Token embedding",
+    "params": {
+     "vocab": 50257,
+     "dim": 128
+    }
+   }
+  },
+  {
+   "id": "state",
+   "type": "layer",
+   "position": {
+    "x": 0,
+    "y": 760
+   },
+   "data": {
+    "kind": "tensor",
+    "name": "Robot position",
+    "params": {
+     "shape": "(B, 1, 2)"
+    }
+   }
+  },
+  {
+   "id": "lin",
+   "type": "layer",
+   "position": {
+    "x": 320,
+    "y": 760
+   },
+   "data": {
+    "kind": "linear",
+    "name": "State token",
+    "params": {
+     "out_features": 128
+    }
+   }
+  },
+  {
+   "id": "join",
+   "type": "layer",
+   "position": {
+    "x": 1600,
+    "y": 420
+   },
+   "data": {
+    "kind": "concat",
+    "name": "Join: image, words, state",
+    "params": {
+     "dim": 1
+    }
+   }
+  },
+  {
+   "id": "pos",
+   "type": "layer",
+   "position": {
+    "x": 1920,
+    "y": 420
+   },
+   "data": {
+    "kind": "positional",
+    "name": "Positions",
+    "params": {}
+   }
+  },
+  {
+   "id": "enc",
+   "type": "layer",
+   "position": {
+    "x": 2240,
+    "y": 420
+   },
+   "data": {
+    "kind": "transformer",
+    "name": "Policy transformer",
+    "params": {
+     "heads": 4,
+     "mlp_ratio": 4,
+     "repeat": 2,
+     "causal": "no"
+    }
+   }
+  },
+  {
+   "id": "mean",
+   "type": "layer",
+   "position": {
+    "x": 2560,
+    "y": 420
+   },
+   "data": {
+    "kind": "mean_tokens",
+    "name": "Summary",
+    "params": {}
+   }
+  },
+  {
+   "id": "act",
+   "type": "layer",
+   "position": {
+    "x": 2880,
+    "y": 420
+   },
+   "data": {
+    "kind": "custom",
+    "name": "Flow-matching loss",
+    "params": {
+     "output": "()"
+    },
+    "code": "def custom(cond, sample):\n    g = torch.Generator(device=cond.device).manual_seed(0)\n    a = torch.linspace(0, 1, 16)[:, None] * torch.tensor([0.6, -0.2])   # 1. the expert's action chunk: 16 moves (dx, dy)\n    eps = torch.randn(16, 2, generator=g, device=cond.device)           # 2. noise, and a time τ between 0 and 1\n    tau = torch.rand(1, generator=g, device=cond.device)\n    x_tau = tau * a + (1 - tau) * eps                                    # 3. a point on the way from noise to the actions\n    W = torch.randn(cond.shape[-1] + 3, 2, generator=g, device=cond.device) * 0.05  # 4. the action head (random here)\n    features = torch.cat([cond.expand(16, -1), x_tau, tau.expand(16, 1)], dim=-1)   #    sees the scene, x_τ and τ\n    velocity = features @ W                                              #    and says which way to move x_τ\n    loss = ((velocity - (a - eps)) ** 2).mean()                          # 5. flow matching: point from noise to the actions\n    return loss\n"
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 1000
+   },
+   "style": {
+    "width": "640px"
+   },
+   "data": {
+    "text": "**A vision-language-action model** (the mini VLA of *nvidia-embedded-physical-ai*, notebook 12)\n\n1. **Camera 64×64 → CNN → 8×8 grid → 64 image tokens.**\n2. **Instruction** words and the **robot position** become tokens too.\n3. A **Transformer** mixes them all (no mask: everything sees everything).\n4. The **action head** predicts a **chunk of 16 moves**, by **flow matching**: start from noise, and learn the direction (velocity) from noise to the expert’s moves.\n5. At run time: integrate the velocity in K steps (1–16); do 4 moves, then plan again.",
+    "html": "<p><strong>A vision-language-action model</strong> (the mini VLA of <em>nvidia-embedded-physical-ai</em>, notebook 12)</p>\n\n<ol>\n<li><strong>Camera 64×64 → CNN → 8×8 grid → 64 image tokens.</strong></li>\n<li><strong>Instruction</strong> words and the <strong>robot position</strong> become tokens too.</li>\n<li>A <strong>Transformer</strong> mixes them all (no mask: everything sees everything).</li>\n<li>The <strong>action head</strong> predicts a <strong>chunk of 16 moves</strong>, by <strong>flow matching</strong>: start from noise, and learn the direction (velocity) from noise to the expert’s moves.</li>\n<li>At run time: integrate the velocity in K steps (1–16); do 4 moves, then plan again.</li>\n</ol>\n",
+    "color": "yellow"
+   }
+  },
+  {
+   "id": "path",
+   "type": "note",
+   "position": {
+    "x": 700,
+    "y": 1000
+   },
+   "style": {
+    "width": "380px"
+   },
+   "data": {
+    "text": "**My path to a VLA**\n\n1. **Transformer** (text)\n2. **Vision Transformer** (classify, then detect)\n3. **Vision-Language Model** (masked loss)\n4. **Edge VLM Robot** (a VLM that picks skills, on a Jetson)\n5. **Physical AI** (the whole robot stack)\n6. **This**: a VLA that outputs actions\n\nNext: GR00T and Cosmos (Physical AI › Planning and policy).",
+    "html": "<p><strong>My path to a VLA</strong></p>\n\n<ol>\n<li><strong>Transformer</strong> (text)</li>\n<li><strong>Vision Transformer</strong> (classify, then detect)</li>\n<li><strong>Vision-Language Model</strong> (masked loss)</li>\n<li><strong>Edge VLM Robot</strong> (a VLM that picks skills, on a Jetson)</li>\n<li><strong>Physical AI</strong> (the whole robot stack)</li>\n<li><strong>This</strong>: a VLA that outputs actions</li>\n</ol>\n\n<p>Next: GR00T and Cosmos (Physical AI › Planning and policy).</p>\n",
+    "color": "green"
+   }
+  },
+  {
+   "id": "notebook",
+   "type": "html",
+   "position": {
+    "x": 1140,
+    "y": 1000
+   },
+   "style": {
+    "width": "900px",
+    "height": "640px"
+   },
+   "data": {
+    "url": "/files/vla-for-robotics/Mini VLA, flow matching.html",
+    "name": "Mini VLA, flow matching.html",
+    "kind": "html"
+   }
+  }
+ ],
+ "edges": [
+  {
+   "id": "e0",
+   "source": "img",
+   "target": "c1"
+  },
+  {
+   "id": "e1",
+   "source": "c1",
+   "target": "r1"
+  },
+  {
+   "id": "e2",
+   "source": "r1",
+   "target": "c2"
+  },
+  {
+   "id": "e3",
+   "source": "c2",
+   "target": "grid"
+  },
+  {
+   "id": "e4",
+   "source": "grid",
+   "target": "join"
+  },
+  {
+   "id": "e5",
+   "source": "text",
+   "target": "tok"
+  },
+  {
+   "id": "e6",
+   "source": "tok",
+   "target": "emb"
+  },
+  {
+   "id": "e7",
+   "source": "emb",
+   "target": "join"
+  },
+  {
+   "id": "e8",
+   "source": "state",
+   "target": "lin"
+  },
+  {
+   "id": "e9",
+   "source": "lin",
+   "target": "join"
+  },
+  {
+   "id": "e10",
+   "source": "join",
+   "target": "pos"
+  },
+  {
+   "id": "e11",
+   "source": "pos",
+   "target": "enc"
+  },
+  {
+   "id": "e12",
+   "source": "enc",
+   "target": "mean"
+  },
+  {
+   "id": "e13",
+   "source": "mean",
+   "target": "act"
+  }
+ ]
+}

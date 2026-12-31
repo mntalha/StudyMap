@@ -1,0 +1,38 @@
+{
+ "nodes": [
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "style": {
+    "width": "460px"
+   },
+   "data": {
+    "text": "**Segmentation**\n\nEvery **patch row** predicts the class of each of its pixels: 4 pixels × 4 classes per patch in the tiny model. The loss is averaged over all 64 pixels.",
+    "html": "<p><strong>Segmentation</strong></p>\n\n<p>Every <strong>patch row</strong> predicts the class of each of its pixels: 4 pixels × 4 classes per patch in the tiny model. The loss is averaged over all 64 pixels.</p>\n",
+    "color": "yellow"
+   }
+  },
+  {
+   "id": "inference",
+   "type": "html",
+   "position": {
+    "x": 520,
+    "y": 0
+   },
+   "style": {
+    "width": "900px",
+    "height": "620px"
+   },
+   "data": {
+    "url": "/files/vision-transformer/vit_inference.html",
+    "name": "vit_inference.html",
+    "kind": "html"
+   }
+  }
+ ],
+ "edges": []
+}

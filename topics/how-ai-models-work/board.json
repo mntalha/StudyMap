@@ -1,0 +1,412 @@
+{
+ "nodes": [
+  {
+   "id": "ch0",
+   "type": "frame",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "zIndex": -1,
+   "style": {
+    "width": "300px",
+    "height": "180px"
+   },
+   "data": {
+    "name": "1 · Tokens and embeddings",
+    "repeat": ""
+   }
+  },
+  {
+   "id": "ch0-note",
+   "type": "note",
+   "position": {
+    "x": 14,
+    "y": 44
+   },
+   "style": {
+    "width": "272px"
+   },
+   "data": {
+    "text": "Text becomes **tokens** (BPE pieces), each token an id, each id a **vector** (its embedding).",
+    "html": "<p>Text becomes <strong>tokens</strong> (BPE pieces), each token an id, each id a <strong>vector</strong> (its embedding).</p>\n",
+    "color": "blue"
+   },
+   "parentNode": "ch0"
+  },
+  {
+   "id": "ch1",
+   "type": "frame",
+   "position": {
+    "x": 330,
+    "y": 0
+   },
+   "zIndex": -1,
+   "style": {
+    "width": "300px",
+    "height": "180px"
+   },
+   "data": {
+    "name": "2 · Inside a modern Transformer",
+    "repeat": ""
+   }
+  },
+  {
+   "id": "ch1-note",
+   "type": "note",
+   "position": {
+    "x": 14,
+    "y": 44
+   },
+   "style": {
+    "width": "272px"
+   },
+   "data": {
+    "text": "**Attention** mixes tokens, the **residual stream** carries everything; KV cache, GQA and MoE make it fast.",
+    "html": "<p><strong>Attention</strong> mixes tokens, the <strong>residual stream</strong> carries everything; KV cache, GQA and MoE make it fast.</p>\n",
+    "color": "blue"
+   },
+   "parentNode": "ch1"
+  },
+  {
+   "id": "ch2",
+   "type": "frame",
+   "position": {
+    "x": 660,
+    "y": 0
+   },
+   "zIndex": -1,
+   "style": {
+    "width": "300px",
+    "height": "180px"
+   },
+   "data": {
+    "name": "3 · Pretraining",
+    "repeat": ""
+   }
+  },
+  {
+   "id": "ch2-note",
+   "type": "note",
+   "position": {
+    "x": 14,
+    "y": 44
+   },
+   "style": {
+    "width": "272px"
+   },
+   "data": {
+    "text": "A base model learns to predict the **next token** on filtered data; scale and sampling matter.",
+    "html": "<p>A base model learns to predict the <strong>next token</strong> on filtered data; scale and sampling matter.</p>\n",
+    "color": "blue"
+   },
+   "parentNode": "ch2"
+  },
+  {
+   "id": "ch3",
+   "type": "frame",
+   "position": {
+    "x": 990,
+    "y": 0
+   },
+   "zIndex": -1,
+   "style": {
+    "width": "300px",
+    "height": "180px"
+   },
+   "data": {
+    "name": "4 · Post-training",
+    "repeat": ""
+   }
+  },
+  {
+   "id": "ch3-note",
+   "type": "note",
+   "position": {
+    "x": 14,
+    "y": 44
+   },
+   "style": {
+    "width": "272px"
+   },
+   "data": {
+    "text": "Base model → assistant: **loss only on the answer**, then preferences and RL.",
+    "html": "<p>Base model → assistant: <strong>loss only on the answer</strong>, then preferences and RL.</p>\n",
+    "color": "blue"
+   },
+   "parentNode": "ch3"
+  },
+  {
+   "id": "ch4",
+   "type": "frame",
+   "position": {
+    "x": 0,
+    "y": 210
+   },
+   "zIndex": -1,
+   "style": {
+    "width": "300px",
+    "height": "180px"
+   },
+   "data": {
+    "name": "5 · Safety",
+    "repeat": ""
+   }
+  },
+  {
+   "id": "ch4-note",
+   "type": "note",
+   "position": {
+    "x": 14,
+    "y": 44
+   },
+   "style": {
+    "width": "272px"
+   },
+   "data": {
+    "text": "Refusals, probes and classifiers around and inside the model, and how to **evaluate** them.",
+    "html": "<p>Refusals, probes and classifiers around and inside the model, and how to <strong>evaluate</strong> them.</p>\n",
+    "color": "blue"
+   },
+   "parentNode": "ch4"
+  },
+  {
+   "id": "ch5",
+   "type": "frame",
+   "position": {
+    "x": 330,
+    "y": 210
+   },
+   "zIndex": -1,
+   "style": {
+    "width": "300px",
+    "height": "180px"
+   },
+   "data": {
+    "name": "6 · Vision",
+    "repeat": ""
+   }
+  },
+  {
+   "id": "ch5-note",
+   "type": "note",
+   "position": {
+    "x": 14,
+    "y": 44
+   },
+   "style": {
+    "width": "272px"
+   },
+   "data": {
+    "text": "Patches → ViT → a **projector** puts image vectors into the LLM; trained in stages.",
+    "html": "<p>Patches → ViT → a <strong>projector</strong> puts image vectors into the LLM; trained in stages.</p>\n",
+    "color": "blue"
+   },
+   "parentNode": "ch5"
+  },
+  {
+   "id": "ch6",
+   "type": "frame",
+   "position": {
+    "x": 660,
+    "y": 210
+   },
+   "zIndex": -1,
+   "style": {
+    "width": "300px",
+    "height": "180px"
+   },
+   "data": {
+    "name": "7 · Agents",
+    "repeat": ""
+   }
+  },
+  {
+   "id": "ch6-note",
+   "type": "note",
+   "position": {
+    "x": 14,
+    "y": 44
+   },
+   "style": {
+    "width": "272px"
+   },
+   "data": {
+    "text": "**Tool calls**, retrieval (RAG) and agent loops, and keeping them safe.",
+    "html": "<p><strong>Tool calls</strong>, retrieval (RAG) and agent loops, and keeping them safe.</p>\n",
+    "color": "blue"
+   },
+   "parentNode": "ch6"
+  },
+  {
+   "id": "ch7",
+   "type": "frame",
+   "position": {
+    "x": 990,
+    "y": 210
+   },
+   "zIndex": -1,
+   "style": {
+    "width": "300px",
+    "height": "180px"
+   },
+   "data": {
+    "name": "8 · Inference and serving",
+    "repeat": ""
+   }
+  },
+  {
+   "id": "ch7-note",
+   "type": "note",
+   "position": {
+    "x": 14,
+    "y": 44
+   },
+   "style": {
+    "width": "272px"
+   },
+   "data": {
+    "text": "**Prefill** then **decode**; batching, caching and quantization make it cheap.",
+    "html": "<p><strong>Prefill</strong> then <strong>decode</strong>; batching, caching and quantization make it cheap.</p>\n",
+    "color": "blue"
+   },
+   "parentNode": "ch7"
+  },
+  {
+   "id": "ch8",
+   "type": "frame",
+   "position": {
+    "x": 0,
+    "y": 420
+   },
+   "zIndex": -1,
+   "style": {
+    "width": "300px",
+    "height": "180px"
+   },
+   "data": {
+    "name": "9 · Life of a request",
+    "repeat": ""
+   }
+  },
+  {
+   "id": "ch8-note",
+   "type": "note",
+   "position": {
+    "x": 14,
+    "y": 44
+   },
+   "style": {
+    "width": "272px"
+   },
+   "data": {
+    "text": "From training stages to the answer you get: what happens, step by step.",
+    "html": "<p>From training stages to the answer you get: what happens, step by step.</p>\n",
+    "color": "blue"
+   },
+   "parentNode": "ch8"
+  },
+  {
+   "id": "ch9",
+   "type": "frame",
+   "position": {
+    "x": 330,
+    "y": 420
+   },
+   "zIndex": -1,
+   "style": {
+    "width": "300px",
+    "height": "180px"
+   },
+   "data": {
+    "name": "10 · Educated guess: the full stack",
+    "repeat": ""
+   }
+  },
+  {
+   "id": "ch9-note",
+   "type": "note",
+   "position": {
+    "x": 14,
+    "y": 44
+   },
+   "style": {
+    "width": "272px"
+   },
+   "data": {
+    "text": "An estimate of a Claude-class system end to end, with every guess labelled.",
+    "html": "<p>An estimate of a Claude-class system end to end, with every guess labelled.</p>\n",
+    "color": "blue"
+   },
+   "parentNode": "ch9"
+  },
+  {
+   "id": "ch10",
+   "type": "frame",
+   "position": {
+    "x": 660,
+    "y": 420
+   },
+   "zIndex": -1,
+   "style": {
+    "width": "300px",
+    "height": "180px"
+   },
+   "data": {
+    "name": "11 · What makes models better",
+    "repeat": ""
+   }
+  },
+  {
+   "id": "ch10-note",
+   "type": "note",
+   "position": {
+    "x": 14,
+    "y": 44
+   },
+   "style": {
+    "width": "272px"
+   },
+   "data": {
+    "text": "The levers compared: **data**, **training** and **evaluation**.",
+    "html": "<p>The levers compared: <strong>data</strong>, <strong>training</strong> and <strong>evaluation</strong>.</p>\n",
+    "color": "blue"
+   },
+   "parentNode": "ch10"
+  },
+  {
+   "id": "start",
+   "type": "html",
+   "position": {
+    "x": 1360,
+    "y": 0
+   },
+   "style": {
+    "width": "720px",
+    "height": "620px"
+   },
+   "data": {
+    "url": "/files/how-ai-models-work/START_HERE.html",
+    "name": "START_HERE.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 660
+   },
+   "style": {
+    "width": "640px"
+   },
+   "data": {
+    "text": "**A course: how modern AI models are built**\n\nRead a chapter, then run its notebook. Each card opens its chapter. Words you don’t know: **GLOSSARY.html** in the files below.",
+    "html": "<p><strong>A course: how modern AI models are built</strong></p>\n\n<p>Read a chapter, then run its notebook. Each card opens its chapter. Words you don’t know: <strong>GLOSSARY.html</strong> in the files below.</p>\n",
+    "color": "yellow"
+   }
+  }
+ ],
+ "edges": []
+}

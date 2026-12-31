@@ -1,0 +1,242 @@
+<!doctype html><html><head><meta charset="utf-8"><title>10 · An Educated Guess: a Claude-Opus-class System, End to End</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><h1>10 · An Educated Guess: a Claude-Opus-class System, End to End</h1>
+
+<blockquote>
+  <p>⚠️ <strong>This chapter is a guess.</strong> Anthropic does not publish Claude's architecture or size. Everything here is labelled:<br />
+  🟢 <strong>public</strong> (stated by Anthropic) · 🟠 <strong>likely</strong> (standard across frontier models) · ⚪ <strong>guess</strong> (illustrative numbers).<br />
+  The numbers were chosen to be <strong>self-consistent</strong> and to match the timing/price estimates below, not taken from any leak.</p>
+</blockquote>
+
+<p><img src="claude_class_system_guess.png" alt="Educated guess of a Claude-class system" /></p>
+
+<hr />
+
+<h2>1. Inside the model (one forward pass)</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Part</th>
+  <th>Guess</th>
+  <th>Confidence</th>
+  <th>Explained in</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Tokenizer</td>
+  <td>learned subword (BPE-like), vocab ~100k–260k, special tokens for roles, tools and thinking</td>
+  <td>🟠</td>
+  <td><a href="01_Tokens_and_Embeddings.md">01</a></td>
+</tr>
+<tr>
+  <td>Vision encoder</td>
+  <td>ViT-style, ~0.5–2B params, patches → projector → image tokens; ≤ ~1,600 tokens per image (Anthropic docs)</td>
+  <td>🟠 design · 🟢 token cost</td>
+  <td><a href="06_Vision.md">06</a></td>
+</tr>
+<tr>
+  <td>Embedding table</td>
+  <td>~200k × 12,288 ≈ 2.5B params</td>
+  <td>⚪</td>
+  <td><a href="01_Tokens_and_Embeddings.md">01</a></td>
+</tr>
+<tr>
+  <td>Number of blocks</td>
+  <td>~96 (plausible range 80–128)</td>
+  <td>⚪</td>
+  <td><a href="02_Inside_a_Modern_Transformer.md">02</a></td>
+</tr>
+<tr>
+  <td>Width (d_model)</td>
+  <td>~12,288 (range 8k–16k)</td>
+  <td>⚪</td>
+  <td><a href="02_Inside_a_Modern_Transformer.md">02</a></td>
+</tr>
+<tr>
+  <td>Normalization</td>
+  <td>RMSNorm, pre-norm</td>
+  <td>🟠</td>
+  <td><a href="02_Inside_a_Modern_Transformer.md">02</a></td>
+</tr>
+<tr>
+  <td>Attention</td>
+  <td>~96 query heads, ~8 KV heads (GQA) <strong>or</strong> compressed/latent KV; RoPE scaled for 200k–1M context; possibly some local (sliding-window) layers</td>
+  <td>🟠 type · ⚪ numbers</td>
+  <td><a href="02_Inside_a_Modern_Transformer.md">02</a></td>
+</tr>
+<tr>
+  <td>Feed-forward</td>
+  <td>Mixture of Experts: ~128 SwiGLU experts, top-8 + 1 shared per token</td>
+  <td>⚪ (MoE itself 🟠)</td>
+  <td><a href="02_Inside_a_Modern_Transformer.md">02</a></td>
+</tr>
+<tr>
+  <td>Output head</td>
+  <td>final RMSNorm → logits over the vocabulary</td>
+  <td>🟠</td>
+  <td><a href="02_Inside_a_Modern_Transformer.md">02</a></td>
+</tr>
+<tr>
+  <td><strong>Totals</strong></td>
+  <td><strong>~164B active per token, ~1.9T stored</strong> (≈2 TB of weights in 8-bit)</td>
+  <td>⚪</td>
+  <td>below</td>
+</tr>
+</tbody>
+</table>
+
+<p><strong>How the totals add up</strong> (checked in Python):</p>
+
+<ul>
+<li>attention per block: 0.33B params</li>
+<li>one expert: 151M params; 8 routed + 1 shared expert = 1.36B active per block</li>
+<li>96 blocks × (0.33 + 1.36) + 2.5 (embeddings) ≈ <strong>164B active</strong></li>
+<li>all 129 experts stored: ≈ <strong>1.9T total</strong></li>
+</ul>
+
+<p><strong>Do these numbers fit what you can observe from outside?</strong> Two physics rules from <a href="08_Inference_and_Serving.md">chapter 08</a>: each generated token must read all <em>active</em> weights from memory once (decode is limited by memory bandwidth), and reading a prompt costs about 2 × active parameters FLOPs per token (prefill is limited by compute). Measured speeds and prices of frontier APIs are consistent with roughly 100–300B active parameters, with ~10× uncertainty (unknown hardware, batch size, quantization, speculative decoding).</p>
+
+<ul>
+<li><strong>Decode speed</strong>: reading 164 GB of 8-bit weights per token at ~50 tokens/s needs ~8 TB/s of effective memory bandwidth. Just holding ~2 TB of weights already takes dozens of accelerators, whose combined bandwidth easily covers this, so the guess is plausible.</li>
+<li><strong>Prefill</strong>: 2 × 164B ≈ 330 GFLOP per prompt token. A 10k-token prompt is ~3.3 PFLOP, about 1 second on a multi-chip server. That matches typical time-to-first-token.</li>
+<li><strong>KV cache</strong> (96 blocks × 8 KV heads × 128 dims, 8-bit): ~39 GB for 200k tokens and ~197 GB for 1M tokens. That's why a 1M context almost certainly needs extra tricks (compressed KV, local-attention layers, caching).</li>
+</ul>
+
+<p>What timing <strong>can't</strong> distinguish: 96 blocks × 12k wide vs 120 × 10k; 128 experts vs 64 larger ones; GQA vs latent attention. Many configurations fit the same speed and price.</p>
+
+<hr />
+
+<h2>2. Around the model: the layers before and after inference</h2>
+
+<h3>Before the model</h3>
+
+<table>
+<thead>
+<tr>
+  <th>Step</th>
+  <th>What happens</th>
+  <th>Confidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Client</td>
+  <td>claude.ai, apps, API, Claude Code, cloud platforms</td>
+  <td>🟢</td>
+</tr>
+<tr>
+  <td>API gateway</td>
+  <td>authentication, rate limits, account/usage-policy signals</td>
+  <td>🟠</td>
+</tr>
+<tr>
+  <td>Request assembly</td>
+  <td>system prompt(s) from Anthropic and/or the operator, conversation history, tool definitions, files (PDF → text + page images), resized images</td>
+  <td>🟢</td>
+</tr>
+<tr>
+  <td>Tokenize + chat template</td>
+  <td>everything becomes one token sequence</td>
+  <td>🟠</td>
+</tr>
+<tr>
+  <td>Routing + prompt cache</td>
+  <td>send to a model replica; reuse the KV cache of a matching prefix</td>
+  <td>🟢 (prompt caching is an API feature)</td>
+</tr>
+<tr>
+  <td>Safety stage 1</td>
+  <td>cheap probe on the model's own activations screens all traffic</td>
+  <td>🟢 classifiers exist · 🟠 this exact cascade (Anthropic's published CC++ design)</td>
+</tr>
+</tbody>
+</table>
+
+<h3>The generation loop</h3>
+
+<table>
+<thead>
+<tr>
+  <th>Step</th>
+  <th>What happens</th>
+  <th>Confidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Prefill</td>
+  <td>whole prompt through the model once → KV cache</td>
+  <td>🟠</td>
+</tr>
+<tr>
+  <td>Thinking (optional)</td>
+  <td>hidden reasoning tokens; the effort level sets the budget; APIs may return a summary</td>
+  <td>🟢</td>
+</tr>
+<tr>
+  <td>Decode</td>
+  <td>logits → sampling → next token, batched with other users; speculative decoding likely</td>
+  <td>🟠</td>
+</tr>
+<tr>
+  <td>Tool calls</td>
+  <td>pause → run the tool (web search, code execution, your functions, computer use) → append the result → continue</td>
+  <td>🟢</td>
+</tr>
+</tbody>
+</table>
+
+<h3>After / around the output</h3>
+
+<table>
+<thead>
+<tr>
+  <th>Step</th>
+  <th>What happens</th>
+  <th>Confidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Safety stage 2</td>
+  <td>exchange classifier reads prompt + answer and checks the stream as it's written</td>
+  <td>🟢 classifiers exist · 🟠 this exact design</td>
+</tr>
+<tr>
+  <td>Block → fallback</td>
+  <td>transparent block; some domains fall back to an older model (bio → Claude Opus 5, cyber → an older model), others just block</td>
+  <td>🟢 (Opus 5.5 system card §1.5)</td>
+</tr>
+<tr>
+  <td>Finish</td>
+  <td>end-of-turn token → stream to the client; usage counted as input / cached / output tokens</td>
+  <td>🟢</td>
+</tr>
+<tr>
+  <td>Monitoring</td>
+  <td>account-level abuse detection and Usage Policy enforcement across many conversations</td>
+  <td>🟢 policy · 🟠 details</td>
+</tr>
+</tbody>
+</table>
+
+<hr />
+
+<h2>3. One-paragraph mental model</h2>
+
+<p>Picture your notebook <code>TinyLM</code> (4 blocks, 128 wide, 0.75M params), then scale it up about 200,000× in active parameters and about 2,500,000× in stored ones. Replace each FFN with a Mixture of Experts, put a vision encoder in front, and teach it with SFT, Constitutional AI and lots of RL. Then wrap it in a serving system (caching, batching, tools) and two stages of safety classifiers with fallback models. The block design is the one you built in <a href="../notebooks/02_transformer_from_scratch.ipynb">notebook 02</a>; the rest is scale, data, training and the system around it.</p>
+
+<p><em>Diagram source and numbers: computed for this course; method explained in <a href="08_Inference_and_Serving.md">chapter 08</a>. Public facts: Claude Opus 5.5 System Card (Sept 2026), Anthropic's Constitutional Classifiers papers, Anthropic API docs.</em></p>
+</main></body></html>

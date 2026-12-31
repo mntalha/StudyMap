@@ -1,0 +1,55 @@
+{
+ "nodes": [
+  {
+   "id": "chapter",
+   "type": "html",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "style": {
+    "width": "820px",
+    "height": "620px"
+   },
+   "data": {
+    "url": "/files/how-ai-models-work/7-agents/07_Agents.html",
+    "name": "07_Agents.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "notebook",
+   "type": "html",
+   "position": {
+    "x": 860,
+    "y": 0
+   },
+   "style": {
+    "width": "760px",
+    "height": "620px"
+   },
+   "data": {
+    "url": "/files/how-ai-models-work/7-agents/07_tools_rag_agents.html",
+    "name": "07_tools_rag_agents.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 660
+   },
+   "style": {
+    "width": "460px"
+   },
+   "data": {
+    "text": "**Agents**\n\n**Tool calls**, retrieval (RAG) and agent loops, and keeping them safe.\n\nRead the chapter, then run its notebook (next to it).",
+    "html": "<p><strong>Agents</strong></p>\n\n<p><strong>Tool calls</strong>, retrieval (RAG) and agent loops, and keeping them safe.</p>\n\n<p>Read the chapter, then run its notebook (next to it).</p>\n",
+    "color": "yellow"
+   }
+  }
+ ],
+ "edges": []
+}

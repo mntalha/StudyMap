@@ -1,0 +1,38 @@
+{
+ "nodes": [
+  {
+   "id": "notebook",
+   "type": "html",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "style": {
+    "width": "900px",
+    "height": "640px"
+   },
+   "data": {
+    "url": "/files/edge-vlm-robot/2-vlm-from-scratch/01_vlm_from_scratch.html",
+    "name": "01_vlm_from_scratch.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 940,
+    "y": 0
+   },
+   "style": {
+    "width": "420px"
+   },
+   "data": {
+    "text": "**2 · VLM from scratch**\n\nBuild TinyVLM: mini-ViT, projector, decoder.",
+    "html": "<p><strong>2 · VLM from scratch</strong></p>\n\n<p>Build TinyVLM: mini-ViT, projector, decoder.</p>\n",
+    "color": "yellow"
+   }
+  }
+ ],
+ "edges": []
+}

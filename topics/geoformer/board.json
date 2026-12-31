@@ -1,0 +1,280 @@
+{
+ "nodes": [
+  {
+   "id": "img",
+   "type": "layer",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "data": {
+    "kind": "image",
+    "name": "Satellite image",
+    "params": {}
+   }
+  },
+  {
+   "id": "patch",
+   "type": "layer",
+   "position": {
+    "x": 320,
+    "y": 0
+   },
+   "data": {
+    "kind": "patch_embed",
+    "name": "Patch embedding (Swin)",
+    "params": {
+     "patch": 16,
+     "dim": 96
+    }
+   }
+  },
+  {
+   "id": "enc",
+   "type": "layer",
+   "position": {
+    "x": 640,
+    "y": 0
+   },
+   "data": {
+    "kind": "transformer",
+    "name": "SwinV2 encoder",
+    "params": {
+     "heads": 4,
+     "repeat": 2,
+     "causal": "no"
+    }
+   }
+  },
+  {
+   "id": "ipos",
+   "type": "layer",
+   "position": {
+    "x": 960,
+    "y": 0
+   },
+   "data": {
+    "kind": "positional",
+    "name": "Image positions",
+    "params": {}
+   }
+  },
+  {
+   "id": "poly",
+   "type": "layer",
+   "position": {
+    "x": 0,
+    "y": 420
+   },
+   "data": {
+    "kind": "custom",
+    "name": "Outlines → tokens",
+    "params": {
+     "output": "(B, 18)"
+    },
+    "code": "def custom(sample):\n    bins = 224                                                  # 1. a coordinate is one of 224 pixel positions\n    NEXT, END = bins, bins + 1                                  #    two more words: “next building”, “end”\n    houses = [[(40, 50), (90, 50), (90, 110), (40, 110)],       # 2. two buildings, each an outline of corners\n              [(130, 60), (190, 70), (180, 140), (125, 130)]]\n    ids = []\n    for house in houses:                                        # 3. x, y of each corner, then “next building”\n        ids += [v for corner in house for v in corner] + [NEXT]\n    ids[-1] = END\n    tokens = torch.tensor([ids])\n    return tokens\n"
+   }
+  },
+  {
+   "id": "emb",
+   "type": "layer",
+   "position": {
+    "x": 320,
+    "y": 420
+   },
+   "data": {
+    "kind": "embedding",
+    "name": "Token embedding",
+    "params": {
+     "vocab": 230,
+     "dim": 96
+    }
+   }
+  },
+  {
+   "id": "pos",
+   "type": "layer",
+   "position": {
+    "x": 640,
+    "y": 420
+   },
+   "data": {
+    "kind": "positional",
+    "name": "Positions",
+    "params": {}
+   }
+  },
+  {
+   "id": "self",
+   "type": "layer",
+   "position": {
+    "x": 960,
+    "y": 420
+   },
+   "data": {
+    "kind": "mha",
+    "name": "Decoder self-attention",
+    "params": {
+     "heads": 4,
+     "causal": "yes"
+    }
+   }
+  },
+  {
+   "id": "cross",
+   "type": "layer",
+   "position": {
+    "x": 1280,
+    "y": 210
+   },
+   "data": {
+    "kind": "custom",
+    "name": "Cross-attention to the image",
+    "params": {
+     "output": "same"
+    },
+    "code": "def custom(x, memory):\n    g = torch.Generator(device=x.device).manual_seed(1)\n    d, m = x.shape[-1], memory.shape[-1]\n    Wq = torch.randn(d, d, generator=g, device=x.device) / d ** 0.5      # 1. queries: from the tokens written so far\n    Wk = torch.randn(m, d, generator=g, device=x.device) / m ** 0.5      # 2. keys and values: from the image\n    Wv = torch.randn(m, d, generator=g, device=x.device) / m ** 0.5\n    q, k, v = x @ Wq, memory @ Wk, memory @ Wv\n    att = (q @ k.transpose(-2, -1) / d ** 0.5).softmax(-1)               # 3. where each token looks in the image\n    out = x + att @ v                                                    # 4. add what it saw (residual)\n    return out\n"
+   }
+  },
+  {
+   "id": "ffn",
+   "type": "layer",
+   "position": {
+    "x": 1600,
+    "y": 210
+   },
+   "data": {
+    "kind": "ffn",
+    "name": "Feed-forward",
+    "params": {
+     "hidden": 384
+    }
+   }
+  },
+  {
+   "id": "head",
+   "type": "layer",
+   "position": {
+    "x": 1920,
+    "y": 210
+   },
+   "data": {
+    "kind": "linear",
+    "name": "Next-token scores",
+    "params": {
+     "out_features": 230
+    }
+   }
+  },
+  {
+   "id": "loss",
+   "type": "layer",
+   "position": {
+    "x": 2240,
+    "y": 210
+   },
+   "data": {
+    "kind": "custom",
+    "name": "Next-token loss",
+    "params": {
+     "output": "()"
+    },
+    "code": "def custom(scores, tokens):\n    guess = scores[0, :-1]                          # 1. the scores at each position…\n    answer = tokens[0, 1:]                          #    …for the token that really comes next\n    loss = F.cross_entropy(guess, answer)           # 2. −log(chance of the right next token), averaged\n    return loss\n"
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 640
+   },
+   "style": {
+    "width": "640px"
+   },
+   "data": {
+    "text": "**GeoFormer** (BMVC 2024): every building in a satellite image as a **polygon**, written as a sequence of corner coordinates, with a separator token between buildings.\n\n- **Encoder**: SwinV2 (4×4 patches, 4 stages of depth 2, 2, 18, 2) + a feature pyramid (Conv2d → BatchNorm → ReLU → upsample → concat) → **1,296 image tokens** of 512.\n- **Decoder**: 8 layers, 24 heads; causal self-attention + cross-attention to the image tokens.\n- Loss: next-token cross-entropy. Data: AIcrowd Mapping Challenge, trained from scratch.\n- Results: **91.5 AP**, 97.1 boundary AP. Clean vector outlines, but writing them one by one is slow.\n\nOther “GeoFormers” exist (homography, ocean forecasting, point clouds, building heights from Sentinel): this is the satellite-mapping one.\n\nSources: [paper](https://arxiv.org/abs/2411.16616) · [code](https://github.com/pihalf/GeoFormer)",
+    "html": "<p><strong>GeoFormer</strong> (BMVC 2024): every building in a satellite image as a <strong>polygon</strong>, written as a sequence of corner coordinates, with a separator token between buildings.</p>\n\n<ul>\n<li><strong>Encoder</strong>: SwinV2 (4×4 patches, 4 stages of depth 2, 2, 18, 2) + a feature pyramid (Conv2d → BatchNorm → ReLU → upsample → concat) → <strong>1,296 image tokens</strong> of 512.</li>\n<li><strong>Decoder</strong>: 8 layers, 24 heads; causal self-attention + cross-attention to the image tokens.</li>\n<li>Loss: next-token cross-entropy. Data: AIcrowd Mapping Challenge, trained from scratch.</li>\n<li>Results: <strong>91.5 AP</strong>, 97.1 boundary AP. Clean vector outlines, but writing them one by one is slow.</li>\n</ul>\n\n<p>Other “GeoFormers” exist (homography, ocean forecasting, point clouds, building heights from Sentinel): this is the satellite-mapping one.</p>\n\n<p>Sources: <a href=\"https://arxiv.org/abs/2411.16616\">paper</a> · <a href=\"https://github.com/pihalf/GeoFormer\">code</a></p>\n",
+    "color": "yellow"
+   }
+  },
+  {
+   "id": "vs",
+   "type": "note",
+   "position": {
+    "x": 700,
+    "y": 640
+   },
+   "style": {
+    "width": "400px"
+   },
+   "data": {
+    "text": "**vs MARS (15)**: the same writing idea. GeoFormer does buildings only; MARS does roads and buildings, starts from your click, and learned from 3M images.",
+    "html": "<p><strong>vs MARS (15)</strong>: the same writing idea. GeoFormer does buildings only; MARS does roads and buildings, starts from your click, and learned from 3M images.</p>\n",
+    "color": "blue"
+   }
+  }
+ ],
+ "edges": [
+  {
+   "id": "e0",
+   "source": "poly",
+   "target": "emb"
+  },
+  {
+   "id": "e1",
+   "source": "emb",
+   "target": "pos"
+  },
+  {
+   "id": "e2",
+   "source": "pos",
+   "target": "self"
+  },
+  {
+   "id": "e3",
+   "source": "self",
+   "target": "cross"
+  },
+  {
+   "id": "e4",
+   "source": "img",
+   "target": "patch"
+  },
+  {
+   "id": "e5",
+   "source": "patch",
+   "target": "enc"
+  },
+  {
+   "id": "e6",
+   "source": "enc",
+   "target": "ipos"
+  },
+  {
+   "id": "e7",
+   "source": "ipos",
+   "target": "cross"
+  },
+  {
+   "id": "e8",
+   "source": "cross",
+   "target": "ffn"
+  },
+  {
+   "id": "e9",
+   "source": "ffn",
+   "target": "head"
+  },
+  {
+   "id": "e10",
+   "source": "head",
+   "target": "loss"
+  },
+  {
+   "id": "e11",
+   "source": "poly",
+   "target": "loss"
+  }
+ ]
+}

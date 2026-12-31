@@ -1,0 +1,112 @@
+<!doctype html><html><head><meta charset="utf-8"><title>06 · Vision: How Models See Images</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><h1>06 · Vision: How Models See Images</h1>
+
+<p>▶ Notebook: <a href="../notebooks/06_vision_language.ipynb">06_vision_language.ipynb</a></p>
+
+<h2>In one minute</h2>
+
+<ul>
+<li>An image is cut into small squares (<strong>patches</strong>). Each patch becomes a vector, just like a token.</li>
+<li>A <strong>Vision Transformer (ViT)</strong> processes the patches with the same blocks as an LLM, but without the causal mask.</li>
+<li>The vision encoder is first trained to match images with their captions (<strong>contrastive learning</strong>, CLIP/SigLIP).</li>
+<li>A small <strong>projector</strong> converts the image vectors into "image tokens" that sit in the LLM's input next to the text.</li>
+<li>Training goes in stages: align (projector only) → fine-tune on visual questions and answers → RL. The model still <strong>outputs text</strong>.</li>
+</ul>
+
+<hr />
+
+<h2>1. Patches</h2>
+
+<p>A 1000×1000 photo with 14-pixel patches gives ~5,000 patches. Models resize or tile images to control this. Anthropic's docs estimate Claude's image cost at roughly <strong>width × height / 750 tokens</strong>, which is why big screenshots cost more. In the notebook: 32×32 images → 16 patches of 8×8 pixels.</p>
+
+<h2>2. Vision Transformer</h2>
+
+<p>Same building blocks as chapter 02:</p>
+
+<ul>
+<li><strong>no causal mask</strong>: every patch can look at every other patch (an image has no "future");</li>
+<li>position comes from a learned vector per patch slot (or a 2D version of RoPE in some newer models).</li>
+</ul>
+
+<h2>3. Contrastive pre-training (CLIP / SigLIP)</h2>
+
+<p>Take a batch of image–caption pairs from the web. Encode both, and train so each image is closest to <em>its own</em> caption and far from the others. This needs no manual labels, so it scales to billions of pairs. Our toy reaches 80% <strong>zero-shot</strong> accuracy (picking the right caption among 48) after a few hundred training steps.</p>
+
+<h2>4. Connecting vision to the language model: three designs</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Design</th>
+  <th>How</th>
+  <th>Examples</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>Projector into the token stream</strong> (built in the notebook)</td>
+  <td>MLP maps patch vectors into the LLM's embedding space; they replace an <code>&lt;image&gt;</code> placeholder</td>
+  <td>LLaVA, Qwen-VL, InternVL, many others</td>
+</tr>
+<tr>
+  <td><strong>Cross-attention</strong></td>
+  <td>new layers inside the LLM attend to image features; the text stream stays separate</td>
+  <td>Flamingo, Llama 3.2 Vision</td>
+</tr>
+<tr>
+  <td><strong>Early fusion / native multimodal</strong></td>
+  <td>images tokenized and trained together with text from the start of pre-training</td>
+  <td>Chameleon; several recent frontier models</td>
+</tr>
+</tbody>
+</table>
+
+<h2>5. Training stages (and what the notebook shows)</h2>
+
+<ol>
+<li><strong>Stage 1, alignment</strong>: freeze the ViT and the LLM, train only the projector on captions. In our toy this <strong>fails</strong>: the tiny LLM has never seen the words "circle" or "triangle", and a projector can only <em>translate</em> into concepts the LLM already knows. A real LLM already knows them, so LLaVA's stage 1 works.</li>
+<li><strong>Stage 2, visual instruction tuning</strong>: unfreeze the LLM gently and train on many question–answer pairs about images, <strong>mixed with text-only data</strong> so it doesn't forget its text skills. Our toy: color 100%, position 100%, shape ~77%, captions ~73%. It also still answers "capital of France".</li>
+<li>Real pipelines add large <strong>interleaved image+text pre-training</strong>, charts and documents (OCR), screenshots (needed for <strong>computer use</strong>), video frames, and RL on visual reasoning.</li>
+</ol>
+
+<p><strong>Where does it look?</strong> Surprisingly, not reliably at the shape: the most-attended patch is on the shape in 21/100 images, versus ~24/100 by chance, even though color answers are 100% correct. The most likely reason is that the ViT's bidirectional attention spreads information about the whole image into every patch vector, so the LLM can read the color from almost any image token. Attention maps are a tempting but unreliable explanation of what a model uses.</p>
+
+<h2>6. Safety note</h2>
+
+<p>Images are another input channel and another attack surface (text hidden in images, adversarial pixels). Safety training and classifiers (chapter 05) must cover image conversations too.</p>
+
+<h2>How Claude does it (public info)</h2>
+
+<ul>
+<li>Claude accepts images and PDFs as input (Anthropic's API docs) and <strong>outputs text only</strong> (Opus 5.5 system card §1.1).</li>
+<li>The Opus 5.5 card reports its biggest gains in "agentic coding, <strong>visual reasoning</strong>, <strong>computer use</strong>…". Computer use relies on reading screenshots.</li>
+<li>The vision architecture is <strong>not published</strong>. The designs in section 4 are the publicly known options.</li>
+</ul>
+
+<h2>Check yourself</h2>
+
+<ol>
+<li>Why is the ViT's attention not causal?</li>
+<li>What does the projector learn in stage 1, and why did it fail in our toy?</li>
+<li>Why mix text-only chats into stage 2?</li>
+</ol>
+
+<h2>Go deeper</h2>
+
+<ul>
+<li>Dosovitskiy et al., 2020, <em>An Image is Worth 16x16 Words</em> (ViT) · Radford et al., 2021 (CLIP) · Zhai et al., 2023 (SigLIP).</li>
+<li>Liu et al., 2023, <em>Visual Instruction Tuning</em> (LLaVA) · Alayrac et al., 2022 (Flamingo).</li>
+<li>Qwen2-VL / Qwen2.5-VL technical reports (dynamic resolution, 2D-RoPE).</li>
+</ul>
+</main></body></html>

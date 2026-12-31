@@ -1,0 +1,427 @@
+<!doctype html><html><head><meta charset="utf-8"><title>BRAIN — Bio-inspired Reconfigurable Adaptive Intelligence Network</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><h1>BRAIN — Bio-inspired Reconfigurable Adaptive Intelligence Network</h1>
+
+<p>A <strong>decoder-only</strong> transformer that starts small and <strong>grows</strong> during training —<br />
+adding neurons where demand is high, pruning connections where they go dormant —<br />
+mimicking how biological neural networks develop.</p>
+
+<pre><code>Step 0 (birth)                    Step 3000 (after growth)
+┌──────────────────┐              ┌────────────────────────────┐
+│  Embed  (64)     │              │  Embed  (192)              │
+├──────────────────┤              ├────────────────────────────┤
+│  Block 0         │              │  Block 0                   │
+│  attn: 2 heads   │              │  attn: 2 heads  (h_d=96)  │
+│  ffn: 64→256     │              │  ffn: 192→544  (grew +288)│
+├──────────────────┤              ├────────────────────────────┤
+│  Block 1         │              │  Block 1                   │
+│  attn: 2 heads   │              │  attn: 2 heads  (h_d=96)  │
+│  ffn: 64→256     │              │  ffn: 192→512             │
+├──────────────────┤              ├────────────────────────────┤
+│  Output (64)     │              │  Block 2  (NEW)            │
+└──────────────────┘              │  ffn: 192→256             │
+     ~35K params                  ├────────────────────────────┤
+                                  │  Output (192)              │
+                                  └────────────────────────────┘
+                                       ~350K+ params
+</code></pre>
+
+<hr />
+
+<h2>Core Principles</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Principle</th>
+  <th>Biological analogy</th>
+  <th>Implementation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>Start small</strong></td>
+  <td>Infant brain — few connections</td>
+  <td>Tiny initial d_model, n_layers, d_ff</td>
+</tr>
+<tr>
+  <td><strong>Grow on demand</strong></td>
+  <td>Cortical expansion with learning</td>
+  <td>Width / depth growth when utilisation is high</td>
+</tr>
+<tr>
+  <td><strong>Neurogenesis</strong></td>
+  <td>Hippocampal neuron birth</td>
+  <td>Add FFN neurons in saturated layers</td>
+</tr>
+<tr>
+  <td><strong>Synaptic pruning</strong></td>
+  <td>Unused synapses eliminated in childhood</td>
+  <td>Zero-out dormant connections</td>
+</tr>
+<tr>
+  <td><strong>Stability</strong></td>
+  <td>Myelination of established pathways</td>
+  <td>Residual connections preserve existing knowledge</td>
+</tr>
+</tbody>
+</table>
+
+<hr />
+
+<h2>Architecture</h2>
+
+<p><strong>Decoder-only</strong> (no encoder, no cross-attention — we don't do translation).</p>
+
+<pre><code>tokens → Embedding → Positional Encoding → [Decoder Block] × N → LayerNorm → Linear → logits
+                                                │
+                                    ┌───────────┴───────────┐
+                                    │  Pre-Norm Residual     │
+                                    │  x + CausalAttn(LN(x)) │
+                                    │  x + FFN(LN(x))        │
+                                    └────────────────────────┘
+</code></pre>
+
+<p>Every sub-component is <strong>adaptive</strong>:</p>
+
+<ul>
+<li><code>AdaptiveLinear</code> — tracks activation frequency, gradient magnitude, dormancy; can grow rows/columns and prune</li>
+<li><code>AdaptiveLayerNorm</code> — normalised shape grows with d_model</li>
+<li><code>AdaptiveEmbedding</code> — embedding dim can expand</li>
+<li><code>AdaptiveCausalAttention</code> — per-head utilisation tracking; heads can be added</li>
+<li><code>AdaptiveFeedForward</code> — hidden dim grows independently per layer (neurogenesis)</li>
+</ul>
+
+<hr />
+
+<h2>Growth Mechanisms</h2>
+
+<h3>1. Width Growth (global d_model expansion)</h3>
+
+<p><strong>Trigger:</strong> Average neuron utilisation across all layers &gt; threshold (default 0.80)</p>
+
+<p>All layers expand simultaneously — embeddings, attention Q/K/V/O projections,<br />
+FFN layers, LayerNorms, output head. New weights initialised near zero so<br />
+existing knowledge is preserved (Net2Net principle).</p>
+
+<h3>2. FFN Neurogenesis (per-layer)</h3>
+
+<p><strong>Trigger:</strong> A layer's FFN activation frequency &gt; threshold (default 0.85)</p>
+
+<p>Only the saturated layer's FFN hidden dim grows. Other layers are unaffected.<br />
+This is the most targeted growth mechanism — like new neurons forming in a<br />
+brain region under heavy load.</p>
+
+<h3>3. Depth Growth (new decoder layers)</h3>
+
+<p><strong>Trigger:</strong> Loss plateaus (no significant improvement over N checks) <strong>and</strong><br />
+utilisation is already high (model is trying hard but stuck).</p>
+
+<p>A new decoder block is appended with near-zero output weights, so it acts<br />
+as an approximate identity via the residual connection. Over subsequent<br />
+training steps it gradually learns to contribute.</p>
+
+<h3>4. Synaptic Pruning</h3>
+
+<p><strong>Trigger:</strong> Connections with |weight| &lt; threshold <strong>and</strong> consecutive<br />
+low-gradient steps &gt; patience.</p>
+
+<p>A binary mask zeros out pruned connections. A minimum connectivity floor<br />
+(default 30%) prevents catastrophic pruning.</p>
+
+<hr />
+
+<h2>Quick Start</h2>
+
+<div class="codehilite">
+<pre><span></span><code><span class="nb">cd</span><span class="w"> </span>Research
+pip<span class="w"> </span>install<span class="w"> </span>torch<span class="w">      </span><span class="c1"># PyTorch is the only dependency</span>
+python<span class="w"> </span>-m<span class="w"> </span>BRAIN.train<span class="w">  </span><span class="c1"># runs the demo on synthetic data</span>
+</code></pre>
+</div>
+
+<h3>Use in your own training loop</h3>
+
+<div class="codehilite">
+<pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">BRAIN</span><span class="w"> </span><span class="kn">import</span> <span class="n">BRAINConfig</span><span class="p">,</span> <span class="n">BRAINDecoder</span><span class="p">,</span> <span class="n">GrowthController</span>
+
+<span class="n">config</span> <span class="o">=</span> <span class="n">BRAINConfig</span><span class="p">(</span>
+    <span class="n">vocab_size</span><span class="o">=</span><span class="mi">32_000</span><span class="p">,</span>
+    <span class="n">d_model</span><span class="o">=</span><span class="mi">128</span><span class="p">,</span>
+    <span class="n">n_heads</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span>
+    <span class="n">n_layers</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span>
+    <span class="n">d_ff</span><span class="o">=</span><span class="mi">512</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="n">model</span> <span class="o">=</span> <span class="n">BRAINDecoder</span><span class="p">(</span><span class="n">config</span><span class="p">)</span><span class="o">.</span><span class="n">cuda</span><span class="p">()</span>
+<span class="n">controller</span> <span class="o">=</span> <span class="n">GrowthController</span><span class="p">(</span><span class="n">model</span><span class="p">,</span> <span class="n">config</span><span class="p">)</span>
+<span class="n">optimizer</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">optim</span><span class="o">.</span><span class="n">AdamW</span><span class="p">(</span><span class="n">model</span><span class="o">.</span><span class="n">parameters</span><span class="p">(),</span> <span class="n">lr</span><span class="o">=</span><span class="mf">3e-4</span><span class="p">)</span>
+
+<span class="k">for</span> <span class="n">batch</span> <span class="ow">in</span> <span class="n">dataloader</span><span class="p">:</span>
+    <span class="n">logits</span><span class="p">,</span> <span class="n">loss</span> <span class="o">=</span> <span class="n">model</span><span class="p">(</span><span class="n">batch</span><span class="o">.</span><span class="n">input_ids</span><span class="p">,</span> <span class="n">batch</span><span class="o">.</span><span class="n">target_ids</span><span class="p">)</span>
+    <span class="n">optimizer</span><span class="o">.</span><span class="n">zero_grad</span><span class="p">()</span>
+    <span class="n">loss</span><span class="o">.</span><span class="n">backward</span><span class="p">()</span>
+
+    <span class="n">controller</span><span class="o">.</span><span class="n">post_backward</span><span class="p">()</span>              <span class="c1"># gradient stats</span>
+    <span class="n">optimizer</span><span class="o">.</span><span class="n">step</span><span class="p">()</span>
+    <span class="n">events</span> <span class="o">=</span> <span class="n">controller</span><span class="o">.</span><span class="n">step</span><span class="p">(</span><span class="n">loss</span><span class="o">.</span><span class="n">item</span><span class="p">())</span>   <span class="c1"># growth / prune decisions</span>
+
+    <span class="k">if</span> <span class="n">events</span><span class="p">:</span>
+        <span class="c1"># Architecture changed — refresh optimizer</span>
+        <span class="n">optimizer</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">optim</span><span class="o">.</span><span class="n">AdamW</span><span class="p">(</span><span class="n">model</span><span class="o">.</span><span class="n">parameters</span><span class="p">(),</span> <span class="n">lr</span><span class="o">=</span><span class="mf">3e-4</span><span class="p">)</span>
+        <span class="nb">print</span><span class="p">(</span><span class="s2">"</span><span class="se">\n</span><span class="s2">"</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">events</span><span class="p">))</span>
+
+<span class="nb">print</span><span class="p">(</span><span class="n">model</span><span class="o">.</span><span class="n">summary</span><span class="p">())</span>
+</code></pre>
+</div>
+
+<hr />
+
+<h2>File Structure</h2>
+
+<pre><code>BRAIN/
+├── __init__.py       # Package exports
+├── config.py         # BRAINConfig dataclass
+├── layers.py         # AdaptiveLinear, AdaptiveLayerNorm, AdaptiveEmbedding,
+│                     # LearnedPositionalEncoding, AdaptiveCausalAttention,
+│                     # AdaptiveFeedForward, AdaptiveDecoderBlock
+├── model.py          # BRAINDecoder (full model + growth/prune API)
+├── controller.py     # GrowthController (monitors + decides + executes)
+├── train.py          # Demo training script (synthetic Fibonacci data)
+└── README.md         # This file
+</code></pre>
+
+<hr />
+
+<h2>Paper Lineage</h2>
+
+<p>This architecture draws from concepts across the research corpus:</p>
+
+<table>
+<thead>
+<tr>
+  <th>Concept</th>
+  <th>Source</th>
+  <th>How it's used</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Multi-head self-attention</td>
+  <td>Attention Is All You Need (2017)</td>
+  <td>Core decoder block</td>
+</tr>
+<tr>
+  <td>Pre-norm residuals</td>
+  <td>GPT-2 / LLaMA convention</td>
+  <td>Stable training + near-identity init for new layers</td>
+</tr>
+<tr>
+  <td>GELU activation</td>
+  <td>GPT-2</td>
+  <td>FFN non-linearity</td>
+</tr>
+<tr>
+  <td>Causal masking</td>
+  <td>GPT-style decoder-only</td>
+  <td>No encoder needed for generative tasks</td>
+</tr>
+<tr>
+  <td>Network widening</td>
+  <td>Net2Net (Chen et al., 2016)</td>
+  <td>Near-zero init when adding neurons</td>
+</tr>
+<tr>
+  <td>Magnitude pruning</td>
+  <td>Lottery Ticket Hypothesis (Frankle &amp; Carlin, 2019)</td>
+  <td>Remove small-weight dormant connections</td>
+</tr>
+<tr>
+  <td>Mixture of Experts (concept)</td>
+  <td>Mixtral / MoE (2024)</td>
+  <td>Inspiration for per-layer capacity variation</td>
+</tr>
+<tr>
+  <td>Scaling laws</td>
+  <td>Chinchilla (2022)</td>
+  <td>Architecture grows to match data complexity</td>
+</tr>
+<tr>
+  <td>Efficient attention</td>
+  <td>FlashAttention (2022)</td>
+  <td>Future: integrate for speed at scale</td>
+</tr>
+<tr>
+  <td>State-space alt.</td>
+  <td>Mamba (2023)</td>
+  <td>Future: adaptive block type selection</td>
+</tr>
+</tbody>
+</table>
+
+<hr />
+
+<h2>Related Work</h2>
+
+<p>There is a rich body of prior work that overlaps with specific pieces of BRAIN, but no single paper combines all four mechanisms (grow width + grow depth + neurogenesis + prune — all driven by runtime statistics during training).</p>
+
+<h3>1. Growing / Expanding Architectures</h3>
+
+<table>
+<thead>
+<tr>
+  <th>Paper</th>
+  <th>Year</th>
+  <th>Venue</th>
+  <th>What it does</th>
+  <th>BRAIN overlap</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>Net2Net</strong> — Chen, Goodfellow, Shlens</td>
+  <td>2016</td>
+  <td>ICLR</td>
+  <td>Function-preserving width + depth expansion to transfer knowledge from small → large net</td>
+  <td>Our <code>grow_width()</code> and <code>add_layer()</code> use the same principle (near-zero init for new params)</td>
+</tr>
+<tr>
+  <td><strong>On the Transformer Growth for Progressive BERT Training</strong> — Gu et al.</td>
+  <td>2021</td>
+  <td>NAACL</td>
+  <td>Compound growth schedule (width, depth, input length) for pre-training speedup. 73–82 % faster</td>
+  <td>Most similar to BRAIN's growth controller. Key difference: their schedule is pre-determined, BRAIN's is data-driven</td>
+</tr>
+<tr>
+  <td><strong>MSG — Masked Structural Growth</strong> — Yao et al.</td>
+  <td>2024</td>
+  <td>ICLR</td>
+  <td>Strictly function-preserving growth operators + growth schedule search for LM pre-training (2× speedup)</td>
+  <td>Very close technically — their masked growth operators are similar to our <code>AdaptiveLinear.grow_out()</code>. Difference: MSG grows on a fixed schedule, BRAIN grows reactively</td>
+</tr>
+<tr>
+  <td><strong>LEMON — Lossless Model Expansion</strong> — Wang et al.</td>
+  <td>2023</td>
+  <td>Preprint</td>
+  <td>Init a large model from a pretrained smaller one + custom LR scheduler (57 % compute savings for ViT)</td>
+  <td>Same direction. But LEMON is a one-shot expand-then-train, not continuous growth</td>
+</tr>
+</tbody>
+</table>
+
+<h3>2. Pruning / Sparsity During Training</h3>
+
+<table>
+<thead>
+<tr>
+  <th>Paper</th>
+  <th>Year</th>
+  <th>Venue</th>
+  <th>What it does</th>
+  <th>BRAIN overlap</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>The Lottery Ticket Hypothesis</strong> — Frankle &amp; Carlin</td>
+  <td>2019</td>
+  <td>ICLR</td>
+  <td>Dense nets contain sparse subnetworks ("winning tickets") that train to full accuracy at 10–20 % size</td>
+  <td>Theoretical foundation for our pruning — dormant connections are "losing tickets"</td>
+</tr>
+<tr>
+  <td><strong>RigL — Rigging the Lottery</strong> — Evci et al.</td>
+  <td>2020</td>
+  <td>ICML</td>
+  <td>Dynamic sparse training: fixed sparsity budget, but topology changes during training using gradient magnitude to decide which connections to grow/drop</td>
+  <td>Closest to BRAIN's prune + regrow cycle. Key difference: RigL keeps total parameter count fixed; BRAIN's parameter count actually grows</td>
+</tr>
+<tr>
+  <td><strong>The Unreasonable Ineffectiveness of the Deeper Layers</strong> — Gromov et al.</td>
+  <td>2024</td>
+  <td>ICLR</td>
+  <td>Up to 50 % of layers in pretrained LLMs can be removed with minimal degradation (after small LoRA finetuning)</td>
+  <td>Validates our depth pruning motivation — many layers become redundant. BRAIN aims to never create unnecessary layers in the first place</td>
+</tr>
+</tbody>
+</table>
+
+<h3>3. Related but More Distant</h3>
+
+<table>
+<thead>
+<tr>
+  <th>Concept</th>
+  <th>Notable work</th>
+  <th>Relation to BRAIN</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Neural Architecture Search (NAS)</td>
+  <td>DARTS, EfficientNet</td>
+  <td>Searches architecture <em>before</em> training; BRAIN adapts <em>during</em></td>
+</tr>
+<tr>
+  <td>Progressive GAN training</td>
+  <td>Karras et al. (2018)</td>
+  <td>Grows image resolution progressively; same progressive spirit, different domain</td>
+</tr>
+<tr>
+  <td>Mixture of Experts</td>
+  <td>Mixtral / Switch Transformer</td>
+  <td>Selective capacity — only some experts fire per token. Conceptually similar to BRAIN's per-layer utilisation-based growth, but MoE uses routing, not structural expansion</td>
+</tr>
+<tr>
+  <td>Biological neural development</td>
+  <td>Neuroscience literature</td>
+  <td>BRAIN explicitly borrows: neurogenesis (hippocampus), synaptic pruning (childhood development), myelination (freezing stable pathways)</td>
+</tr>
+</tbody>
+</table>
+
+<h3>What Makes BRAIN Novel</h3>
+
+<p>The key differentiator is the <strong>combination of all four mechanisms</strong> in a single, unified controller with <strong>runtime decision-making</strong>:</p>
+
+<ul>
+<li><strong>Existing progressive training</strong> (Net2Net, MSG, LEMON) uses pre-determined growth schedules — they decide <em>before</em> training when to grow. BRAIN observes activation frequency, gradient magnitude, and loss dynamics to make runtime decisions.</li>
+<li><strong>Existing sparse training</strong> (Lottery Ticket, RigL) operates at fixed parameter count — they redistribute capacity but don't add total capacity. BRAIN actually adds neurons.</li>
+<li><strong>No existing work</strong> combines grow + prune + neurogenesis + depth expansion in a single framework with per-layer granularity.</li>
+</ul>
+
+<p>The closest overall is <strong>RigL + MSG combined</strong>: RigL's grow/drop topology changes + MSG's structural growth operators. But even that combination doesn't have the per-layer FFN neurogenesis or the loss-plateau-triggered depth expansion.</p>
+
+<blockquote>
+  <p><strong>Summary:</strong> Lots of related work, but the specific combination in BRAIN is novel. All papers above should be cited as related work in a formal write-up.</p>
+</blockquote>
+
+<hr />
+
+<h2>Roadmap</h2>
+
+<ul>
+<li><input type="checkbox" class="task-list-item-checkbox" disabled> <strong>Optimizer state preservation</strong> — transfer Adam momentum when params grow</li>
+<li><input type="checkbox" class="task-list-item-checkbox" disabled> <strong>Head pruning</strong> — remove attention heads with consistently low utilisation</li>
+<li><input type="checkbox" class="task-list-item-checkbox" disabled> <strong>Block type selection</strong> — swap attention for Mamba-style SSM blocks where appropriate</li>
+<li><input type="checkbox" class="task-list-item-checkbox" disabled> <strong>LoRA adapters on frozen paths</strong> — freeze stable connections, LoRA the rest</li>
+<li><input type="checkbox" class="task-list-item-checkbox" disabled> <strong>Multi-modal input</strong> — grow a vision encoder branch (ViT → CLIP → connector)</li>
+<li><input type="checkbox" class="task-list-item-checkbox" disabled> <strong>Distributed growth</strong> — shard adaptive layers across GPUs (MoE-style routing)</li>
+<li><input type="checkbox" class="task-list-item-checkbox" disabled> <strong>Checkpoint migration</strong> — save/load models across different architecture sizes</li>
+</ul>
+
+<hr />
+
+<h2>License</h2>
+
+<p>Research use.  Part of the <a href="https://github.com/mntalha/Research">Research</a> repository.</p>
+</main></body></html>

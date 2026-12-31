@@ -1,0 +1,38 @@
+{
+ "nodes": [
+  {
+   "id": "notebook",
+   "type": "html",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "style": {
+    "width": "900px",
+    "height": "640px"
+   },
+   "data": {
+    "url": "/files/edge-vlm-robot/5-lora-on-smolvlm/04_pretrained_small_vlm_lora.html",
+    "name": "04_pretrained_small_vlm_lora.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 940,
+    "y": 0
+   },
+   "style": {
+    "width": "420px"
+   },
+   "data": {
+    "text": "**5 · LoRA on SmolVLM**\n\nFine-tune a pretrained 256M VLM with LoRA.",
+    "html": "<p><strong>5 · LoRA on SmolVLM</strong></p>\n\n<p>Fine-tune a pretrained 256M VLM with LoRA.</p>\n",
+    "color": "yellow"
+   }
+  }
+ ],
+ "edges": []
+}

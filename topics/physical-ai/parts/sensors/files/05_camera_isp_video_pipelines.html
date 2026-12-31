@@ -1,0 +1,397 @@
+<!doctype html><html><head><meta charset="utf-8"><title>05 · Cameras, ISP and video pipelines (with a GPU ISP you build yourself)</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><div class="cell"><h1>05 · Cameras, ISP and video pipelines (with a GPU ISP you build yourself)</h1>
+
+<p><strong>JD mapping:</strong> <em>"integrating sensor pipelines such as cameras"</em>, <em><strong>"camera and sensor software stacks such as NVIDIA's HSB (Holoscan Sensor Bridge), V4L2, GMSL cameras, ISP tuning, or high-throughput video processing"</strong></em>.</p>
+
+<p>This is the notebook closest to your own background (thermal/low-light enhancement), and the one you should be able to teach. You will:</p>
+
+<ol>
+<li>Build a <strong>physically-based RAW sensor simulator</strong>: photons → electrons (Poisson shot noise) → read noise → 12-bit ADC → Bayer RGGB mosaic.</li>
+<li>Build a <strong>GPU ISP</strong> in PyTorch: black level → white balance → demosaic (bilinear &amp; Malvar-He-Cutler) → color correction → denoise (guided filter) → gamma/tone map → sharpen.</li>
+<li>Measure image quality vs light level, and run an <strong>"ISP tuning for machines"</strong> experiment: the ISP settings that maximize feature matching (what VSLAM needs) are not the ones that maximize PSNR.</li>
+<li>Learn the Jetson camera stack: Argus/ISP vs raw V4L2, NVMM zero-copy, GMSL SerDes bring-up, HSB, and video codecs.</li>
+</ol>
+
+<h2>1 · Camera system fundamentals (what an SA must be able to whiteboard)</h2>
+
+<p><strong>Sensor:</strong> a CMOS pixel converts photons to electrons (quantum efficiency), integrates them for the exposure time (up to the <em>full-well capacity</em>), and an ADC converts the result to digital numbers (DN). A <strong>Bayer color filter array</strong> (RGGB, GRBG, ...) means each pixel sees only one color.</p>
+
+<ul>
+<li><strong>Rolling vs global shutter.</strong> Rolling-shutter rows are exposed at different times, so fast motion skews the image. That hurts VSLAM; robots often prefer global-shutter sensors for tracking cameras.</li>
+<li><strong>Noise model.</strong> Shot noise (Poisson, variance = signal), read noise (Gaussian, electrons), dark current, fixed-pattern noise, and quantization. <strong>In low light, shot noise and read noise dominate, and SNR ≈ √signal.</strong> This is your thermal/low-light domain.</li>
+<li><strong>HDR.</strong> Multi-exposure or split-pixel sensors for tunnels, sun glare and dark warehouses.</li>
+</ul>
+
+<p><strong>Interfaces you will meet with robotics customers:</strong></p>
+
+<table>
+<thead>
+<tr>
+  <th>Interface</th>
+  <th>Distance</th>
+  <th>Typical use</th>
+  <th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>MIPI CSI-2 (D-PHY/C-PHY)</td>
+  <td>cm (flex cable)</td>
+  <td>Sensor directly on carrier</td>
+  <td>Lanes × Gbps; virtual channels; needs a kernel driver + device tree on Jetson</td>
+</tr>
+<tr>
+  <td><strong>GMSL2/GMSL3</strong> (ADI/Maxim SerDes)</td>
+  <td>up to ~15 m coax</td>
+  <td>AMRs, AV, outdoor robots</td>
+  <td>Serializer at camera, deserializer (e.g. quad) on carrier; Power-over-Coax; FSYNC/trigger over the link</td>
+</tr>
+<tr>
+  <td>FPD-Link III/IV (TI)</td>
+  <td>~15 m</td>
+  <td>Automotive-style</td>
+  <td>Similar idea to GMSL</td>
+</tr>
+<tr>
+  <td>USB3 UVC</td>
+  <td>~3 m</td>
+  <td>Prototyping (RealSense, ZED, webcams)</td>
+  <td>CPU overhead, jitter, timestamps less precise</td>
+</tr>
+<tr>
+  <td>GigE Vision / Ethernet</td>
+  <td>100 m</td>
+  <td>Industrial</td>
+  <td>Software stack overhead</td>
+</tr>
+<tr>
+  <td><strong>HSB (Holoscan Sensor Bridge)</strong></td>
+  <td>Ethernet</td>
+  <td>High-bandwidth sensors → GPU</td>
+  <td>FPGA packetizes sensor data, streamed over Ethernet with RoCE straight into GPU memory, low and deterministic latency</td>
+</tr>
+</tbody>
+</table>
+
+<p><strong>Jetson capture paths:</strong></p>
+
+<pre><code>Bayer sensor ─CSI─► NVCSI ─► VI ─┬─► ISP (libargus: AE/AWB/demosaic/denoise/tone-map) ─► NVMM buffer ─► CUDA / VIC / NVENC   (nvarguscamerasrc, Isaac ROS Argus)
+                                 └─► memory as RAW (V4L2, ISP bypassed) ─► your own GPU ISP / DNN                           (v4l2src, v4l2-ctl)
+YUV/RGB camera (ISP inside the camera, common with GMSL modules) ─► VI ─► V4L2 ─► CUDA
+Ethernet sensor ─► HSB FPGA ─► RoCE ─► GPU memory ─► GPU ISP operators (Holoscan)                                          (notebook 15)
+</code></pre>
+
+<p>"<strong>ISP tuning</strong>" on Jetson usually means working with NVIDIA's camera partners on the Argus ISP tuning (per sensor + lens). For HSB or raw V4L2 paths, <em>you</em> own a GPU ISP like the one below.</p>
+</div>
+<div class="cell"><pre><code>import sys, math
+sys.path.insert(0, &quot;.&quot;)
+from common import *
+import numpy as np
+import torch, torch.nn.functional as F
+import cv2
+import matplotlib.pyplot as plt
+
+banner(&quot;05 - Cameras, ISP, video&quot;, [&quot;camera and sensor software stacks&quot;, &quot;ISP tuning&quot;, &quot;high-throughput video processing&quot;])
+dev = device()
+set_seed(0)
+H, W = (720, 1280) if not QUICK else (240, 320)
+scene = torch.from_numpy(procedural_scene(H, W, seed=3)).permute(2, 0, 1)[None].to(dev)  # (1,3,H,W) sRGB [0,1]
+print(&quot;scene&quot;, tuple(scene.shape))</code></pre></div>
+<div class="cell"><h2>2 · RAW sensor simulator ("unprocessing")</h2>
+
+<p>Following the logic of <em>Brooks et al., "Unprocessing Images for Learned Raw Denoising" (CVPR 2019)</em>: invert the ISP steps (sRGB gamma → color matrix → white balance → mosaic), then add physically-motivated noise.</p>
+
+<ul>
+<li><code>photons</code>: expected electrons collected by a <strong>white</strong> pixel at the current exposure. Bright scene ≈ thousands; dark warehouse ≈ tens.</li>
+<li><code>exposure</code>: fraction of the ideal exposure actually achieved (&lt; 1 when exposure time and gain are maxed out). The image gets darker <em>and</em> noisier.</li>
+</ul>
+</div>
+<div class="cell"><pre><code>CCM = torch.tensor([[1.62, -0.45, -0.17], [-0.28, 1.50, -0.22], [0.02, -0.58, 1.56]], device=dev)  # camera RGB -&gt; linear sRGB
+WB = torch.tensor([2.0, 1.0, 1.6], device=dev)  # illuminant gains (R, G, B)
+BLACK, WHITE = 256.0, 4095.0                     # 12-bit ADC with black-level pedestal
+
+def srgb_to_linear(x):
+    return torch.where(x &lt;= 0.04045, x / 12.92, ((x + 0.055) / 1.055) ** 2.4)
+
+def linear_to_srgb(x):
+    x = x.clamp(0, 1)
+    return torch.where(x &lt;= 0.0031308, 12.92 * x, 1.055 * x.clamp_min(1e-8) ** (1 / 2.4) - 0.055)
+
+def bayer_masks(h, w, device, dtype=torch.float32):
+    yy, xx = torch.meshgrid(torch.arange(h, device=device), torch.arange(w, device=device), indexing=&quot;ij&quot;)
+    r = ((yy % 2 == 0) &amp; (xx % 2 == 0)).to(dtype)
+    b = ((yy % 2 == 1) &amp; (xx % 2 == 1)).to(dtype)
+    return r, 1 - r - b, b
+
+def simulate_raw(srgb, photons=1000.0, exposure=1.0, read_noise_e=2.0, seed=None):
+    &quot;&quot;&quot;srgb (N,3,H,W) in [0,1] -&gt; 12-bit RGGB raw DN (N,1,H,W) float tensor.&quot;&quot;&quot;
+    g = torch.Generator(device=srgb.device)
+    if seed is not None:
+        g.manual_seed(seed)
+    lin = srgb_to_linear(srgb)
+    cam = torch.einsum(&quot;ij,njhw-&gt;nihw&quot;, torch.linalg.inv(CCM), lin).clamp_min(0)
+    cam = cam / WB.view(1, 3, 1, 1)
+    r, gm, b = bayer_masks(srgb.shape[-2], srgb.shape[-1], srgb.device)
+    mosaic = (cam[:, 0:1] * r + cam[:, 1:2] * gm + cam[:, 2:3] * b)
+    electrons = torch.poisson((mosaic * photons * exposure).clamp_min(0), generator=g)
+    electrons = electrons + read_noise_e * torch.randn(electrons.shape, device=srgb.device, generator=g)
+    dn = torch.round(electrons / photons * (WHITE - BLACK) + BLACK)
+    return dn.clamp(0, WHITE)
+
+raw = simulate_raw(scene, photons=2000)
+print(&quot;raw DN range:&quot;, raw.min().item(), raw.max().item())</code></pre></div>
+<div class="cell"><h2>3 · A GPU ISP in PyTorch</h2>
+
+<p>Every stage is a few tensor ops, so the whole ISP can be <code>torch.compile</code>d, exported to ONNX/TensorRT, or wrapped in a Holoscan operator (notebook 15). The demosaic implements <strong>Malvar-He-Cutler (2004)</strong> gradient-corrected 5×5 filters, which are much sharper than bilinear at almost the same cost.</p>
+</div>
+<div class="cell"><pre><code>def _k(rows):
+    return torch.tensor(rows, dtype=torch.float32) / 8.0
+
+MHC = {
+    &quot;G_at_RB&quot;: _k([[0, 0, -1, 0, 0], [0, 0, 2, 0, 0], [-1, 2, 4, 2, -1], [0, 0, 2, 0, 0], [0, 0, -1, 0, 0]]),
+    &quot;RB_at_G_horiz&quot;: _k([[0, 0, .5, 0, 0], [0, -1, 0, -1, 0], [-1, 4, 5, 4, -1], [0, -1, 0, -1, 0], [0, 0, .5, 0, 0]]),
+    &quot;RB_at_BR&quot;: _k([[0, 0, -1.5, 0, 0], [0, 2, 0, 2, 0], [-1.5, 0, 6, 0, -1.5], [0, 2, 0, 2, 0], [0, 0, -1.5, 0, 0]]),
+}
+MHC[&quot;RB_at_G_vert&quot;] = MHC[&quot;RB_at_G_horiz&quot;].t().contiguous()
+
+class GpuISP(torch.nn.Module):
+    def __init__(self, ccm=CCM, demosaic=&quot;mhc&quot;, denoise_eps=0.0, denoise_radius=2, digital_gain=1.0,
+                 gamma=&quot;srgb&quot;, sharpen=0.0, awb=&quot;gray_world&quot;):
+        super().__init__()
+        self.register_buffer(&quot;ccm&quot;, ccm.clone())
+        k = torch.stack([MHC[&quot;G_at_RB&quot;], MHC[&quot;RB_at_G_horiz&quot;], MHC[&quot;RB_at_G_vert&quot;], MHC[&quot;RB_at_BR&quot;]])[:, None]
+        self.register_buffer(&quot;mhc&quot;, k)
+        self.demosaic, self.eps, self.r = demosaic, denoise_eps, denoise_radius
+        self.digital_gain, self.gamma, self.sharpen, self.awb = digital_gain, gamma, sharpen, awb
+
+    def _demosaic(self, x):
+        n, _, h, w = x.shape
+        r, g, b = bayer_masks(h, w, x.device, x.dtype)
+        if self.demosaic == &quot;bilinear&quot;:
+            kg = torch.tensor([[0, 1, 0], [1, 4, 1], [0, 1, 0]], device=x.device, dtype=x.dtype) / 4
+            krb = torch.tensor([[1, 2, 1], [2, 4, 2], [1, 2, 1]], device=x.device, dtype=x.dtype) / 4
+            pad = F.pad(torch.cat([x * r, x * g, x * b], 1), (1, 1, 1, 1), mode=&quot;reflect&quot;)
+            R = F.conv2d(pad[:, 0:1], krb[None, None]); G = F.conv2d(pad[:, 1:2], kg[None, None])
+            B = F.conv2d(pad[:, 2:3], krb[None, None])
+            return torch.cat([R, G, B], 1)
+        f = F.conv2d(F.pad(x, (2, 2, 2, 2), mode=&quot;reflect&quot;), self.mhc.to(x.dtype))  # 4 filtered planes
+        g_rb, rb_h, rb_v, rb_x = f[:, 0:1], f[:, 1:2], f[:, 2:3], f[:, 3:4]
+        yy = torch.arange(h, device=x.device)[:, None]; xx = torch.arange(w, device=x.device)[None, :]
+        even_r, even_c = (yy % 2 == 0), (xx % 2 == 0)
+        g_in_rrow = (even_r &amp; ~even_c).to(x.dtype)   # G pixel in a red row (R neighbours left/right)
+        g_in_brow = (~even_r &amp; even_c).to(x.dtype)   # G pixel in a blue row (R neighbours up/down)
+        G = x * g + g_rb * (r + b)
+        R = x * r + rb_h * g_in_rrow + rb_v * g_in_brow + rb_x * b
+        B = x * b + rb_v * g_in_rrow + rb_h * g_in_brow + rb_x * r
+        return torch.cat([R, G, B], 1)
+
+    @staticmethod
+    def _box(x, r):
+        return F.avg_pool2d(F.pad(x, (r, r, r, r), mode=&quot;reflect&quot;), 2 * r + 1, stride=1)
+
+    def _guided_denoise(self, rgb):
+        &quot;&quot;&quot;He et al. guided filter, luminance as guide: edge-preserving, O(1) per pixel, GPU friendly.&quot;&quot;&quot;
+        I = rgb.mean(1, keepdim=True)
+        r, eps = self.r, self.eps
+        mI = self._box(I, r); vI = self._box(I * I, r) - mI * mI
+        out = []
+        for c in range(3):
+            p = rgb[:, c:c + 1]
+            mp = self._box(p, r); cIp = self._box(I * p, r) - mI * mp
+            a = cIp / (vI + eps); bb = mp - a * mI
+            out.append(self._box(a, r) * I + self._box(bb, r))
+        return torch.cat(out, 1)
+
+    def forward(self, raw_dn):
+        x = ((raw_dn - BLACK) / (WHITE - BLACK)).clamp_min(0) * self.digital_gain
+        n, _, h, w = x.shape
+        r, g, b = bayer_masks(h, w, x.device, x.dtype)
+        if self.awb == &quot;gray_world&quot;:   # estimate illuminant from the image itself
+            mr, mg, mb = [(x * m).sum((2, 3)) / m.sum() for m in (r, g, b)]
+            gains = torch.cat([mg / mr.clamp_min(1e-6), torch.ones_like(mg), mg / mb.clamp_min(1e-6)], 1)
+        else:
+            gains = WB.to(x.dtype).view(1, 3).expand(n, 3)
+        x = x * (gains[:, 0, None, None, None] * r + gains[:, 1, None, None, None] * g + gains[:, 2, None, None, None] * b)
+        rgb = self._demosaic(x)
+        rgb = torch.einsum(&quot;ij,njhw-&gt;nihw&quot;, self.ccm.to(rgb.dtype), rgb)
+        if self.eps &gt; 0:
+            rgb = self._guided_denoise(rgb.clamp(0, 4))
+        if self.sharpen &gt; 0:
+            blur = F.avg_pool2d(F.pad(rgb, (1, 1, 1, 1), mode=&quot;reflect&quot;), 3, stride=1)
+            rgb = rgb + self.sharpen * (rgb - blur)
+        return linear_to_srgb(rgb) if self.gamma == &quot;srgb&quot; else rgb.clamp(0, 1)
+
+isp = GpuISP().to(dev)
+with torch.no_grad():
+    out_bil = GpuISP(demosaic=&quot;bilinear&quot;, awb=&quot;known&quot;).to(dev)(raw)
+    out_mhc = GpuISP(demosaic=&quot;mhc&quot;, awb=&quot;known&quot;).to(dev)(raw)
+print(f&quot;PSNR bilinear {psnr(out_bil, scene):.2f} dB | MHC {psnr(out_mhc, scene):.2f} dB (2000 photons, known WB)&quot;)</code></pre></div>
+<div class="cell"><h2>4 · Image quality vs light level</h2>
+
+<p>We sweep the light level (photons at white). For each level the ISP's digital gain compensates the exposure deficit, which also amplifies the noise. That is exactly what an auto-exposure system does when it runs out of exposure time and analog gain.</p>
+</div>
+<div class="cell"><pre><code>levels = [(4000, 1.0), (400, 1.0), (100, 0.5), (30, 0.25), (10, 0.15)] if not QUICK else [(400, 1.0), (30, 0.25)]
+rows, imgs = [], []
+with torch.no_grad():
+    for photons, exposure in levels:
+        rw = simulate_raw(scene, photons, exposure, seed=1)
+        for eps in [0.0, 1e-3, 1e-2]:
+            isp_l = GpuISP(digital_gain=1 / exposure, denoise_eps=eps, awb=&quot;known&quot;).to(dev)
+            o = isp_l(rw)
+            rows.append({&quot;photons&quot;: photons, &quot;exposure&quot;: exposure, &quot;denoise_eps&quot;: eps,
+                         &quot;PSNR&quot;: psnr(o, scene), &quot;SSIM&quot;: ssim_torch(o.clamp(0, 1), scene).item()})
+            if eps == 1e-3:
+                imgs.append((f&quot;{photons} ph, exp {exposure}&quot;, o))
+show_table(rows)
+save_result(&quot;05&quot;, &quot;isp_quality_vs_light&quot;, {&quot;rows&quot;: rows})
+fig, axes = plt.subplots(1, len(imgs) + 1, figsize=(4 * (len(imgs) + 1), 3))
+axes[0].imshow(scene[0].permute(1, 2, 0).cpu()); axes[0].set_title(&quot;ground truth&quot;)
+for ax, (t, o) in zip(axes[1:], imgs):
+    ax.imshow(o[0].permute(1, 2, 0).clamp(0, 1).cpu()); ax.set_title(t)
+for ax in axes:
+    ax.axis(&quot;off&quot;)
+plt.tight_layout(); plt.savefig(ARTIFACTS_DIR / &quot;05_light_levels.png&quot;, dpi=120); plt.show()</code></pre></div>
+<div class="cell"><h2>5 · "ISP tuning for machines": optimize for the robot, not for the human eye</h2>
+
+<p>VSLAM and feature trackers need <strong>repeatable corners</strong>, not pretty pictures. We render two views of the scene related by a <strong>known homography</strong>, run the ISP with different denoise strengths, detect and match ORB features, and count <em>correct</em> matches (reprojection error &lt; 3 px under the true homography).</p>
+
+<p>Talking point for customers: <em>"Your ISP tuning was done for a human-viewed dashcam look. For VSLAM at night we should tune denoise and sharpening for feature repeatability, or run a learned enhancement in front of the tracker."</em> (This is the seed of your capstone proposal, notebook 18.)</p>
+</div>
+<div class="cell"><pre><code>def homography(h, w, angle_deg=4.0, scale=1.03, tx=18, ty=-10):
+    c = np.array([w / 2, h / 2])
+    a = math.radians(angle_deg)
+    R = np.array([[scale * math.cos(a), -scale * math.sin(a)], [scale * math.sin(a), scale * math.cos(a)]])
+    Hm = np.eye(3); Hm[:2, :2] = R; Hm[:2, 2] = c - R @ c + np.array([tx, ty])
+    Hm[2, :2] = [2e-5, -1e-5]  # mild perspective
+    return Hm
+
+Hgt = homography(H, W)
+scene_np = scene[0].permute(1, 2, 0).cpu().numpy()
+scene2 = torch.from_numpy(cv2.warpPerspective(scene_np, Hgt, (W, H), borderMode=cv2.BORDER_REFLECT)).permute(2, 0, 1)[None].to(dev)
+orb = cv2.ORB_create(nfeatures=1500)
+bf = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True)
+
+def correct_matches(img1, img2, Hm, thr=3.0):
+    g1 = cv2.cvtColor((img1[0].permute(1, 2, 0).clamp(0, 1).cpu().numpy() * 255).astype(np.uint8), cv2.COLOR_RGB2GRAY)
+    g2 = cv2.cvtColor((img2[0].permute(1, 2, 0).clamp(0, 1).cpu().numpy() * 255).astype(np.uint8), cv2.COLOR_RGB2GRAY)
+    k1, d1 = orb.detectAndCompute(g1, None); k2, d2 = orb.detectAndCompute(g2, None)
+    if d1 is None or d2 is None:
+        return 0, 0
+    m = bf.match(d1, d2)
+    if not m:
+        return 0, 0
+    p1 = np.float32([k1[x.queryIdx].pt for x in m]).reshape(-1, 1, 2)
+    p2 = np.float32([k2[x.trainIdx].pt for x in m])
+    proj = cv2.perspectiveTransform(p1, Hm).reshape(-1, 2)
+    good = int((np.linalg.norm(proj - p2, axis=1) &lt; thr).sum())
+    return good, len(m)
+
+tune_rows = []
+with torch.no_grad():
+    for photons, exposure in [(100, 0.5), (30, 0.25), (10, 0.15)][: q(3, 1)]:
+        r1 = simulate_raw(scene, photons, exposure, seed=11); r2 = simulate_raw(scene2, photons, exposure, seed=12)
+        for eps in [0.0, 3e-4, 1e-3, 3e-3, 1e-2, 3e-2]:
+            for sharpen in [0.0, 0.5]:
+                ispx = GpuISP(digital_gain=1 / exposure, denoise_eps=eps, sharpen=sharpen, awb=&quot;known&quot;).to(dev)
+                o1, o2 = ispx(r1), ispx(r2)
+                good, total = correct_matches(o1, o2, Hgt)
+                tune_rows.append({&quot;photons&quot;: photons, &quot;eps&quot;: eps, &quot;sharpen&quot;: sharpen, &quot;PSNR&quot;: psnr(o1, scene),
+                                  &quot;correct_matches&quot;: good, &quot;inlier_ratio&quot;: good / max(total, 1)})
+show_table(tune_rows, floatfmt=&quot;{:.4g}&quot;)
+save_result(&quot;05&quot;, &quot;isp_tuning_for_machines&quot;, {&quot;rows&quot;: tune_rows})
+for p in sorted({r[&quot;photons&quot;] for r in tune_rows}):
+    sub = [r for r in tune_rows if r[&quot;photons&quot;] == p]
+    best_psnr = max(sub, key=lambda r: r[&quot;PSNR&quot;]); best_feat = max(sub, key=lambda r: r[&quot;correct_matches&quot;])
+    print(f&quot;{p:5d} photons: best-PSNR setting eps={best_psnr[&#x27;eps&#x27;]}, sharpen={best_psnr[&#x27;sharpen&#x27;]} &quot;
+          f&quot;({best_psnr[&#x27;correct_matches&#x27;]} matches) | best-for-features eps={best_feat[&#x27;eps&#x27;]}, &quot;
+          f&quot;sharpen={best_feat[&#x27;sharpen&#x27;]} ({best_feat[&#x27;correct_matches&#x27;]} matches)&quot;)</code></pre></div>
+<div class="cell"><h2>6 · Throughput: how many megapixels per second can a GPU ISP do?</h2>
+
+<p>Compare your GPU ISP with an OpenCV CPU path (demosaic + white balance + gamma LUT). On Jetson, the <strong>hardware ISP</strong> behind Argus does this at near-zero GPU cost. A software GPU ISP is what you use with HSB, raw V4L2, thermal or other non-standard sensors.</p>
+</div>
+<div class="cell"><pre><code>thr_rows = []
+for (h, w) in ([(1080, 1920), (2160, 3840)] if not QUICK else [(240, 320)]):
+    rw = simulate_raw(torch.rand(1, 3, h, w, device=dev), 1000)
+    isp_fast = GpuISP(denoise_eps=1e-3, awb=&quot;gray_world&quot;).to(dev).eval()
+    isp_half = GpuISP(denoise_eps=1e-3, awb=&quot;gray_world&quot;).to(dev).eval()
+    with torch.no_grad():
+        r_gpu = bench(lambda: isp_fast(rw), iters=50, name=f&quot;GPU ISP fp32 {w}x{h}&quot;)
+        r_gpu16 = bench(lambda: isp_half(rw.half()), iters=50, name=f&quot;GPU ISP fp16 {w}x{h}&quot;)
+    raw16 = rw[0, 0].cpu().numpy().astype(np.uint16)
+    lut = (np.clip((np.arange(4096) - BLACK) / (WHITE - BLACK), 0, 1) ** (1 / 2.2) * 255).astype(np.uint8)
+    def cpu_isp():
+        rgb = cv2.cvtColor(raw16, cv2.COLOR_BayerBG2RGB)      # OpenCV&#x27;s Bayer naming differs from RGGB docs
+        return lut[np.minimum(rgb, 4095)]
+    r_cpu = bench(cpu_isp, iters=20, name=f&quot;OpenCV CPU {w}x{h}&quot;)
+    for r in (r_gpu, r_gpu16, r_cpu):
+        thr_rows.append({&quot;pipeline&quot;: r.name, &quot;ms&quot;: r.p50_ms, &quot;Mpix/s&quot;: h * w / (r.p50_ms / 1e3) / 1e6})
+show_table(thr_rows)
+save_result(&quot;05&quot;, &quot;isp_throughput&quot;, {&quot;rows&quot;: thr_rows})</code></pre></div>
+<div class="cell"><h2>7 · Video codecs: NVENC / NVDEC</h2>
+
+<p>Robots log and stream video constantly. Hardware codecs keep this off the CPU and GPU cores. Know the module differences: <strong>Jetson Orin Nano has no NVENC hardware encoder</strong> (software encoding on the CPU), while Orin NX/AGX and Thor have hardware encoders and decoders. Check the per-module codec table in the Jetson datasheet before promising "4× 1080p30 H.265 recording".</p>
+</div>
+<div class="cell"><pre><code>if has_cmd(&quot;ffmpeg&quot;):
+    sh(&quot;ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=1920x1080:rate=30 -t 10 -c:v h264_nvenc &quot;
+       &quot;-preset p4 -f null - -benchmark 2&gt;&amp;1 | tail -3 || echo &#x27;NVENC not available in this ffmpeg/WSL setup&#x27;&quot;, timeout=300)
+    sh(&quot;ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=1920x1080:rate=30 -t 10 -c:v libx264 &quot;
+       &quot;-preset veryfast -f null - -benchmark 2&gt;&amp;1 | tail -3&quot;, timeout=300)
+else:
+    print(&quot;sudo apt install ffmpeg  (then compare h264_nvenc vs libx264 &#x27;utime/rtime&#x27;)&quot;)</code></pre></div>
+<div class="cell"><h2>8 · Jetson camera bring-up playbook (memorize the shape of it)</h2>
+
+<p><strong>A. Argus path (Bayer sensor through the hardware ISP)</strong></p>
+
+<div class="codehilite">
+<pre><span></span><code>gst-launch-1.0<span class="w"> </span>nvarguscamerasrc<span class="w"> </span>sensor-id<span class="o">=</span><span class="m">0</span><span class="w"> </span>!<span class="w"> </span><span class="s1">'video/x-raw(memory:NVMM),width=1920,height=1080,framerate=30/1,format=NV12'</span><span class="w"> </span>!<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>nvvidconv<span class="w"> </span>!<span class="w"> </span><span class="s1">'video/x-raw,format=BGRx'</span><span class="w"> </span>!<span class="w"> </span>fakesink<span class="w"> </span>-v<span class="w">                       </span><span class="c1"># NVMM = zero-copy hardware buffers</span>
+gst-launch-1.0<span class="w"> </span>nvarguscamerasrc<span class="w"> </span>!<span class="w"> </span><span class="s1">'video/x-raw(memory:NVMM),width=1920,height=1080'</span><span class="w"> </span>!<span class="w"> </span>nvv4l2h265enc<span class="w"> </span><span class="nv">bitrate</span><span class="o">=</span><span class="m">8000000</span><span class="w"> </span>!<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>h265parse<span class="w"> </span>!<span class="w"> </span>qtmux<span class="w"> </span>!<span class="w"> </span>filesink<span class="w"> </span><span class="nv">location</span><span class="o">=</span>test.mp4<span class="w"> </span>-e<span class="w">                         </span><span class="c1"># modules with NVENC</span>
+</code></pre>
+</div>
+
+<p><strong>B. Raw V4L2 path (bypass the ISP, e.g. for your own GPU ISP or for debugging the sensor)</strong></p>
+
+<div class="codehilite">
+<pre><span></span><code>v4l2-ctl<span class="w"> </span>--list-devices<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>v4l2-ctl<span class="w"> </span>-d<span class="w"> </span>/dev/video0<span class="w"> </span>--list-formats-ext
+v4l2-ctl<span class="w"> </span>-d<span class="w"> </span>/dev/video0<span class="w"> </span>--set-fmt-video<span class="o">=</span><span class="nv">width</span><span class="o">=</span><span class="m">1920</span>,height<span class="o">=</span><span class="m">1080</span>,pixelformat<span class="o">=</span>RG10<span class="w"> </span>--set-ctrl<span class="w"> </span><span class="nv">bypass_mode</span><span class="o">=</span><span class="m">0</span><span class="w"> </span><span class="se">\</span>
+<span class="w">         </span>--stream-mmap<span class="w"> </span>--stream-count<span class="o">=</span><span class="m">30</span><span class="w"> </span>--stream-to<span class="o">=</span>frames.raw<span class="w">            </span><span class="c1"># then inspect bit packing in numpy</span>
+media-ctl<span class="w"> </span>-p<span class="w"> </span>-d<span class="w"> </span>/dev/media0<span class="w">                                                 </span><span class="c1"># media graph: sensor -&gt; nvcsi -&gt; vi</span>
+</code></pre>
+</div>
+
+<p><strong>C. When it doesn't work (the SA debugging sequence)</strong></p>
+
+<ol>
+<li>Power and clocks: is the sensor powered, is MCLK present? <code>i2cdetect -y -r &lt;bus&gt;</code>: does the sensor (or the GMSL serializer/deserializer) answer on I²C?</li>
+<li>Driver probe: <code>dmesg | grep -iE "nvcsi|vi5|tegra-capture|&lt;sensor&gt;"</code>. Device tree: lane count, <code>pix_clk_hz</code>, <code>line_length</code>, mode table, <code>tegra-capture-vi</code> port bindings, overlays applied via <code>jetson-io</code> or a DT overlay.</li>
+<li>CSI link errors: enable RTCPU/camera traces in <code>/sys/kernel/debug/tracing</code> (<code>tegra_rtcpu</code>, <code>camera_common</code> events) and look for SOF/EOF and CRC/ECC errors. These usually mean a wrong lane config, wrong pixel clock, or signal integrity problems.</li>
+<li><strong>GMSL specifics:</strong> check link lock on the deserializer (registers), PoC voltage, the serializer → deserializer → CSI virtual-channel mapping, <strong>FSYNC</strong> distribution for multi-camera sync, and coax length/quality. Most GMSL integrations come through NVIDIA camera partners' drivers and carrier boards. Your job is integrating and validating them, not re-deriving SerDes register maps.</li>
+<li>Timestamps: use the VI/sensor start-of-frame timestamps (not "time when my callback ran") for VSLAM and sensor fusion (notebook 06).</li>
+</ol>
+
+<h2>Exercises</h2>
+
+<ol>
+<li>Add a <strong>lens-shading (vignetting) correction</strong> stage: simulate radial falloff in <code>simulate_raw</code>, then correct it with a gain map.</li>
+<li>Replace the gray-world AWB with a <strong>white-patch</strong> or <strong>gray-edge</strong> estimator and compare under a strongly colored illuminant.</li>
+<li>Export <code>GpuISP</code> to ONNX and build a TensorRT FP16 engine with notebook 02's helpers. How many Mpix/s now?</li>
+<li>Compute how many <strong>4K30 cameras</strong> your GPU ISP could serve, then estimate the same for an Orin NX using the memory-bandwidth ratio (notebook 17).</li>
+</ol>
+</div>
+<div class="cell"><pre><code>best = max(thr_rows, key=lambda r: r[&quot;Mpix/s&quot;])
+x_post(&quot;Wrote a camera ISP in PyTorch: RAW Bayer sim (shot+read noise) -&gt; AWB -&gt; Malvar-He-Cutler demosaic -&gt; &quot;
+       &quot;CCM -&gt; guided-filter denoise -&gt; gamma. {name}: {mp:.0f} Mpix/s.\n&quot;
+       &quot;Lesson: the best ISP settings for VSLAM != the best for PSNR. #Jetson&quot;,
+       name=best[&quot;pipeline&quot;], mp=best[&quot;Mpix/s&quot;])</code></pre></div></main></body></html>

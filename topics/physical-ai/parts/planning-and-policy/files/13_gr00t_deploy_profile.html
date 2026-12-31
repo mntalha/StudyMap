@@ -1,0 +1,276 @@
+<!doctype html><html><head><meta charset="utf-8"><title>13 · GR00T N1.7: deploy, profile, and optimize a real robot foundation model</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><div class="cell"><h1>13 · GR00T N1.7: deploy, profile, and optimize a real robot foundation model</h1>
+
+<p><strong>JD mapping:</strong> <em>"Deploy, profile, and optimize robotics foundation models (VLAs ...) on embedded computers and guide customers on tradeoffs"</em>, <em>"Familiarity with deploying and optimizing ... VLAs (such as <strong>GR00T</strong>) ... on edge platforms"</em>, <em>"Isaac ... GR00T"</em>.</p>
+
+<h2>GR00T at a glance (verified Nov 2026)</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Version</th>
+  <th>Released</th>
+  <th>Size</th>
+  <th>Backbone (System 2)</th>
+  <th>Action head (System 1)</th>
+  <th>License</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>N1</td>
+  <td>Mar 2025 (GTC)</td>
+  <td>2.2B</td>
+  <td>Eagle-2 VLM</td>
+  <td>flow-matching DiT, 4 steps, horizon 16</td>
+  <td>non-commercial</td>
+</tr>
+<tr>
+  <td>N1.5</td>
+  <td>2025</td>
+  <td>~3B</td>
+  <td>Eagle 2.5 (frozen)</td>
+  <td>DiT (16 layers)</td>
+  <td>non-commercial</td>
+</tr>
+<tr>
+  <td>N1.6</td>
+  <td>Apr 2026</td>
+  <td>~3B</td>
+  <td>2B VLM (sources differ on which)</td>
+  <td>DiT (32 layers)</td>
+  <td>non-commercial</td>
+</tr>
+<tr>
+  <td><strong>N1.7 (current)</strong></td>
+  <td><strong>Apr 2026</strong></td>
+  <td><strong>3B</strong></td>
+  <td><strong>Cosmos-Reason2-2B</strong> (Qwen3-VL architecture)</td>
+  <td><code>AlternateVLDiT</code> flow matching, <strong>4 steps</strong>, horizon up to 40</td>
+  <td><strong>code Apache 2.0, weights NVIDIA Open Model License (commercial use permitted)</strong></td>
+</tr>
+</tbody>
+</table>
+
+<p>There is no "N2" yet; the repo FAQ calls it a future release. Checkpoints: <code>nvidia/GR00T-N1.7-3B</code> (base) plus fine-tuned <code>-LIBERO</code>, <code>-DROID</code>, <code>-SimplerEnv-*</code>. Embodiments: DROID/Franka, Unitree G1 (with whole-body control), GR-1, LIBERO Panda, SO-100/SO-101 (<code>NEW_EMBODIMENT</code>) and more.</p>
+
+<p><strong>Hardware reality for your 16 GB GPU:</strong> inference needs <strong>16 GB+</strong>, so you are at the minimum (RTX 4090-class is the documented reference). Default fine-tuning (VLM frozen; projector + DiT + VL layers trained, <em>not</em> LoRA) peaks around <strong>35 GB</strong>, so plan to fine-tune on a rented 40–80 GB GPU and do inference, profiling and TensorRT work locally.</p>
+
+<h3>Published latency (batch 1, 4 denoising steps): know these numbers</h3>
+
+<table>
+<thead>
+<tr>
+  <th>Device</th>
+  <th>PyTorch eager</th>
+  <th>TensorRT</th>
+  <th>TensorRT + FP8 / NVFP4</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>RTX Pro 6000 Blackwell (2 cams)</td>
+  <td>75.7 ms</td>
+  <td>24.7 ms (~40 Hz)</td>
+  <td>n/a</td>
+</tr>
+<tr>
+  <td><strong>Jetson AGX Thor</strong> (2 cams)</td>
+  <td>106.8 ms</td>
+  <td>76.8 ms</td>
+  <td><strong>35.6 ms (~28 Hz), mixed NVFP4</strong></td>
+</tr>
+<tr>
+  <td><strong>Jetson AGX Thor</strong> (1 cam, Jetson AI Lab)</td>
+  <td>~126 ms (backbone 47.7 + head 68.2)</td>
+  <td>~81 ms</td>
+  <td>FP8 ~44 ms · <strong>NVFP4 ~40 ms (25 Hz)</strong></td>
+</tr>
+<tr>
+  <td><strong>Jetson AGX Orin</strong> (2 cams)</td>
+  <td>357.9 ms</td>
+  <td>149.0 ms (~6.7 Hz)</td>
+  <td>not available (Ampere)</td>
+</tr>
+</tbody>
+</table>
+
+<p>Sources: <code>NVIDIA/Isaac-GR00T</code> <code>scripts/deployment/README.md</code>; Jetson AI Lab "GR00T N1.7 on Thor" tutorial.</p>
+</div>
+<div class="cell"><pre><code>import sys, os, re, json, time, subprocess
+from pathlib import Path
+sys.path.insert(0, &quot;.&quot;)
+from common import *
+
+banner(&quot;13 - GR00T N1.7 deploy &amp; profile&quot;, [&quot;deploy, profile, and optimize VLAs&quot;, &quot;GR00T&quot;, &quot;quantization&quot;])
+GR00T = Path(os.environ.get(&quot;GR00T_DIR&quot;, Path.home() / &quot;Isaac-GR00T&quot;))
+print(&quot;Isaac-GR00T checkout:&quot;, GR00T, &quot;found&quot; if GR00T.exists() else &quot;NOT found&quot;)
+
+def g(cmd, timeout=7200, tail=40):
+    &quot;&quot;&quot;Run a command in the GR00T repo with uv; print the tail of the output and return it.&quot;&quot;&quot;
+    out = sh(f&quot;cd {GR00T} &amp;&amp; {cmd} 2&gt;&amp;1 | tail -{tail}&quot;, timeout=timeout, quiet=True)
+    print(out)
+    return out</code></pre></div>
+<div class="cell"><h2>1 · Install (WSL2 Ubuntu 24.04, once)</h2>
+
+<div class="codehilite">
+<pre><span></span><code>sudo<span class="w"> </span>apt<span class="w"> </span>install<span class="w"> </span>-y<span class="w"> </span>git-lfs<span class="w"> </span>ffmpeg<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>git<span class="w"> </span>lfs<span class="w"> </span>install<span class="w">          </span><span class="c1"># torchcodec needs FFmpeg 4-7 (24.04 ships 6.x)</span>
+curl<span class="w"> </span>-LsSf<span class="w"> </span>https://astral.sh/uv/install.sh<span class="w"> </span><span class="p">|</span><span class="w"> </span>sh
+git<span class="w"> </span>clone<span class="w"> </span>--recurse-submodules<span class="w"> </span>https://github.com/NVIDIA/Isaac-GR00T<span class="w"> </span>~/Isaac-GR00T<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">cd</span><span class="w"> </span>~/Isaac-GR00T
+uv<span class="w"> </span>sync<span class="w"> </span>--python<span class="w"> </span><span class="m">3</span>.12<span class="w">                                            </span><span class="c1"># includes flash-attn + TensorRT for x86_64 dGPU</span>
+uv<span class="w"> </span>run<span class="w"> </span>hf<span class="w"> </span>auth<span class="w"> </span>login<span class="w">                                             </span><span class="c1"># backbone nvidia/Cosmos-Reason2-2B is gated:</span>
+<span class="w">                                                                 </span><span class="c1"># accept its license on huggingface.co first</span>
+uv<span class="w"> </span>run<span class="w"> </span>python<span class="w"> </span>-c<span class="w"> </span><span class="s2">"import gr00t; print('GR00T installed successfully')"</span>
+</code></pre>
+</div>
+
+<h2>2 · Zero-shot inference with the base model (open loop on DROID demo data)</h2>
+</div>
+<div class="cell"><pre><code>results = {}
+if GR00T.exists():
+    t0 = time.time()
+    out = g(&quot;uv run python scripts/deployment/standalone_inference_script.py --model-path nvidia/GR00T-N1.7-3B &quot;
+            &quot;--dataset-path demo_data/droid_sample --embodiment-tag OXE_DROID_RELATIVE_EEF_RELATIVE_JOINT &quot;
+            &quot;--traj-ids 1 2 --inference-mode pytorch --execution-horizon 8&quot;)
+    results[&quot;zero_shot_wall_s&quot;] = time.time() - t0
+    for k, pat in {&quot;mse&quot;: r&quot;MSE[^\d]*([\d.eE-]+)&quot;, &quot;mae&quot;: r&quot;MAE[^\d]*([\d.eE-]+)&quot;, &quot;ms&quot;: r&quot;([\d.]+)\s*ms&quot;}.items():
+        m = re.findall(pat, out)
+        if m:
+            results[f&quot;zero_shot_{k}&quot;] = float(m[-1])
+    print(results)</code></pre></div>
+<div class="cell"><h2>3 · Fine-tuned checkpoint (LIBERO) and PyTorch → TensorRT</h2>
+
+<div class="codehilite">
+<pre><span></span><code>uv<span class="w"> </span>run<span class="w"> </span>hf<span class="w"> </span>download<span class="w"> </span>nvidia/GR00T-N1.7-LIBERO<span class="w"> </span>--include<span class="w"> </span><span class="s2">"libero_10/config.json"</span><span class="w"> </span><span class="s2">"libero_10/embodiment_id.json"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">   </span><span class="s2">"libero_10/model-*.safetensors"</span><span class="w"> </span><span class="s2">"libero_10/model.safetensors.index.json"</span><span class="w"> </span><span class="s2">"libero_10/processor_config.json"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">   </span><span class="s2">"libero_10/statistics.json"</span><span class="w"> </span>--local-dir<span class="w"> </span>checkpoints/GR00T-N1.7-LIBERO
+</code></pre>
+</div>
+
+<p><code>build_trt_pipeline.py</code> does <strong>export ONNX → build engines → verify accuracy → benchmark</strong>. Engines are architecture-specific: your RTX engines will not run on a Jetson, and the build happens on the target. The batch size is <strong>baked in</strong> as a static dimension.</p>
+</div>
+<div class="cell"><pre><code>CKPT = &quot;checkpoints/GR00T-N1.7-LIBERO/libero_10&quot;
+COMMON = f&quot;--model-path {CKPT} --dataset-path demo_data/libero_demo --embodiment-tag LIBERO_PANDA&quot;
+if GR00T.exists() and (GR00T / CKPT).exists():
+    g(f&quot;uv run python scripts/deployment/standalone_inference_script.py {COMMON} --traj-ids 0 1 &quot;
+      f&quot;--inference-mode pytorch --execution-horizon 8&quot;)
+    g(f&quot;uv run python scripts/deployment/build_trt_pipeline.py {COMMON} --output-dir ./trt_bf16 --steps export,build,verify&quot;,
+      timeout=10800)
+    bench_bf16 = g(f&quot;uv run python scripts/deployment/build_trt_pipeline.py {COMMON} --output-dir ./trt_bf16 &quot;
+                   f&quot;--steps benchmark --flat-e2e --warmup 10 --num-iterations 20&quot;)
+else:
+    print(&quot;Download the LIBERO checkpoint first (command above).&quot;)</code></pre></div>
+<div class="cell"><h2>4 · Optimized execution + quantization (the Jetson AI Lab recipe)</h2>
+
+<p><code>--execution-profile optimized</code> adds cached cross-attention K/V, projection fusion and <strong>CUDA Graphs</strong>. <code>--quantization fp8</code> works on Ada and Blackwell (RTX 40/50, Thor). <strong><code>mixed_nvfp4</code> needs Blackwell</strong> (RTX 50 series or Thor), so on an RTX 4080 skip it. Calibrate with representative observations from the target embodiment.</p>
+</div>
+<div class="cell"><pre><code>quant_runs = {}
+if GR00T.exists() and (GR00T / CKPT).exists():
+    import torch
+    cc = torch.cuda.get_device_capability(0)
+    variants = [(&quot;optimized_bf16&quot;, &quot;&quot;)] + [(&quot;optimized_fp8&quot;, &quot;--quantization fp8&quot;)]
+    if cc[0] &gt;= 10:
+        variants.append((&quot;optimized_mixed_nvfp4&quot;, &quot;--quantization mixed_nvfp4&quot;))
+    for name, qflag in variants:
+        od = f&quot;./trt_{name}&quot;
+        g(f&quot;uv run python scripts/deployment/build_trt_pipeline.py {COMMON} --output-dir {od} --batch-size 1 &quot;
+          f&quot;--execution-profile optimized {qflag} --calib-dataset-path demo_data/libero_demo --calib-size 10 &quot;
+          f&quot;--steps export,build,verify&quot;, timeout=10800)
+        quant_runs[name] = g(f&quot;uv run python scripts/deployment/build_trt_pipeline.py {COMMON} --output-dir {od} &quot;
+                             f&quot;--steps benchmark --flat-e2e --warmup 10 --num-iterations 20&quot;)</code></pre></div>
+<div class="cell"><h2>5 · Record your numbers</h2>
+
+<p>The benchmark output format can change between releases, so read the e2e latency from the printed tables and enter it below. The ledger is what your X posts, resume bullets and interview stories will cite.</p>
+</div>
+<div class="cell"><pre><code>MY_GR00T = {   # &lt;-- fill in from the outputs above (ms, batch 1, 4 denoising steps)
+    &quot;pytorch_eager_ms&quot;: None,
+    &quot;trt_bf16_ms&quot;: None,
+    &quot;trt_optimized_bf16_ms&quot;: None,
+    &quot;trt_optimized_fp8_ms&quot;: None,
+    &quot;trt_optimized_mixed_nvfp4_ms&quot;: None,   # RTX 50 only
+}
+if any(v is not None for v in MY_GR00T.values()):
+    save_result(&quot;13&quot;, &quot;gr00t_latency&quot;, {&quot;gpu_note&quot;: &quot;fill: GPU model + driver&quot;, **MY_GR00T})
+    base = MY_GR00T[&quot;pytorch_eager_ms&quot;]
+    for k, v in MY_GR00T.items():
+        if v:
+            print(f&quot;{k:32s} {v:7.1f} ms  -&gt; {1000 / v:5.1f} Hz&quot; + (f&quot;  ({base / v:.1f}x)&quot; if base else &quot;&quot;))</code></pre></div>
+<div class="cell"><h2>6 · Profile it: where do the milliseconds go?</h2>
+
+<p>Run the benchmark under Nsight Systems and look at the kernel summary. Expect GEMMs and attention kernels in the backbone (prefill over vision + language tokens) and many small kernels in the 4 DiT steps. Those small kernels are what CUDA Graphs and fusion target.</p>
+
+<div class="codehilite">
+<pre><span></span><code><span class="nb">cd</span><span class="w"> </span>~/Isaac-GR00T
+nsys<span class="w"> </span>profile<span class="w"> </span>-t<span class="w"> </span>cuda,nvtx,osrt<span class="w"> </span>-o<span class="w"> </span>gr00t_trt<span class="w"> </span>--force-overwrite<span class="w"> </span><span class="nb">true</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>uv<span class="w"> </span>run<span class="w"> </span>python<span class="w"> </span>scripts/deployment/build_trt_pipeline.py<span class="w"> </span>--model-path<span class="w"> </span>checkpoints/GR00T-N1.7-LIBERO/libero_10<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--dataset-path<span class="w"> </span>demo_data/libero_demo<span class="w"> </span>--embodiment-tag<span class="w"> </span>LIBERO_PANDA<span class="w"> </span>--output-dir<span class="w"> </span>./trt_bf16<span class="w"> </span>--steps<span class="w"> </span>benchmark<span class="w"> </span>--flat-e2e
+nsys<span class="w"> </span>stats<span class="w"> </span>--report<span class="w"> </span>cuda_gpu_kern_sum<span class="w"> </span>--format<span class="w"> </span>table<span class="w"> </span>gr00t_trt.nsys-rep<span class="w"> </span><span class="p">|</span><span class="w"> </span>head<span class="w"> </span>-30
+</code></pre>
+</div>
+</div>
+<div class="cell"><pre><code>if has_cmd(&quot;nsys&quot;) and GR00T.exists() and (GR00T / &quot;trt_bf16&quot;).exists():
+    g(f&quot;nsys profile -t cuda,nvtx,osrt -o gr00t_trt --force-overwrite true uv run python &quot;
+      f&quot;scripts/deployment/build_trt_pipeline.py {COMMON} --output-dir ./trt_bf16 --steps benchmark --flat-e2e&quot;)
+    g(&quot;nsys stats --report cuda_gpu_kern_sum --format table gr00t_trt.nsys-rep&quot;, tail=30)</code></pre></div>
+<div class="cell"><h2>7 · Fine-tuning on your own robot (concepts + commands; needs ~35 GB VRAM)</h2>
+
+<p><strong>Data:</strong> GR00T uses a <strong>LeRobot v2</strong> dataset plus <code>meta/modality.json</code>, which maps state/action vector slices and camera keys:</p>
+
+<div class="codehilite">
+<pre><span></span><code><span class="p">{</span><span class="nt">"state"</span><span class="p">:</span><span class="w">  </span><span class="p">{</span><span class="nt">"single_arm"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"start"</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="nt">"end"</span><span class="p">:</span><span class="w"> </span><span class="mi">5</span><span class="p">},</span><span class="w"> </span><span class="nt">"gripper"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"start"</span><span class="p">:</span><span class="w"> </span><span class="mi">5</span><span class="p">,</span><span class="w"> </span><span class="nt">"end"</span><span class="p">:</span><span class="w"> </span><span class="mi">6</span><span class="p">}},</span>
+<span class="w"> </span><span class="nt">"action"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"single_arm"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"start"</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="nt">"end"</span><span class="p">:</span><span class="w"> </span><span class="mi">5</span><span class="p">},</span><span class="w"> </span><span class="nt">"gripper"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"start"</span><span class="p">:</span><span class="w"> </span><span class="mi">5</span><span class="p">,</span><span class="w"> </span><span class="nt">"end"</span><span class="p">:</span><span class="w"> </span><span class="mi">6</span><span class="p">}},</span>
+<span class="w"> </span><span class="nt">"video"</span><span class="p">:</span><span class="w">  </span><span class="p">{</span><span class="nt">"front"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"original_key"</span><span class="p">:</span><span class="w"> </span><span class="s2">"observation.images.front"</span><span class="p">},</span><span class="w"> </span><span class="nt">"wrist"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"original_key"</span><span class="p">:</span><span class="w"> </span><span class="s2">"observation.images.wrist"</span><span class="p">}},</span>
+<span class="w"> </span><span class="nt">"annotation"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"human.task_description"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"original_key"</span><span class="p">:</span><span class="w"> </span><span class="s2">"task_index"</span><span class="p">}}}</span>
+</code></pre>
+</div>
+
+<p>LeRobot v3 datasets convert with <code>scripts/lerobot_conversion/convert_v3_to_v2.py</code>.</p>
+
+<p><strong>Fine-tune (single GPU, e.g. a rented L40S/H100):</strong></p>
+
+<div class="codehilite">
+<pre><span></span><code><span class="nv">CUDA_VISIBLE_DEVICES</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>uv<span class="w"> </span>run<span class="w"> </span>python<span class="w"> </span>gr00t/experiment/launch_finetune.py<span class="w"> </span>--base-model-path<span class="w"> </span>nvidia/GR00T-N1.7-3B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--dataset-path<span class="w"> </span>demo_data/cube_to_bowl_5<span class="w"> </span>--embodiment-tag<span class="w"> </span>NEW_EMBODIMENT<span class="w"> </span>--modality-config-path<span class="w"> </span>examples/SO100/so100_config.py<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--num-gpus<span class="w"> </span><span class="m">1</span><span class="w"> </span>--output-dir<span class="w"> </span>/tmp/so100_ft<span class="w"> </span>--max-steps<span class="w"> </span><span class="m">2000</span><span class="w"> </span>--global-batch-size<span class="w"> </span><span class="m">32</span><span class="w"> </span>--dataloader-num-workers<span class="w"> </span><span class="m">4</span>
+uv<span class="w"> </span>run<span class="w"> </span>python<span class="w"> </span>gr00t/eval/open_loop_eval.py<span class="w"> </span>--dataset-path<span class="w"> </span>demo_data/cube_to_bowl_5<span class="w"> </span>--embodiment-tag<span class="w"> </span>NEW_EMBODIMENT<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>/tmp/so100_ft/checkpoint-2000<span class="w"> </span>--traj-ids<span class="w"> </span><span class="m">0</span><span class="w"> </span>--execution-horizon<span class="w"> </span><span class="m">16</span><span class="w"> </span>--steps<span class="w"> </span><span class="m">400</span><span class="w"> </span>--modality-keys<span class="w"> </span>single_arm<span class="w"> </span>gripper
+</code></pre>
+</div>
+
+<p><strong>LeRobot path:</strong> <code>pip install "lerobot[groot]"</code>, then <code>lerobot-train --policy.type=groot --policy.base_model_path=nvidia/GR00T-N1.7-3B ...</code>. Real-hardware rollouts can use <strong>RTC</strong> (<code>--inference.type=rtc</code>) for smooth chunk stitching (notebook 12, section 8).</p>
+
+<p><strong>Server–client deployment:</strong> run the policy on the GPU host (<code>gr00t/eval/run_gr00t_server.py</code>) and the robot client elsewhere. That's how a Jetson-hosted policy serves a robot controller, or how a desktop GPU serves a robot during development.</p>
+
+<h2>8 · The customer conversation: "Our GR00T runs at 8 Hz on Thor, we need 25 Hz"</h2>
+
+<ol>
+<li><strong>Measure the split</strong> (backbone vs action head) with the benchmark tool at <code>--flat-e2e</code>, with MAXN + <code>jetson_clocks</code> set, and with the same observation NPZ for comparability.</li>
+<li><strong>TensorRT full pipeline</strong> (all engines) → ~1.5× on Thor.</li>
+<li><strong>Optimized profile</strong> (CUDA Graphs, K/V caching, fusion).</li>
+<li><strong>Precision:</strong> FP8 → mixed <strong>NVFP4</strong> with calibration data from <em>their</em> robot → ~3× total on Thor (published: 126 → 40 ms).</li>
+<li><strong>Fewer camera tokens</strong> (resolution, number of cameras) if task-acceptable.</li>
+<li><strong>Asynchronous inference + RTC</strong>, so control runs at 50–100 Hz from chunks even when inference is 10–25 Hz.</li>
+<li><strong>Deterministic scheduling</strong> next to control: Isaac OS shows GR00T N1.7 at 5 Hz alongside whole-body control, using <strong>Green Context</strong> GPU partitioning to cut WBC tail latency from 2.57 to 0.37 ms (notebook 15).</li>
+<li>Validate <strong>closed-loop success</strong> after every step. Never ship on open-loop MSE alone.</li>
+</ol>
+
+<p>On <strong>Orin</strong> (Ampere): no FP8/NVFP4, so the levers are TensorRT BF16/FP16, CUDA Graphs, smaller inputs, step count, and moving to Thor when the product needs &gt; ~7 Hz policy inference.</p>
+</div>
+<div class="cell"><pre><code>filled = {k: v for k, v in MY_GR00T.items() if v}
+if filled.get(&quot;pytorch_eager_ms&quot;) and len(filled) &gt; 1:
+    best_k = min(filled, key=filled.get)
+    x_post(&quot;Deployed NVIDIA GR00T N1.7 (3B VLA) on my 16GB RTX:\nPyTorch eager {a:.0f} ms -&gt; {b} {c:.0f} ms ({s:.1f}x)\n&quot;
+           &quot;Same recipe NVIDIA uses on Jetson Thor (FP8/NVFP4 + CUDA Graphs) -&gt; ~25 Hz there. #GR00T #TensorRT #PhysicalAI&quot;,
+           a=filled[&quot;pytorch_eager_ms&quot;], b=best_k.replace(&quot;_ms&quot;, &quot;&quot;), c=filled[best_k],
+           s=filled[&quot;pytorch_eager_ms&quot;] / filled[best_k])</code></pre></div></main></body></html>

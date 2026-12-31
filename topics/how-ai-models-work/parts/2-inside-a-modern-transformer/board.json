@@ -1,0 +1,55 @@
+{
+ "nodes": [
+  {
+   "id": "chapter",
+   "type": "html",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "style": {
+    "width": "820px",
+    "height": "620px"
+   },
+   "data": {
+    "url": "/files/how-ai-models-work/2-inside-a-modern-transformer/02_Inside_a_Modern_Transformer.html",
+    "name": "02_Inside_a_Modern_Transformer.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "notebook",
+   "type": "html",
+   "position": {
+    "x": 860,
+    "y": 0
+   },
+   "style": {
+    "width": "760px",
+    "height": "620px"
+   },
+   "data": {
+    "url": "/files/how-ai-models-work/2-inside-a-modern-transformer/02_transformer_from_scratch.html",
+    "name": "02_transformer_from_scratch.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 660
+   },
+   "style": {
+    "width": "460px"
+   },
+   "data": {
+    "text": "**Inside a modern Transformer**\n\n**Attention** mixes tokens, the **residual stream** carries everything; KV cache, GQA and MoE make it fast.\n\nRead the chapter, then run its notebook (next to it).",
+    "html": "<p><strong>Inside a modern Transformer</strong></p>\n\n<p><strong>Attention</strong> mixes tokens, the <strong>residual stream</strong> carries everything; KV cache, GQA and MoE make it fast.</p>\n\n<p>Read the chapter, then run its notebook (next to it).</p>\n",
+    "color": "yellow"
+   }
+  }
+ ],
+ "edges": []
+}

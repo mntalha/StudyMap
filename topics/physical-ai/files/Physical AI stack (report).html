@@ -1,0 +1,304 @@
+<!doctype html><html><head><meta charset="utf-8"><title>The NVIDIA Physical AI stack (verified 2026-11-05)</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><h1>The NVIDIA Physical AI stack (verified 2026-11-05)</h1>
+
+<p>Everything below was checked against official NVIDIA sources (developer.nvidia.com, docs.nvidia.com, GitHub orgs, newsroom) in early November 2026. Items marked ⚠️ had conflicting or incomplete sources. Re-check the week of your interview; several of these shipped major versions in Aug–Oct 2026.</p>
+
+<h2>0 · The mental model: "three computers"</h2>
+
+<p>NVIDIA frames Physical AI as <strong>train</strong> (DGX: GR00T and Cosmos training) → <strong>simulate / generate</strong> (Omniverse, Isaac Sim/Lab, Cosmos on RTX PRO servers) → <strong>run on the robot</strong> (<strong>Jetson AGX Thor / Orin</strong>, IGX Thor for certified industrial). This role lives on the third computer and on the seams to the other two: data flywheels, sim-to-real, model export.</p>
+
+<pre><code> DGX (train GR00T / Cosmos / perception)  ──►  Isaac Sim 6.2 / Isaac Lab 3.0 / Cosmos 3 (simulate, generate, evaluate)
+          ▲                                                         │ policies, models, synthetic data
+          │ field data (rosbag/MCAP)                                ▼
+          └──────────  Jetson AGX Thor / Orin  (JetPack 7.2.1: CUDA, TensorRT, Isaac ROS 5, Isaac OS, Holoscan 5, cuVSLAM, GR00T)
+</code></pre>
+
+<h2>1 · Hardware</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Module</th>
+  <th>GPU / accelerators</th>
+  <th>AI perf (headline, sparse)</th>
+  <th>Memory</th>
+  <th>Power</th>
+  <th>Status / price</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>Jetson AGX Thor T5000</strong></td>
+  <td>Blackwell, 2560 CUDA cores; <strong>no DLA</strong>; PVA 3.0; 14-core Neoverse-V3AE</td>
+  <td>2070 FP4 TFLOPS</td>
+  <td>128 GB LPDDR5X, 273 GB/s</td>
+  <td>40–130 W</td>
+  <td>Shipping since Aug 2025; dev kit <strong>$5,499</strong></td>
+</tr>
+<tr>
+  <td>Jetson Thor T4000</td>
+  <td>Blackwell, 1536 cores; 12-core CPU</td>
+  <td>1200 FP4 TFLOPS</td>
+  <td>64 GB, 273 GB/s</td>
+  <td>40–70/90 W ⚠️</td>
+  <td>Shipping</td>
+</tr>
+<tr>
+  <td>Jetson Thor T3000 / T2000</td>
+  <td>Blackwell</td>
+  <td>865 / 400 FP4 TFLOPS</td>
+  <td>32 / 16 GB</td>
+  <td>lower</td>
+  <td><strong>Announced Jul 15 2026, availability Q1 2027</strong></td>
+</tr>
+<tr>
+  <td>Jetson AGX Orin 64GB</td>
+  <td>Ampere 2048 cores + <strong>2× DLA</strong> + PVA; 12-core A78AE</td>
+  <td>275 INT8 TOPS</td>
+  <td>64 GB LPDDR5, 204.8 GB/s</td>
+  <td>15–60 W</td>
+  <td>Dev kit <strong>$3,499</strong> (prices rose in 2026)</td>
+</tr>
+<tr>
+  <td>Jetson Orin NX 16GB (Super)</td>
+  <td>Ampere 1024 cores + 2× DLA</td>
+  <td>157 INT8 TOPS</td>
+  <td>16 GB, 102.4 GB/s</td>
+  <td>10–40 W</td>
+  <td></td>
+</tr>
+<tr>
+  <td>Jetson Orin Nano 8GB (Super)</td>
+  <td>Ampere 1024 cores; no DLA/PVA; <strong>no NVENC</strong></td>
+  <td>67 INT8 TOPS</td>
+  <td>8 GB, 102 GB/s</td>
+  <td>7–25 W</td>
+  <td>Super dev kit <strong>$399</strong></td>
+</tr>
+<tr>
+  <td><strong>IGX Thor</strong></td>
+  <td>Same T5000 silicon + <strong>Functional Safety Island</strong> (ISO 26262 / IEC 61508 design, SIL 3 capable); optional RTX PRO dGPU (up to 5,581 FP4 TFLOPS with T7000)</td>
+  <td></td>
+  <td></td>
+  <td></td>
+  <td>GA ~Mar 2026; NVIDIA AI Enterprise, 10-yr support</td>
+</tr>
+</tbody>
+</table>
+
+<p>Precision support: <strong>Orin (Ampere)</strong> FP16/BF16/INT8 (+DLA INT8/FP16), no FP8/FP4. <strong>Thor (Blackwell)</strong> adds FP8 and <strong>NVFP4</strong>. Desktop: RTX 40 (Ada) has FP8; RTX 50 (Blackwell) has FP8 + NVFP4, so your RTX 5080 can rehearse Thor's precision story.</p>
+
+<p><strong>Thor I/O:</strong> MIPI CSI up to 16 lanes (C/D-PHY 2.1; up to 32 cameras via virtual channels), 4× MGBE = 4×25 GbE (QSFP28 on the dev kit) with <strong>Camera-over-Ethernet (CoE)</strong> via <strong>SIPL</strong> (<code>nvsiplsrc</code>). GMSL needs a partner carrier (e.g. Connect Tech, Leopard Imaging) or HSB.</p>
+
+<h2>2 · System software</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Component</th>
+  <th>Current</th>
+  <th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>JetPack 7.2.1</strong> (L4T 39.2.1)</td>
+  <td>Thor + T4000 + <strong>Orin family</strong></td>
+  <td>Ubuntu 24.04, kernel 6.8, CUDA 13.2.2, TensorRT 10.16.2, cuDNN 9.20</td>
+</tr>
+<tr>
+  <td>JetPack 6.2.3 (L4T 36.5.2)</td>
+  <td>Orin only, sustaining</td>
+  <td>Ubuntu 22.04, kernel 5.15, CUDA 12.6, TensorRT 10.3</td>
+</tr>
+<tr>
+  <td><strong>PREEMPT_RT kernel</strong></td>
+  <td>Developer preview, apt OTA</td>
+  <td><code>nvidia-l4t-rt-kernel*</code> packages from NVIDIA's rt-kernel repo; select in <code>/boot/extlinux/extlinux.conf</code></td>
+</tr>
+<tr>
+  <td><strong>TensorRT</strong></td>
+  <td>11.4 (Oct 2026) desktop; 10.16.2 in JetPack</td>
+  <td>⚠️ DLA support is fragmented in TRT 11.x; JetPack's bundled TRT is the safe DLA path</td>
+</tr>
+<tr>
+  <td><strong>TensorRT Edge-LLM</strong></td>
+  <td>v0.11.1</td>
+  <td>LLM/VLM inference for <strong>Jetson Thor / DRIVE Thor</strong> (Orin experimental); FP8 / INT4 / NVFP4; Qwen3(-VL), Llama 3.x, Nemotron, Cosmos-Reason2</td>
+</tr>
+<tr>
+  <td><strong>NVIDIA Model Optimizer</strong> (<code>nvidia-modelopt</code>)</td>
+  <td>0.48.0</td>
+  <td>Renamed from "TensorRT Model Optimizer"; PTQ/QAT INT8, FP8, NVFP4, INT4-AWQ, SmoothQuant; torch + ONNX paths</td>
+</tr>
+<tr>
+  <td>Torch-TensorRT</td>
+  <td>2.14</td>
+  <td></td>
+</tr>
+<tr>
+  <td><strong>DeepStream</strong></td>
+  <td>9.2.0</td>
+  <td>Orin + Thor, JetPack 7.2.1; now a GitHub mono-repo (<code>NVIDIA/DeepStream</code>)</td>
+</tr>
+<tr>
+  <td>Jetson AI Lab</td>
+  <td>jetson-ai-lab.com</td>
+  <td>Recommends <strong>vLLM</strong> (containers <code>ghcr.io/nvidia-ai-iot/vllm:latest-jetson-thor/-orin</code>) and <strong>TensorRT Edge-LLM</strong>; NanoLLM/MLC/classic TRT-LLM deprecated there</td>
+</tr>
+</tbody>
+</table>
+
+<h2>3 · Robotics middleware</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Component</th>
+  <th>Current</th>
+  <th>What it is</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>ROS 2 Lyrical Luth</strong></td>
+  <td>May 22 2026, <strong>LTS to 2031</strong></td>
+  <td><code>rosidl::Buffer</code> (GPU-capable zero-copy array backends), EventsCBGExecutor, rclpy AsyncNode, rosbag2 service and Python control. Tier 1: Ubuntu 26.04 / Windows 11. NVIDIA's buildfarm provides Ubuntu 24.04 builds</td>
+</tr>
+<tr>
+  <td><strong>Isaac ROS 5.0.0</strong></td>
+  <td>Sep 21 2026</td>
+  <td>ROS 2 <strong>Lyrical only</strong>; Jetson Thor/Orin (JetPack 7.2) + x86_64 Ampere+ (Ubuntu 24.04, driver ≥595) + DGX Spark. <strong>NITROS deprecated</strong> (replaced by <code>rosidl::Buffer</code> CUDA backend). apt (<code>ros-lyrical-isaac-ros-*</code>) or <code>isaac-ros-cli</code> Docker. Key packages: <code>isaac_ros_cuvslam</code>, <code>isaac_ros_nvblox</code>, <code>isaac_ros_tensor_rt</code> / <code>_triton</code>, <code>isaac_ros_ess</code> / <code>_foundationstereo</code>, <code>isaac_ros_foundationpose</code>, <code>isaac_ros_apriltag</code> (CUDA/PVA), <code>isaac_ros_image_proc</code>, <code>isaac_ros_sipl_camera</code> (GMSL/CoE), <code>isaac_ros_h264_*</code>. WSL2 not in the support matrix</td>
+</tr>
+<tr>
+  <td><strong>Isaac OS</strong></td>
+  <td><strong>v0.11.0</strong>, announced <strong>Oct 21 2026 (GTC Berlin)</strong></td>
+  <td>"NVIDIA-native robotics stack for deploying humanoids, mobile robots and manipulators": AGX/IGX hardware + JetPack/IGX OS + <strong>Holoscan-5-based middleware</strong> + reference apps (GR00T N1.7 + WBC on G1, SO-101), benchmarks, agent skills. ROS 2 bridge. Thor validated; Orin/x86 "expected to work"</td>
+</tr>
+<tr>
+  <td><strong>Holoscan SDK 5.0.0</strong></td>
+  <td>Oct 2026, <strong>ground-up rewrite</strong></td>
+  <td>Operators with typed ports + <strong>temporal contracts</strong> (<code>OnClock</code>/<code>OnEach</code>/<code>OnWindow</code>; <code>Exact</code>/<code>LatestWithin</code>/<code>BracketedWindow</code>; <code>Skip</code>/<code>SafeDefault</code>) → <code>hs.compile</code> → immutable Plan → <code>hs.run</code>. Execution partitions replace scheduler choice; HoloMQ (iceoryx2) topics replace UCX. pip <code>holoscan</code> (cu13, Python 3.12–3.14). JetPack 6 stays on 4.x</td>
+</tr>
+<tr>
+  <td><strong>Holoscan Sensor Bridge 3.0.0</strong></td>
+  <td>Nov 3 2026</td>
+  <td>FPGA (Lattice CertusPro-NX, Microchip) → Ethernet → GPU memory; IMX274/IMX477, GMSL via adapter; Thor CoE path</td>
+</tr>
+<tr>
+  <td><strong>cuVSLAM / PyCuVSLAM 17.0.1</strong></td>
+  <td>Oct 2026, open source (<code>nvidia-isaac/cuVSLAM</code>)</td>
+  <td>Mono, RGB-D, multi-camera stereo (≤32 cams), stereo-inertial, Multisensor (exp.); SLAM with LSI/VPR loop closure, map save/load. Wheels from GitHub releases</td>
+</tr>
+<tr>
+  <td><strong>nvblox</strong></td>
+  <td><code>nvidia-isaac/nvblox</code>, <code>nvblox_torch</code> 0.0.10 wheel (x86)</td>
+  <td>GPU TSDF/ESDF mapping, Nav2 costmaps</td>
+</tr>
+<tr>
+  <td>Isaac Perceptor / Isaac Manipulator</td>
+  <td>reference workflows</td>
+  <td>AMR perception (cuVSLAM + nvblox + multi-cam) / manipulation (cuMotion, FoundationPose)</td>
+</tr>
+</tbody>
+</table>
+
+<h2>4 · Simulation and data</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Component</th>
+  <th>Current</th>
+  <th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>Isaac Sim 6.2.0</strong></td>
+  <td>Oct 14 2026</td>
+  <td>Ubuntu 24.04 / <strong>Windows 11</strong>; <strong>WSL2 not supported</strong>; min GPU RTX 4080 16 GB, "good" RTX 5080; pip <code>isaacsim[all,extscache]</code>; Launcher deprecated</td>
+</tr>
+<tr>
+  <td><strong>Isaac Lab 3.0.0</strong></td>
+  <td>Oct 20 2026</td>
+  <td>Multi-backend; default <strong>Newton</strong> (Warp: MuJoCo-Warp/VBD/MPM) runs <strong>without Isaac Sim</strong>; <code>uv run isaaclab train --rl_library rsl_rl --task Isaac-Cartpole-Direct physics=newton_mjwarp</code>; exports TorchScript + ONNX</td>
+</tr>
+<tr>
+  <td>Isaac Lab-Arena / Isaac Lab Mimic</td>
+  <td>2026</td>
+  <td>Policy evaluation at scale / synthetic demos from a few teleop demos</td>
+</tr>
+<tr>
+  <td>GR00T-Dreams / GR00T-Mimic</td>
+  <td>blueprints</td>
+  <td>Cosmos-generated trajectories (N1.5 data: ~36 h vs ~3 months) / demo amplification</td>
+</tr>
+</tbody>
+</table>
+
+<h2>5 · Foundation models</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Model</th>
+  <th>Current</th>
+  <th>Facts to know</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>GR00T N1.7</strong></td>
+  <td>Apr 2026 (GA)</td>
+  <td>3B; backbone <strong>Cosmos-Reason2-2B</strong> (Qwen3-VL); flow-matching DiT (<code>AlternateVLDiT</code>), <strong>4 denoising steps</strong>, horizon up to 40; code Apache 2.0, weights NVIDIA Open Model License (<strong>commercial OK</strong>); inference 16 GB+, fine-tune ~35 GB; Thor <strong>~25–28 Hz with TRT + mixed NVFP4</strong>, Orin ~6.7 Hz (TRT). LeRobot <code>groot</code> policy type; RTC for chunk stitching. N2 not released</td>
+</tr>
+<tr>
+  <td><strong>Cosmos 3</strong></td>
+  <td>May 31 2026</td>
+  <td>Reasoner (AR) + Generator (diffusion) towers; <strong>Edge 4B</strong> (Jetson), <strong>Nano 16B</strong> (workstation), <strong>Super 64B</strong> (datacenter); <code>-Policy-DROID</code>, <code>-4Step</code> distilled (17–25×), FP8 variants. Edge Reasoner on Thor: ~37 tok/s decode (HF eager)</td>
+</tr>
+<tr>
+  <td>Cosmos (gen. 1–2)</td>
+  <td>deprecated but available</td>
+  <td>Predict 2.5, Transfer 2.5 (incl. Distilled Edge, 7.4–7.8× faster), Reason 2 (2B/8B/32B; Reason2 on Jetson via vLLM, FP8 2B ≈ 5 GB), Cosmos Policy (arXiv 2601.16163)</td>
+</tr>
+</tbody>
+</table>
+
+<h2>6 · Safety</h2>
+
+<ul>
+<li><strong>NVIDIA Halos</strong> (Mar 2025, automotive) → <strong>Halos for Robotics</strong> (Jun 22 2026): full-stack robotics safety system.</li>
+<li><strong>IGX Thor</strong> carries the certified safety story (Functional Safety Island). Jetson AGX Thor shares the silicon but its documentation does not make safety-certification claims. Frame it that way.</li>
+</ul>
+
+<h2>7 · Key papers and links (read the abstracts at least)</h2>
+
+<ul>
+<li>GR00T N1: arXiv:2503.14734 · π0: 2410.24164 · π0.5: 2504.16054 · FAST: 2501.09747 · SmolVLA: 2506.01844 · <strong>Real-Time Chunking: 2506.07339</strong> (+ training-time RTC 2512.05964) · ACT: 2304.13705 · Diffusion Policy: 2303.04137 · Flow Matching: 2210.02747</li>
+<li>cuVSLAM: 2506.04359 · Cosmos platform: 2501.03575 · Predict2.5/Transfer2.5: 2511.00062 · Cosmos 3: 2606.02800 · Cosmos Policy: 2601.16163 · DMD2 distillation: 2405.14867 · Isaac Lab: 2511.04831</li>
+<li>Repos: <code>NVIDIA/Isaac-GR00T</code>, <code>NVIDIA/cosmos</code>, <code>nvidia-isaac/cuVSLAM</code>, <code>nvidia-isaac/nvblox</code>, <code>nvidia-isaac/isaac-os</code>, <code>nvidia-holoscan/holoscan-sdk</code>, <code>nvidia-holoscan/holoscan-sensor-bridge</code>, <code>NVIDIA-ISAAC-ROS/*</code>, <code>isaac-sim/IsaacLab</code>, <code>NVIDIA/TensorRT-Edge-LLM</code>, <code>NVIDIA/Model-Optimizer</code>, <code>huggingface/lerobot</code>, <code>Physical-Intelligence/real-time-chunking-kinetix</code></li>
+<li>Docs: docs.nvidia.com/isaac-os · nvidia-isaac-ros.github.io · docs.nvidia.com/holoscan · jetson-ai-lab.com · developer.nvidia.com/embedded/jetpack-archive</li>
+</ul>
+
+<h2>8 · One-sentence answers you should be able to give</h2>
+
+<ul>
+<li><strong>Isaac ROS vs Isaac OS vs Holoscan?</strong> Isaac ROS = GPU-accelerated packages for the ROS 2 ecosystem; Holoscan = deterministic sensor→AI graph runtime; Isaac OS = NVIDIA's full robot runtime stack built on Holoscan 5 (+ JetPack/IGX OS, reference apps), which bridges to ROS 2.</li>
+<li><strong>Why Thor for humanoids?</strong> Blackwell FP8/NVFP4 and 128 GB unified memory: GR00T at ~25 Hz plus whole-body control with Green-Context GPU isolation, which Orin cannot do at that rate.</li>
+<li><strong>What replaced NITROS?</strong> In Isaac ROS 5.0 on ROS 2 Lyrical, <code>rosidl::Buffer</code> with a CUDA buffer backend: zero-copy GPU buffers through standard message types.</li>
+<li><strong>What's new in Holoscan 5?</strong> Temporal contracts, a compiled immutable plan and execution partitions instead of conditions plus a scheduler choice. HoloMQ topics instead of UCX.</li>
+</ul>
+</main></body></html>

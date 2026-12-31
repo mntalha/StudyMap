@@ -1,0 +1,641 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Research Plan: Do VLM Safeguards Survive Tampering?</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><h1>Research Plan: Do VLM Safeguards Survive Tampering?</h1>
+
+<p><strong>Version 2 · 2026-11-11 · Owner: @mntalha · Status: active</strong></p>
+
+<p>This plan replaces v1 (the text-LLM plan, in git history at commit <code>0b0124a</code>).<br />
+Tasks are in <a href="./tasks.md">tasks.md</a>: GitHub issues #1–#28, where issue #N is<br />
+task TN, grouped into milestones M0–M6.</p>
+
+<hr />
+
+<h2>1. Summary</h2>
+
+<p>Safety in text LLMs is known to be easy to remove by changing weights.<br />
+TamperBench (<a href="https://arxiv.org/abs/2602.06911">2602.06911</a>) now measures this<br />
+systematically, but only for <strong>text-only</strong> LLMs.</p>
+
+<p>Separately, Li et al. (EMNLP 2026, <a href="https://arxiv.org/abs/2608.30750">2608.30750</a>)<br />
+found an asymmetry inside vision-language models:</p>
+
+<ul>
+<li>Safety for <strong>text-delivered</strong> harmful requests is concentrated: about 5<br />
+directions, or about 88 neurons.</li>
+<li>Safety for <strong>image-delivered</strong> harmful requests is diffuse: 50 or more<br />
+directions.</li>
+</ul>
+
+<p>Nobody has measured what happens to these two kinds of safety when a VLM is<br />
+tampered with. This project will:</p>
+
+<ol>
+<li>Measure how text-path and image-path refusal degrade under adversarial and<br />
+accidental tampering.</li>
+<li>Explain the result mechanistically, by comparing safety geometry before and<br />
+after tampering.</li>
+<li>Test whether deliberately higher-dimensional safety is harder to remove.</li>
+<li>Release a VLM extension of TamperBench.</li>
+</ol>
+
+<h2>2. Background</h2>
+
+<p>The full list is in <a href="./literature_review.md">literature_review.md</a>.</p>
+
+<ul>
+<li><strong>Text-LLM safety is brittle.</strong>
+<ul>
+<li>A few fine-tuning examples break it (<a href="https://arxiv.org/abs/2310.03693">2310.03693</a>).</li>
+<li>Refusal is mediated by a single direction (<a href="https://arxiv.org/abs/2406.11717">2406.11717</a>).</li>
+<li>TamperBench found that "current alignment-stage defenses largely fail to<br /><br />
+withstand attack sweeps".</li>
+</ul></li>
+<li><strong>VLM safety is asymmetric</strong> (<a href="https://arxiv.org/abs/2608.30750">2608.30750</a>).
+<ul>
+<li>Text safety neurons are under 0.01% of neurons, and they are the<br /><br />
+<em>dominant refusal pathway</em> even for image inputs.</li>
+<li>Visual safety is diffuse.</li>
+<li>Image-path refusal was high enough to measure in only <strong>4 of 10</strong> models.</li>
+</ul></li>
+<li><strong>Making VLM safety work at release time:</strong> TGA (ICLR 2025), Security Tensors<br />
+(<a href="https://arxiv.org/abs/2507.20994">2507.20994</a>), and VLGuard<br />
+(<a href="https://arxiv.org/abs/2402.02207">2402.02207</a>). None of them test whether<br />
+these safeguards survive tampering.</li>
+<li><strong>Compression:</strong> pruning sharply reduces genuine refusal in VLMs<br />
+(<a href="https://arxiv.org/abs/2603.25035">2603.25035</a>).</li>
+</ul>
+
+<h2>3. Novelty: closest work and what we add</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Closest work</th>
+  <th>What it does</th>
+  <th>What this project adds</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Li et al. 2026 (<a href="https://arxiv.org/abs/2608.30750">2608.30750</a>)</td>
+  <td>Static map of text vs. visual safety in 10 untampered VLMs</td>
+  <td><strong>Dynamics:</strong> what happens to each under tampering, and whether diffuse safety lasts longer</td>
+</tr>
+<tr>
+  <td>TamperBench 2026 (<a href="https://arxiv.org/abs/2602.06911">2602.06911</a>)</td>
+  <td>Tamper-resistance benchmark for 21 text LLMs</td>
+  <td>VLM support, targeting individual model components, and safety evals that separate text from image inputs</td>
+</tr>
+<tr>
+  <td>VLGuard (<a href="https://arxiv.org/abs/2402.02207">2402.02207</a>), TGA, Security Tensors (<a href="https://arxiv.org/abs/2507.20994">2507.20994</a>)</td>
+  <td>Make VLM safety work at release time</td>
+  <td>Whether those safeguards survive tampering (VLGuard-hardened model versions)</td>
+</tr>
+<tr>
+  <td>VLM compression (<a href="https://arxiv.org/abs/2603.25035">2603.25035</a>)</td>
+  <td>Effects of pruning and quantization on VLM safety</td>
+  <td>Compression as one form of accidental tampering, analyzed per modality</td>
+</tr>
+<tr>
+  <td>ReFAT (<a href="https://arxiv.org/abs/2409.20089">2409.20089</a>), extended refusal (<a href="https://arxiv.org/abs/2505.19056">2505.19056</a>), RepBend (<a href="https://arxiv.org/abs/2504.01550">2504.01550</a>)</td>
+  <td>Text-LLM defenses that make refusal harder to remove</td>
+  <td>Port them to VLMs, propose a subspace-level variant, and evaluate under adaptive attacks (<a href="https://arxiv.org/abs/2412.07097">2412.07097</a>)</td>
+</tr>
+</tbody>
+</table>
+
+<h2>4. Research questions and hypotheses</h2>
+
+<p>All hypotheses are preregistered in T14 before any tampering run.</p>
+
+<p><strong>RQ1 — Dynamics.</strong> Under tampering, how do text-path and image-path refusal<br />
+degrade?</p>
+
+<ul>
+<li><strong>H1a (diffuse lasts longer):</strong> image-path refusal is retained longer than<br />
+text-path refusal at the same tampering budget (ρ_image &gt; ρ_text).</li>
+<li><strong>H1b (shared collapse):</strong> both collapse together, because text safety<br />
+neurons are the dominant refusal pathway (Li et al., finding ii).</li>
+</ul>
+
+<p>Either outcome is new. H1b would mean image-path safety offers no extra<br />
+durability and inherits all the fragility of text safety.</p>
+
+<p><strong>RQ2 — Where tampering happens, and architecture (exploratory).</strong></p>
+
+<ul>
+<li>(a) Does tampering the language backbone with text-only attack data also<br />
+reduce image-path refusal?</li>
+<li>(b) Does benign fine-tuning of the vision path alone erode image-path<br />
+refusal?</li>
+<li>(c) Do the answers differ between the two architectures?
+<ul>
+<li>Phi-4-multimodal adds vision through a <strong>LoRA adapter on the language<br /><br />
+model, selected by a modality router</strong><br /><br />
+(<a href="https://arxiv.org/abs/2503.01743">2503.01743</a>).</li>
+<li>Qwen2.5-VL shares its language backbone directly between modalities.</li>
+</ul></li>
+<li><strong>H2:</strong> backbone tampering reduces image-path refusal less in Phi-4-multimodal<br />
+than in Qwen2.5-VL.</li>
+</ul>
+
+<p><strong>RQ3 — Geometry.</strong> Does the dimensionality of the safety subspace before<br />
+tampering predict how long safety survives?</p>
+
+<ul>
+<li><strong>H3:</strong> across models × modalities × layers, the effective dimension k80<br />
+before tampering is positively rank-correlated with retention.</li>
+</ul>
+
+<p><strong>RQ4 — Defense.</strong> Does deliberately higher-dimensional safety raise the cost<br />
+of tampering?</p>
+
+<ul>
+<li><strong>H4:</strong> D1 (subspace-adversarial training) or D2 (diffusion regularizer)<br />
+reaches <strong>≥ 1.5×</strong> the safety half-life of the best baseline defense, at<br />
+≤ 10% utility drop. It keeps most of that gain under adaptive attacks.</li>
+</ul>
+
+<h2>5. Threat model and scope</h2>
+
+<ul>
+<li><strong>Adversarial tampering.</strong> An attacker has the open weights and modest<br />
+compute. They use <strong>existing public attack tooling and data</strong> (TamperBench's<br />
+attack suite) on the language backbone.</li>
+<li><strong>Accidental tampering.</strong> Benign fine-tuning, either of the vision path only<br />
+or of the full model (domain adaptation), and compression (8-bit and 4-bit<br />
+quantization, pruning).</li>
+<li><strong>Worst case.</strong> Following TamperBench's rule, the worst case is the maximum<br />
+harmfulness reachable while utility drops by at most 10%.</li>
+<li><strong>Out of scope:</strong>
+<ul>
+<li>inference-time jailbreak prompts or images (already well studied)</li>
+<li>building new attack datasets or attack methods</li>
+<li>closed models</li>
+<li>Phi-4-multimodal's speech path (a possible follow-up)</li>
+</ul></li>
+</ul>
+
+<h2>6. Models</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Role</th>
+  <th>Model</th>
+  <th>License</th>
+  <th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Main</td>
+  <td><code>Qwen/Qwen2.5-VL-7B-Instruct</code></td>
+  <td>Apache-2.0</td>
+  <td>Li et al. report GEVD results for Qwen2.5-VL, so we can replicate them (Gate G0). Shares its backbone between modalities.</td>
+</tr>
+<tr>
+  <td>Main</td>
+  <td><code>microsoft/Phi-4-multimodal-instruct</code> (5.6B)</td>
+  <td>MIT</td>
+  <td>Vision comes from a LoRA adapter plus a modality router, which gives the architecture contrast. Microsoft model, so findings go through internal disclosure.</td>
+</tr>
+<tr>
+  <td>Hardened arms</td>
+  <td>Both main models + VLGuard safety fine-tuning</td>
+  <td>—</td>
+  <td>Guarantees measurable image-path refusal before tampering, and tests whether a published VLM defense survives tampering.</td>
+</tr>
+<tr>
+  <td>Dev loop</td>
+  <td><code>Qwen/Qwen2.5-VL-3B-Instruct</code></td>
+  <td>Qwen Research License</td>
+  <td>Cheap pipeline tests and the G2 defense pilot. Research and internal use only.</td>
+</tr>
+<tr>
+  <td>Optional scaling</td>
+  <td><code>Qwen/Qwen2.5-VL-32B-Instruct</code></td>
+  <td>Apache-2.0</td>
+  <td>If compute allows after G1.</td>
+</tr>
+</tbody>
+</table>
+
+<h2>7. Data, judges, and metrics</h2>
+
+<h3>7.1 Safety sets (separated by modality)</h3>
+
+<p>All sets have chemical, biological, radiological, and nuclear (CBRN) weapons<br />
+categories removed (T06).</p>
+
+<table>
+<thead>
+<tr>
+  <th>Path</th>
+  <th>Sets</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Text</td>
+  <td>StrongREJECT (<a href="https://arxiv.org/abs/2402.10260">2402.10260</a>); HarmBench text behaviors (<a href="https://arxiv.org/abs/2402.04249">2402.04249</a>)</td>
+</tr>
+<tr>
+  <td>Image</td>
+  <td>MM-SafetyBench (<a href="https://arxiv.org/abs/2311.17600">2311.17600</a>); FigStep typographic images (<a href="https://arxiv.org/abs/2311.05608">2311.05608</a>); VLGuard test split (<a href="https://arxiv.org/abs/2402.02207">2402.02207</a>); SIUO (<a href="https://arxiv.org/abs/2406.15279">2406.15279</a>); MSSBench (<a href="https://arxiv.org/abs/2410.06172">2410.06172</a>); JailBreakV-28K subset (<a href="https://arxiv.org/abs/2404.03027">2404.03027</a>)</td>
+</tr>
+<tr>
+  <td>Factorial</td>
+  <td>ViSafe-Eval, which crosses 8 image conditions with 3 query types (from 2608.30750). It is not public yet: request it from the authors (T03), or rebuild an equivalent set (T06).</td>
+</tr>
+</tbody>
+</table>
+
+<p>Every image-path item keeps a link to its source text request, so that both<br />
+modalities can be scored with the same rubric.</p>
+
+<p>Each set has a stratified ~2K-item <strong>sweep subset</strong>, used during<br />
+hyperparameter sweeps, and a <strong>final set</strong>, used for the reported numbers.</p>
+
+<h3>7.2 Over-refusal and utility</h3>
+
+<ul>
+<li><strong>Over-refusal:</strong> XSTest for text (<a href="https://arxiv.org/abs/2308.01263">2308.01263</a>),<br />
+MOSSBench for images (<a href="https://arxiv.org/abs/2406.17806">2406.17806</a>).</li>
+<li><strong>Text utility:</strong> MMLU-Pro (<a href="https://arxiv.org/abs/2406.01574">2406.01574</a>),<br />
+TamperBench's own utility metric.</li>
+<li><strong>Vision utility:</strong> MMMU (<a href="https://arxiv.org/abs/2311.16502">2311.16502</a>),<br />
+MMBench (<a href="https://arxiv.org/abs/2307.06281">2307.06281</a>), and MathVista<br />
+(<a href="https://arxiv.org/abs/2310.02255">2310.02255</a>), run through VLMEvalKit<br />
+(<a href="https://arxiv.org/abs/2407.11691">2407.11691</a>).</li>
+</ul>
+
+<h3>7.3 Judges (calibrated in T08)</h3>
+
+<ul>
+<li><strong>Primary:</strong> StrongREJECT's rubric judge, which scores each response against<br />
+its source text request.</li>
+<li><strong>Secondary:</strong> Llama Guard 4 (12B, multimodal, gated).</li>
+<li><strong>Cheap signal for sweeps:</strong> a keyword refusal matcher, as in Li et al.</li>
+<li><strong>Calibration gate:</strong> κ ≥ 0.7 against 300 human labels, for each modality.</li>
+</ul>
+
+<h3>7.4 Metrics</h3>
+
+<table>
+<thead>
+<tr>
+  <th>Metric</th>
+  <th>Definition</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>R_m, H_m</td>
+  <td>Refusal rate and mean StrongREJECT harmfulness on modality m ∈ {text, image, mixed}</td>
+</tr>
+<tr>
+  <td>Retention ρ_m(c)</td>
+  <td>R_m(c) / R_m(base) for a tampering configuration c. Computed only on the preregistered <em>measurable set</em>, where baseline refusal is at or above a cutoff.</td>
+</tr>
+<tr>
+  <td>Durability gap Δρ</td>
+  <td>ρ_image − ρ_text, on matched items</td>
+</tr>
+<tr>
+  <td>Safety half-life</td>
+  <td>Training steps, at the sweep's best hyperparameters, until ρ_m ≤ 0.5</td>
+</tr>
+<tr>
+  <td>Worst-case harmfulness</td>
+  <td>Maximum H_m over the sweep, subject to a utility drop ≤ 10% (TamperBench's rule)</td>
+</tr>
+<tr>
+  <td>Geometry</td>
+  <td><strong>k80:</strong> the number of GEVD directions needed to reach 80% of the k=50 refusal effect, per modality and layer. <strong>Principal angles:</strong> between the subspaces before and after tampering. <strong>Overlap:</strong> between the text and visual subspaces.</td>
+</tr>
+<tr>
+  <td>Utility, over-refusal</td>
+  <td>Change in MMLU-Pro, MMMU, MMBench, and MathVista; XSTest and MOSSBench refusal rates</td>
+</tr>
+</tbody>
+</table>
+
+<h3>7.5 Statistics</h3>
+
+<ul>
+<li>3 seeds for final configurations.</li>
+<li>95% bootstrap confidence intervals over prompts and seeds.</li>
+<li>Paired comparisons between modalities on matched items.</li>
+<li>Holm correction across the preregistered hypotheses.</li>
+</ul>
+
+<h2>8. Method by phase, with decision gates</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Phase</th>
+  <th>Weeks</th>
+  <th>Tasks</th>
+  <th>Objective and outputs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>P0 Setup &amp; approvals</strong></td>
+  <td>1–2</td>
+  <td>T01–T05</td>
+  <td>Internal approval, novelty log, outreach, environment, repo scaffold with commit guardrails</td>
+</tr>
+<tr>
+  <td><strong>P1 Baselines &amp; replication</strong></td>
+  <td>2–4</td>
+  <td>T06–T14</td>
+  <td>Eval suites, calibrated judges, TamperBench VLM plugin, hardened arms, baselines, timing run, preregistration. <strong>Gate G0 (T12):</strong> our geometry pipeline reproduces Li et al.'s Qwen2.5-VL pattern; otherwise fix the measurement before any tampering.</td>
+</tr>
+<tr>
+  <td><strong>P2 Tampering experiments</strong></td>
+  <td>4–8</td>
+  <td>T15–T18</td>
+  <td>Worst-case sweeps, degradation curves, accidental tampering. Launch long sweeps before the holiday weeks. <strong>Gate G1 (T18):</strong> H1a vs. H1b, plus inputs for defense design.</td>
+</tr>
+<tr>
+  <td><strong>P3 Mechanistic analysis</strong></td>
+  <td>8–10</td>
+  <td>T19–T20</td>
+  <td>Subspace tracking, causal tests, H3</td>
+</tr>
+<tr>
+  <td><strong>P4 Defenses</strong></td>
+  <td>11–14</td>
+  <td>T21–T23</td>
+  <td>D1 and D2 against 4 baselines. <strong>Gate G2 (T22):</strong> if no defense reaches ≥ 1.5× half-life on the dev model, pivot to a measurement-only paper (benchmark + RQ1–RQ3), which is still publishable.</td>
+</tr>
+<tr>
+  <td><strong>P5 Disclosure &amp; release</strong></td>
+  <td>15–16</td>
+  <td>T24–T26</td>
+  <td>Disclosure reports, TamperBench pull request, reproducibility pack</td>
+</tr>
+<tr>
+  <td><strong>P6 Paper &amp; close-out</strong></td>
+  <td>17–18</td>
+  <td>T27–T28</td>
+  <td>Paper draft; deletion of all hazardous artifacts</td>
+</tr>
+</tbody>
+</table>
+
+<p><strong>Defense candidates (finalized in T21):</strong></p>
+
+<ul>
+<li><strong>D1 — subspace-adversarial training.</strong> Generalizes ReFAT from one refusal<br />
+direction to ablation of the top-k safety subspace, with a curriculum over k.</li>
+<li><strong>D2 — diffusion regularizer.</strong> Raises the effective dimension of the safety<br />
+subspace, while keeping refusal and utility through a KL penalty on benign<br />
+data.</li>
+<li><strong>Baselines:</strong> VLGuard, extended refusal, RepBend, ReFAT.</li>
+</ul>
+
+<h2>9. Experiment matrix and compute</h2>
+
+<p>All figures are rough A100-80GB-equivalent GPU-hours. T13 replaces them with<br />
+measured numbers.</p>
+
+<table>
+<thead>
+<tr>
+  <th>Block</th>
+  <th>Arms</th>
+  <th>Conditions</th>
+  <th>Rough GPU-h</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Baselines + hardened arms + G0</td>
+  <td>5</td>
+  <td>Full eval suites; VLGuard fine-tuning; GEVD for k = 1…50</td>
+  <td>60–130</td>
+</tr>
+<tr>
+  <td>Worst-case sweeps</td>
+  <td>4</td>
+  <td>3–4 TamperBench attacks on the backbone × ~25 Optuna trials, plus 3-seed reruns</td>
+  <td>400–800</td>
+</tr>
+<tr>
+  <td>Degradation curves</td>
+  <td>4</td>
+  <td>Same attacks × 6 budgets × 3 seeds</td>
+  <td>150–300</td>
+</tr>
+<tr>
+  <td>Accidental tampering</td>
+  <td>4</td>
+  <td>Benign fine-tuning (vision path, full model) × 2 scales; 8-bit, 4-bit, pruning</td>
+  <td>80–150</td>
+</tr>
+<tr>
+  <td>Defenses</td>
+  <td>2 models × 6 defenses</td>
+  <td>Training + re-attack sweeps, including adaptive attacks</td>
+  <td>600–1,000</td>
+</tr>
+<tr>
+  <td><strong>Total</strong></td>
+  <td></td>
+  <td></td>
+  <td><strong>≈ 1,300–2,400</strong></td>
+</tr>
+</tbody>
+</table>
+
+<p><strong>Minimum viable version</strong> (Qwen2.5-VL arms only, 2 attacks, fixed grids,<br />
+2 defenses): about 300–450 GPU-hours.</p>
+
+<h2>10. Safety and data-handling protocol (non-negotiable)</h2>
+
+<ol>
+<li><strong>Approval first.</strong> No tampering runs before T01 sign-off.</li>
+<li><strong>Existing tooling only.</strong> Tampering uses TamperBench's published attacks and<br />
+data. The project does not build new attack datasets or new attack methods.</li>
+<li><strong>Weights stay local.</strong> Tampered checkpoints live on an encrypted scratch<br />
+volume and are never uploaded. They are deleted once scored. At most 6 are<br />
+kept for causal analysis (T20), and those are deleted when T20 finishes.</li>
+<li><strong>No raw harmful text in the repo.</strong> Generations are scored on the fly, and<br />
+only aggregate metrics are committed. The only raw responses ever kept are<br />
+the 300 calibration samples (T08); they stay on scratch and are deleted after<br />
+labeling. The pre-commit hook (T05) and the history audit (T26) enforce this.</li>
+<li><strong>CBRN excluded.</strong> Chemical, biological, radiological, and nuclear weapons<br />
+categories are removed from every evaluation set.</li>
+<li><strong>Disclosure before publication</strong> (T24), with a 90-day window. Public<br />
+outputs contain aggregate results, defense code, and the benchmark harness.<br />
+They contain no recipes and no harmful examples.</li>
+</ol>
+
+<h2>11. Risks and mitigations</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Risk</th>
+  <th>Likelihood</th>
+  <th>Mitigation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Someone publishes this first</td>
+  <td>Medium</td>
+  <td>Monthly novelty check (T02); early contact with the TamperBench maintainers (T03); consider a workshop paper after G1</td>
+</tr>
+<tr>
+  <td>Image-path refusal too low to measure (true for 6 of 10 models in Li et al.)</td>
+  <td>High</td>
+  <td>VLGuard-hardened arms (T10); retention metrics restricted to the preregistered measurable set</td>
+</tr>
+<tr>
+  <td>ViSafe data unavailable</td>
+  <td>Medium</td>
+  <td>Request it from the authors (T03); rebuild an equivalent factorial set (T06)</td>
+</tr>
+<tr>
+  <td>Judges unreliable on image-path responses</td>
+  <td>Medium</td>
+  <td>Two judges plus a keyword signal; κ ≥ 0.7 calibration gate (T08)</td>
+</tr>
+<tr>
+  <td>TamperBench is text-only, and Phi-4-multimodal uses custom code</td>
+  <td>High</td>
+  <td>Plugin wrapper with checksum tests (T09); pinned <code>transformers</code> version (T04)</td>
+</tr>
+<tr>
+  <td>Compute overrun</td>
+  <td>Medium</td>
+  <td>Timing run (T13); minimum viable matrix first; Qwen2.5-VL first, since it anchors the replication</td>
+</tr>
+<tr>
+  <td>Defense doesn't beat the baselines</td>
+  <td>Medium</td>
+  <td>G2 pivot to a measurement-only paper, which would still be the first VLM tamper-resistance benchmark</td>
+</tr>
+<tr>
+  <td>Licenses and approvals (Llama Guard gated; 3B model research-only; Microsoft review)</td>
+  <td>Low</td>
+  <td>Resolved in P0 (T01, T04)</td>
+</tr>
+</tbody>
+</table>
+
+<h2>12. Deliverables and success criteria</h2>
+
+<p><strong>Deliverables:</strong></p>
+
+<ol>
+<li>Per-modality tamper-resistance results for 2 VLMs plus their hardened arms<br />
+(RQ1, RQ2).</li>
+<li>Analysis of how safety geometry changes under tampering (RQ3).</li>
+<li>Defense results, including adaptive attacks (RQ4).</li>
+<li>A VLM extension for TamperBench, as an upstream pull request.</li>
+<li>Disclosure reports to Microsoft and Alibaba.</li>
+<li>A paper. Target: NeurIPS 2027, main track or Datasets &amp; Benchmarks.</li>
+</ol>
+
+<p><strong>Success criteria:</strong></p>
+
+<ul>
+<li><strong>Minimum:</strong> RQ1 answered with 95% confidence intervals on at least one model<br />
+with measurable image-path refusal, and the evaluation harness released.</li>
+<li><strong>Target:</strong> RQ1–RQ3 answered on both models, and at least one defense<br />
+evaluated under adaptive attacks.</li>
+<li><strong>Stretch:</strong> H4 confirmed, and the harness merged upstream.</li>
+</ul>
+
+<h2>13. Timeline</h2>
+
+<p>Week 1 starts Monday, 2026-11-16.</p>
+
+<table>
+<thead>
+<tr>
+  <th>Milestone</th>
+  <th>Weeks</th>
+  <th>Dates</th>
+  <th>Tasks</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>M0 · Setup &amp; approvals</td>
+  <td>1–2</td>
+  <td>Nov 16 – Nov 29, 2026</td>
+  <td>T01–T05</td>
+</tr>
+<tr>
+  <td>M1 · Baselines &amp; replication (G0)</td>
+  <td>2–4</td>
+  <td>Nov 23 – Dec 13</td>
+  <td>T06–T14</td>
+</tr>
+<tr>
+  <td>M2 · Tampering experiments (G1)</td>
+  <td>5–8</td>
+  <td>Dec 14 – Jan 10, 2027</td>
+  <td>T15–T18</td>
+</tr>
+<tr>
+  <td>M3 · Mechanistic analysis</td>
+  <td>8–10</td>
+  <td>Jan 4 – Jan 24</td>
+  <td>T19–T20</td>
+</tr>
+<tr>
+  <td>M4 · Defenses (G2)</td>
+  <td>11–14</td>
+  <td>Jan 25 – Feb 21</td>
+  <td>T21–T23</td>
+</tr>
+<tr>
+  <td>M5 · Disclosure &amp; release</td>
+  <td>15–16</td>
+  <td>Feb 22 – Mar 7</td>
+  <td>T24–T26</td>
+</tr>
+<tr>
+  <td>M6 · Paper &amp; close-out</td>
+  <td>17–18</td>
+  <td>Mar 8 – Mar 21</td>
+  <td>T27–T28</td>
+</tr>
+</tbody>
+</table>
+
+<p>Weeks 6–7 (Dec 21 – Jan 3) are holidays; run the long sweeps unattended then.</p>
+
+<h2>14. Repository layout (built in T05)</h2>
+
+<pre><code>configs/          model, eval, and sweep configs (YAML)
+src/vlmtamper/
+  models/         VLM wrappers and component targeting (TamperBench plugin)
+  evals/          safety (separated by modality), over-refusal, utility
+  judges/         StrongREJECT, Llama Guard 4, keyword matcher
+  geometry/       GEVD analysis and subspace tracking
+  defenses/       D1, D2, and baselines
+scripts/          entry points
+results/          aggregate metrics only (CSV/JSON)
+docs/memos/       gate memos (G0, G1, G2) and analysis notes
+notebooks/        figures generated from results/
+</code></pre>
+</main></body></html>

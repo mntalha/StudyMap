@@ -1,0 +1,321 @@
+<!doctype html><html><head><meta charset="utf-8"><title>00 · Roadmap &amp; the NVIDIA edge-AI stack</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><div class="cell"><h1>00 · Roadmap &amp; the NVIDIA edge-AI stack</h1>
+
+<p><strong>Goal of the project:</strong> a small wheeled robot with a camera and a small arm. You say <em>"bring me the red cup from the kitchen"</em>, and it understands, drives to the kitchen, finds the right object among others, picks it up and brings it back. Everything runs <strong>on the robot's own small NVIDIA GPU</strong>, with no cloud.</p>
+
+<p>To get there we need three things (your three pillars):</p>
+
+<table>
+<thead>
+<tr>
+  <th>Pillar</th>
+  <th>Question</th>
+  <th>Where in this repo</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>1. An optimized model</td>
+  <td>How small can a vision-language model be and still ground language in pixels?</td>
+  <td>notebooks 01-05, <code>src/edge_vlm/model.py</code></td>
+</tr>
+<tr>
+  <td>2. Make it run on the hardware</td>
+  <td>ONNX, TensorRT, TensorRT Edge-LLM, containers, ROS 2</td>
+  <td>notebooks 05-07, <code>deploy/</code></td>
+</tr>
+<tr>
+  <td>3. Respect hardware constraints</td>
+  <td>Memory, bandwidth, power, latency budgets</td>
+  <td>this notebook, <code>src/edge_vlm/memory.py</code></td>
+</tr>
+</tbody>
+</table>
+
+<h3>Notebook map</h3>
+
+<table>
+<thead>
+<tr>
+  <th>#</th>
+  <th>Notebook</th>
+  <th>Runs on</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>00</td>
+  <td>Roadmap &amp; NVIDIA stack (this)</td>
+  <td>anything (CPU)</td>
+</tr>
+<tr>
+  <td>01</td>
+  <td>Build a VLM from scratch, piece by piece</td>
+  <td>anything (CPU)</td>
+</tr>
+<tr>
+  <td>02</td>
+  <td>The robot world &amp; the imitation-learning dataset</td>
+  <td>anything (CPU)</td>
+</tr>
+<tr>
+  <td>03</td>
+  <td>Train the tiny robot VLM &amp; evaluate it in closed loop</td>
+  <td>GPU recommended</td>
+</tr>
+<tr>
+  <td>04</td>
+  <td>Pretrained small VLMs (SmolVLM) + LoRA fine-tuning</td>
+  <td><strong>NVIDIA GPU</strong></td>
+</tr>
+<tr>
+  <td>05</td>
+  <td>Optimization: quantization, KV cache, ONNX export</td>
+  <td>GPU recommended</td>
+</tr>
+<tr>
+  <td>06</td>
+  <td>TensorRT &amp; Jetson deployment</td>
+  <td><strong>Jetson</strong> (reading works anywhere)</td>
+</tr>
+<tr>
+  <td>07</td>
+  <td>The full robot agent loop &amp; the path to real hardware</td>
+  <td>anything</td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="cell"><h2>The system we are building</h2>
+
+<pre><code>  voice ──► ASR (Riva / Whisper) ──► text command
+                                        │
+  camera ──► image ─────────────────────┤
+  localization (cuVSLAM) ─► room ───────┤
+  gripper sensor ─► holding? ───────────┤
+                                        ▼
+                     ┌────────────────────────────────┐
+                     │  SYSTEM 2: small VLM  (~1-5 Hz)│   &lt;- this repo's main focus
+                     │  'what skill next?'            │
+                     └───────────────┬────────────────┘
+                                     │ e.g. {"skill": "pick", "object": "red cup"}
+                              guardrail (validate + preconditions)
+                                     ▼
+                     ┌────────────────────────────────┐
+                     │  SYSTEM 1: skills (20-1000 Hz) │
+                     │  Nav2 path following, obstacle │
+                     │  avoidance, grasping, motors   │
+                     └────────────────────────────────┘
+</code></pre>
+
+<p>This <strong>System 2 / System 1</strong> split is the same idea NVIDIA uses in <strong>Isaac GR00T</strong> humanoid models: a slow VLM reasons about <em>what</em> to do, and fast controllers handle <em>how</em>. It is also what makes a tiny GPU workable. The VLM only has to answer a few times per second, never in the 100 Hz motor loop.</p>
+</div>
+<div class="cell"><h2>The NVIDIA stack, layer by layer</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Layer</th>
+  <th>What it is</th>
+  <th>Why you care</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>Jetson modules</strong></td>
+  <td>Orin Nano 8GB, Orin NX 16GB, AGX Orin 64GB, <strong>Thor</strong> (Blackwell)</td>
+  <td>The robot's computer. CPU and GPU <strong>share</strong> one LPDDR memory pool.</td>
+</tr>
+<tr>
+  <td><strong>JetPack</strong></td>
+  <td>Ubuntu-based OS (L4T) + CUDA + cuDNN + TensorRT + drivers</td>
+  <td>Pins your CUDA/TensorRT versions. JetPack 6 = Orin, JetPack 7 = Thor (+Orin support rolling in). Check the version you flash.</td>
+</tr>
+<tr>
+  <td><strong>TensorRT</strong></td>
+  <td>Optimizing compiler + runtime for NN graphs (ONNX in, <code>.engine</code> out)</td>
+  <td>Layer fusion, FP16/INT8 kernels, picks the fastest kernels <em>for your exact GPU</em>.</td>
+</tr>
+<tr>
+  <td><strong>TensorRT Edge-LLM</strong></td>
+  <td>C++ LLM/VLM runtime for Jetson &amp; DRIVE (<a href="https://github.com/NVIDIA/TensorRT-Edge-LLM">github</a>)</td>
+  <td>KV-cache management, INT4/FP8/NVFP4 quantized LLMs &amp; VLMs, no Python at runtime. The production path for a pretrained VLM.</td>
+</tr>
+<tr>
+  <td><strong>TensorRT Model Optimizer</strong></td>
+  <td>Python library for quantization (AWQ, SmoothQuant, FP8, INT4), pruning, distillation</td>
+  <td>Produces checkpoints that TensorRT / Edge-LLM consume.</td>
+</tr>
+<tr>
+  <td><strong>llama.cpp / Ollama</strong></td>
+  <td>Community runtimes with GGUF quantization, CUDA backend</td>
+  <td>Fastest way to <em>try</em> a VLM on a Jetson (e.g. SmolVLM GGUF).</td>
+</tr>
+<tr>
+  <td><strong>jetson-containers / Jetson AI Lab</strong></td>
+  <td>Pre-built Docker images (PyTorch, llama.cpp, ROS...) + tutorials (<a href="https://www.jetson-ai-lab.com">jetson-ai-lab.com</a>)</td>
+  <td>Saves days of building aarch64 wheels.</td>
+</tr>
+<tr>
+  <td><strong>ROS 2 + Isaac ROS</strong></td>
+  <td>GPU-accelerated ROS 2 packages: cuVSLAM (localization), nvblox (3D mapping), FoundationPose (object pose), cuMotion (arm planning)</td>
+  <td>System 1: navigation, perception, manipulation.</td>
+</tr>
+<tr>
+  <td><strong>Isaac Sim / Isaac Lab</strong></td>
+  <td>Photoreal physics simulator / robot-learning framework</td>
+  <td>Generate training data &amp; test the robot before building it.</td>
+</tr>
+<tr>
+  <td><strong>Cosmos</strong></td>
+  <td>World foundation models, including <strong>Cosmos Reason</strong>, a physical-AI reasoning VLM</td>
+  <td>Strong reference VLMs for robotics, and synthetic data augmentation.</td>
+</tr>
+<tr>
+  <td><strong>Isaac GR00T</strong></td>
+  <td>Open robot foundation models (VLA)</td>
+  <td>Where the field is going: VLM + action head end-to-end.</td>
+</tr>
+</tbody>
+</table>
+
+<p>Versions move fast. Treat the names above as <em>what to look for</em> and check the current release notes before installing anything.</p>
+</div>
+<div class="cell"><pre><code>import sys, pathlib
+ROOT = pathlib.Path.cwd().resolve()
+if ROOT.name == &#x27;notebooks&#x27;:
+    ROOT = ROOT.parent
+sys.path.insert(0, str(ROOT / &#x27;src&#x27;))  # or: pip install -e .
+
+from edge_vlm.hardware import PROFILES, DEFAULT_TARGET
+from edge_vlm.memory import format_table
+
+rows = [{&#x27;key&#x27;: p.key, &#x27;name&#x27;: p.name, &#x27;memory_GB&#x27;: p.memory_gb, &#x27;usable_GB&#x27;: p.usable_gb,
+         &#x27;bandwidth_GB/s&#x27;: p.memory_bandwidth_gbs, &#x27;AI perf&#x27;: p.ai_perf, &#x27;power_W&#x27;: p.power_modes_w}
+        for p in PROFILES.values()]
+print(format_table(rows))
+print(&#x27;\nDesign target:&#x27;, DEFAULT_TARGET, &#x27;-&gt; scale up later without changing code&#x27;)</code></pre></div>
+<div class="cell"><h2>Pillar 3 first: the two equations that decide everything</h2>
+
+<p><strong>1. Memory: does it fit?</strong></p>
+
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mrow><mtext>total</mtext><mo>&#x02248;</mo><munder><munder><mrow><msub><mi>N</mi><mrow><mi>p</mi><mi>a</mi><mi>r</mi><mi>a</mi><mi>m</mi><mi>s</mi></mrow></msub><mo>&#x000B7;</mo><mtext>bytes/param</mtext></mrow><mo>&#x23DF;</mo></munder><mrow><mtext>weights</mtext></mrow></munder><mo>&#x0002B;</mo><munder><munder><mrow><mn>2</mn><mo>&#x000B7;</mo><mi>L</mi><mo>&#x000B7;</mo><msub><mi>H</mi><mrow><mi>k</mi><mi>v</mi></mrow></msub><mo>&#x000B7;</mo><msub><mi>d</mi><mrow><mi>h</mi><mi>e</mi><mi>a</mi><mi>d</mi></mrow></msub><mo>&#x000B7;</mo><mi>T</mi><mo>&#x000B7;</mo><mtext>bytes</mtext></mrow><mo>&#x23DF;</mo></munder><mrow><mtext>KV&#x000A0;cache</mtext></mrow></munder><mo>&#x0002B;</mo><mtext>activations/runtime</mtext></mrow></math>
+
+<p>On an 8 GB Orin Nano, the OS, ROS 2, camera and navigation stack also live in those 8 GB. We reserve ~2.5 GB for them.</p>
+
+<p><strong>2. Speed: how many tokens per second?</strong></p>
+
+<p>Generating one token at batch size 1 has to read <em>every</em> LM weight from DRAM once. Arithmetic is cheap and memory traffic is the bottleneck:</p>
+
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mrow><mtext>tokens/s</mtext><mo>&#x02272;</mo><mfrac><mrow><mtext>memory&#x000A0;bandwidth</mtext></mrow><mrow><mtext>bytes&#x000A0;of&#x000A0;LM&#x000A0;weights</mtext></mrow></mfrac></mrow></math>
+
+<p>So <strong>quantizing from FP16 to INT4 is ~4x less memory <em>and</em> up to ~4x faster decoding</strong>. That is why edge LLM work is mostly about quantization.</p>
+</div>
+<div class="cell"><pre><code>from edge_vlm.memory import KNOWN_MODELS, budget_rows
+
+nano = PROFILES[&#x27;orin_nano_8gb&#x27;]
+print(format_table(budget_rows(KNOWN_MODELS.values(), [nano], [&#x27;fp16&#x27;, &#x27;int8&#x27;, &#x27;int4&#x27;])))</code></pre></div>
+<div class="cell"><p><strong>How to read this:</strong></p>
+
+<ul>
+<li>SmolVLM-256M/500M fit easily even in FP16, so they are good first targets.</li>
+<li>2-3B VLMs fit on the Orin Nano only when quantized (INT8/INT4), and decode at tens of tokens/s at best.</li>
+<li>7B VLMs in FP16 do not fit on 8 GB. Use INT4 or a bigger module.</li>
+<li><code>max_tok/s</code> is a roofline <em>upper bound</em>. Real numbers are typically 50-80% of it.</li>
+</ul>
+
+<p>For our robot an action is ~5-15 tokens, so even 30 tok/s is acceptable for System 2. <strong>Prefill</strong>, which processes the image tokens plus the prompt, often dominates. That is why fewer image tokens (pixel shuffle, lower resolution) matter so much.</p>
+</div>
+<div class="cell"><pre><code>from edge_vlm.memory import kv_cache_bytes, GB
+
+# Why GQA matters: same 1.7B-style LM (24 layers, 32 heads x 64 dim), 4k-token context
+for name, kv_heads in [(&#x27;MHA (32 kv heads)&#x27;, 32), (&#x27;GQA (8 kv heads)&#x27;, 8), (&#x27;GQA (2 kv heads)&#x27;, 2)]:
+    print(f&#x27;{name:20s} KV cache = {kv_cache_bytes(24, kv_heads, 64, 4096) / GB:.3f} GB&#x27;)</code></pre></div>
+<div class="cell"><pre><code>from edge_vlm.memory import decode_tokens_per_sec_upper_bound, BYTES_PER_PARAM
+
+# Decode speed bound vs LM size and precision on every Jetson
+rows = []
+for lm_params in [135e6, 360e6, 1.7e9, 3e9]:
+    for prec in [&#x27;fp16&#x27;, &#x27;int8&#x27;, &#x27;int4&#x27;]:
+        row = {&#x27;LM params&#x27;: f&#x27;{lm_params/1e9:.2f}B&#x27;, &#x27;precision&#x27;: prec}
+        for p in PROFILES.values():
+            row[p.key] = round(decode_tokens_per_sec_upper_bound(lm_params * BYTES_PER_PARAM[prec], p.memory_bandwidth_gbs))
+        rows.append(row)
+print(&#x27;max tokens/s (batch 1, memory-bound roofline)&#x27;)
+print(format_table(rows))</code></pre></div>
+<div class="cell"><h2>Latency budget for the fetch robot</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Component</th>
+  <th>Rate</th>
+  <th>Budget per call</th>
+  <th>Runs on</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Motor control / odometry</td>
+  <td>100-1000 Hz</td>
+  <td>&lt; 1 ms</td>
+  <td>MCU or CPU</td>
+</tr>
+<tr>
+  <td>Obstacle avoidance / path following (Nav2)</td>
+  <td>10-20 Hz</td>
+  <td>&lt; 50 ms</td>
+  <td>CPU (+GPU costmaps)</td>
+</tr>
+<tr>
+  <td>Localization (cuVSLAM)</td>
+  <td>30 Hz</td>
+  <td>&lt; 30 ms</td>
+  <td>GPU</td>
+</tr>
+<tr>
+  <td><strong>VLM skill selection (ours)</strong></td>
+  <td><strong>1-5 Hz</strong></td>
+  <td><strong>200-1000 ms</strong></td>
+  <td><strong>GPU</strong></td>
+</tr>
+<tr>
+  <td>Speech-to-text</td>
+  <td>on demand</td>
+  <td>&lt; 1 s</td>
+  <td>GPU/CPU</td>
+</tr>
+</tbody>
+</table>
+
+<p>The VLM shares the GPU with cuVSLAM and the costmaps. Measure everything together on the real device (notebook 06).</p>
+
+<h2>Learning path (and why in this order)</h2>
+
+<ol>
+<li><strong>01</strong>: understand every tensor in a VLM by building a tiny one (2.4M params).</li>
+<li><strong>02-03</strong>: train it on a simulated fetch task, so it learns to look at images to decide <code>pick</code> vs <code>navigate</code>.</li>
+<li><strong>04</strong>: do the same with a <em>pretrained</em> small VLM (SmolVLM-256M), which understands free-form language.</li>
+<li><strong>05</strong>: make it small and fast (quantization, KV cache, token reduction, ONNX).</li>
+<li><strong>06</strong>: run it on a Jetson with TensorRT and measure memory, latency and power.</li>
+<li><strong>07</strong>: close the loop and map each piece onto ROS 2 / Isaac ROS for the real robot.</li>
+</ol>
+
+<h3>Exercises</h3>
+
+<ul>
+<li>Change <code>reserved_gb</code> for the Orin Nano to 3.5 (desktop GUI + ROS + RealSense). Which models still fit in FP16?</li>
+<li>Add a <code>ModelSpec</code> for a VLM you are curious about (look up its <code>config.json</code> on Hugging Face) and budget it.</li>
+</ul>
+</div></main></body></html>

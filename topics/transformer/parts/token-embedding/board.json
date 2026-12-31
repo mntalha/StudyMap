@@ -1,0 +1,21 @@
+{
+ "nodes": [
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "style": {
+    "width": "460px"
+   },
+   "data": {
+    "text": "A lookup table: row *i* is the learned vector for token *i*.\n\n- **Here:** 50,257 tokens × 768 · (B, T) → (B, T, 768)\n- **Between:** Tokenizer → *Token embedding* → Positional encoding\n- **Code:** `x = table[ids]  # (B, T) → (B, T, d)`\n- **Watch:** Its table is often shared with the LM head (tied weights).\n",
+    "html": "<p>A lookup table: row <em>i</em> is the learned vector for token <em>i</em>.</p>\n\n<ul>\n<li><strong>Here:</strong> 50,257 tokens × 768 · (B, T) → (B, T, 768)</li>\n<li><strong>Between:</strong> Tokenizer → <em>Token embedding</em> → Positional encoding</li>\n<li><strong>Code:</strong> <code>x = table[ids]  # (B, T) → (B, T, d)</code></li>\n<li><strong>Watch:</strong> Its table is often shared with the LM head (tied weights).</li>\n</ul>\n",
+    "color": "yellow"
+   }
+  }
+ ],
+ "edges": []
+}

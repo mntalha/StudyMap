@@ -1,0 +1,21 @@
+{
+ "nodes": [
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "style": {
+    "width": "460px"
+   },
+   "data": {
+    "text": "Adds where each token sits, because attention alone does not know the order.\n\n- **Here:** sine · (B, T, 768) → (B, T, 768)\n- **Between:** Token embedding → *Positional encoding* → Transformer block\n- **Code:** `x = x + pe[:T]  # pe[pos, 2i] = sin(pos / 10000^(2i/d))`\n- **Watch:** Without it, “dog bites man” = “man bites dog”.\n",
+    "html": "<p>Adds where each token sits, because attention alone does not know the order.</p>\n\n<ul>\n<li><strong>Here:</strong> sine · (B, T, 768) → (B, T, 768)</li>\n<li><strong>Between:</strong> Token embedding → <em>Positional encoding</em> → Transformer block</li>\n<li><strong>Code:</strong> <code>x = x + pe[:T]  # pe[pos, 2i] = sin(pos / 10000^(2i/d))</code></li>\n<li><strong>Watch:</strong> Without it, “dog bites man” = “man bites dog”.</li>\n</ul>\n",
+    "color": "yellow"
+   }
+  }
+ ],
+ "edges": []
+}

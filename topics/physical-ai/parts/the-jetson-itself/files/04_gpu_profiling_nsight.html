@@ -1,0 +1,236 @@
+<!doctype html><html><head><meta charset="utf-8"><title>04 · GPU profiling: Nsight Systems, NVTX, torch.profiler (and tegrastats on Jetson)</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><div class="cell"><h1>04 · GPU profiling: Nsight Systems, NVTX, torch.profiler (and tegrastats on Jetson)</h1>
+
+<p><strong>JD mapping:</strong> <em>"Deploy, <strong>profile</strong>, and optimize robotics foundation models"</em>, <em>"AI model deployment, optimization, and <strong>GPU profiling on edge hardware</strong>"</em>, <em>"system-level debugging"</em>.</p>
+
+<p>Customers rarely say "my kernel has low occupancy". They say <em>"we get 9 FPS, NVIDIA promised more."</em> Your job is to find <strong>where the time actually goes</strong> across CPU threads, the CUDA API, copies and kernels, then fix the biggest item first. This notebook trains that loop with an app that has six levels of optimization (<code>scripts/perception_pipeline.py</code>, a real semantic-segmentation network on 1080p frames).</p>
+
+<h2>The profiling ladder (top-down, always)</h2>
+
+<ol>
+<li><strong>End-to-end latency distribution</strong> (p50/p99) and FPS, with a clear definition of where the clock starts and stops.</li>
+<li><strong>System timeline</strong> with <strong>Nsight Systems</strong> (<code>nsys</code>): CPU threads, OS runtime calls, CUDA API calls, memcpy, kernels, and your <strong>NVTX</strong> ranges on one time axis. This answers <em>"is the GPU even busy?"</em></li>
+<li><strong>Framework view</strong> (<code>torch.profiler</code>): which ops are expensive, how many kernel launches each one causes.</li>
+<li><strong>Kernel deep-dive</strong> with <strong>Nsight Compute</strong> (<code>ncu</code>): memory throughput vs compute "speed of light", occupancy, stalls. Only for the 1–3 kernels that dominate.</li>
+<li><strong>Platform counters on Jetson</strong>: <code>tegrastats</code>/<code>jtop</code> (GPU and EMC/memory-controller load, power rails, temperatures, clocks), <code>nvpmodel</code>, <code>jetson_clocks</code>.</li>
+</ol>
+
+<table>
+<thead>
+<tr>
+  <th>Timeline symptom in nsys</th>
+  <th>Diagnosis</th>
+  <th>Fix</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Gaps in the GPU row while a CPU thread is busy</td>
+  <td>CPU-bound pre/post-processing, Python overhead</td>
+  <td>Move work to GPU/VIC, fuse, use C++</td>
+</tr>
+<tr>
+  <td><code>cudaMemcpy</code>/<code>cudaStreamSynchronize</code> blocking the CPU thread</td>
+  <td>Synchronous copies, <code>.cpu()</code>/<code>.item()</code> sync points</td>
+  <td>Pinned + <code>non_blocking</code>, keep results on the GPU, sync once</td>
+</tr>
+<tr>
+  <td>Thousands of tiny kernels, each shorter than the launch gap</td>
+  <td><strong>Launch-bound</strong> (common at batch 1 and on Jetson's slower CPU)</td>
+  <td>CUDA Graphs, TensorRT fusion, <code>torch.compile</code></td>
+</tr>
+<tr>
+  <td>"Memcpy HtoD (Pageable)"</td>
+  <td>Pageable host memory</td>
+  <td>Pinned memory or, on Jetson, zero-copy/NVMM buffers</td>
+</tr>
+<tr>
+  <td>Copies never overlap kernels</td>
+  <td>Everything on one stream</td>
+  <td>Multiple streams + events</td>
+</tr>
+<tr>
+  <td>High GPU util in <code>nvidia-smi</code> but low throughput</td>
+  <td>"util" only means "some kernel was running"</td>
+  <td>Look at kernel durations/SM efficiency, not util %</td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="cell"><pre><code>import sys, json, subprocess, os, shutil
+sys.path.insert(0, &quot;.&quot;); sys.path.insert(0, &quot;../jetson&quot;)
+from common import *
+import torch
+
+banner(&quot;04 - GPU profiling&quot;, [&quot;profile and optimize&quot;, &quot;GPU profiling on edge hardware&quot;, &quot;system-level debugging&quot;])
+SCRIPT = &quot;scripts/perception_pipeline.py&quot;
+FRAMES = q(200, 20)
+
+def run_level(level, frames=FRAMES, extra=&quot;&quot;):
+    out = subprocess.run([sys.executable, SCRIPT, &quot;--level&quot;, str(level), &quot;--frames&quot;, str(frames),
+                          &quot;--warmup&quot;, str(q(20, 3))] + extra.split(), capture_output=True, text=True)
+    line = next((l for l in out.stdout.splitlines() if l.startswith(&quot;RESULT &quot;)), None)
+    if line is None:
+        print(out.stdout[-2000:], out.stderr[-3000:])
+        raise RuntimeError(f&quot;level {level} failed&quot;)
+    return json.loads(line[len(&quot;RESULT &quot;):])</code></pre></div>
+<div class="cell"><h2>1 · Measure all six levels</h2>
+
+<p>Each run is a separate process, which gives a clean CUDA context and no state leaking between levels.</p>
+</div>
+<div class="cell"><pre><code>levels = []
+for L in range(6):
+    r = run_level(L)
+    levels.append(r)
+    print(f&quot;level {L} {r[&#x27;name&#x27;]:20s} p50 {r[&#x27;p50_ms&#x27;]:7.2f} ms  -&gt;  {r[&#x27;fps&#x27;]:6.1f} FPS&quot;)
+save_result(&quot;04&quot;, &quot;pipeline_levels&quot;, {&quot;rows&quot;: levels})</code></pre></div>
+<div class="cell"><pre><code>import matplotlib.pyplot as plt
+fig, ax = plt.subplots(figsize=(9, 4))
+names = [f&quot;L{r[&#x27;level&#x27;]} {r[&#x27;name&#x27;]}&quot; for r in levels]
+ax.bar(names, [r[&quot;p50_ms&quot;] for r in levels], color=[&quot;#999&quot;] + [&quot;#76b900&quot;] * 5)
+for i, r in enumerate(levels):
+    ax.text(i, r[&quot;p50_ms&quot;], f&quot;{r[&#x27;p50_ms&#x27;]:.1f} ms\n{r[&#x27;fps&#x27;]:.0f} FPS&quot;, ha=&quot;center&quot;, va=&quot;bottom&quot;, fontsize=8)
+ax.set_ylabel(&quot;ms per 1080p frame (p50)&quot;); ax.set_title(&quot;Same model, same GPU: six engineering fixes&quot;)
+plt.xticks(rotation=20, ha=&quot;right&quot;); plt.tight_layout(); plt.savefig(ARTIFACTS_DIR / &quot;04_waterfall.png&quot;, dpi=150); plt.show()</code></pre></div>
+<div class="cell"><p><strong>Read the waterfall like an SA:</strong></p>
+
+<ul>
+<li>L0→L1: moving pre-processing to the GPU and uploading <strong>uint8</strong> (¼ of the float32 bytes) is usually the single biggest win.</li>
+<li>L1→L2: pinned memory, plus not downloading a full mask when the application only needs 21 numbers. <em>Ask the customer what the downstream consumer actually needs.</em></li>
+<li>L2→L3: FP16 + channels_last. Tensor Cores and half the bytes.</li>
+<li>L3→L4: <strong>CUDA Graphs</strong> remove hundreds of per-kernel launch overheads. The gain is larger on Jetson's Arm cores.</li>
+<li>L4→L5: pipelining raises <strong>throughput</strong>. <em>Latency</em> (one frame's age when its result is ready) does not improve. For a robot, latency is often what matters. Be precise about which one you are quoting.</li>
+</ul>
+
+<h2>2 · torch.profiler: which ops cost what</h2>
+
+<p>We profile level 0 in-process. Sort by CPU time to find the Python/CPU hot spots and by CUDA time for GPU kernels. Export a Chrome trace and open it at <a href="https://ui.perfetto.dev">https://ui.perfetto.dev</a>.</p>
+</div>
+<div class="cell"><pre><code>sys.path.insert(0, &quot;scripts&quot;)
+import perception_pipeline as pp
+from torch.profiler import profile, ProfilerActivity, schedule
+frames = pp.make_frames(4, 1080, 1920)
+pipe0 = pp.Pipeline(0)
+for f in frames:
+    pipe0.process(f)
+with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA], record_shapes=False) as prof:
+    for i in range(q(10, 2)):
+        pipe0.process(frames[i % 4])
+print(prof.key_averages().table(sort_by=&quot;cpu_time_total&quot;, row_limit=12))
+trace = ARTIFACTS_DIR / &quot;04_level0_trace.json&quot;
+prof.export_chrome_trace(str(trace))
+print(&quot;Chrome/Perfetto trace:&quot;, trace)
+del pipe0; torch.cuda.empty_cache()</code></pre></div>
+<div class="cell"><h2>3 · Nsight Systems: the system timeline</h2>
+
+<p>Install the CLI inside WSL2 from NVIDIA's CUDA repo (<code>sudo apt install nsight-systems-cli</code> or the <code>cuda-nsight-systems-*</code> package), or install the Windows GUI to open <code>.nsys-rep</code> files. Under WSL2 the CUDA API, kernels, memcpy and NVTX are traced. Some features (GPU metrics sampling, certain OS-level traces) are limited compared to bare-metal Linux. If a trace option is rejected, drop it.</p>
+
+<p>Key commands:</p>
+
+<div class="codehilite">
+<pre><span></span><code>nsys<span class="w"> </span>profile<span class="w"> </span>-t<span class="w"> </span>cuda,nvtx,osrt<span class="w"> </span>--cuda-memory-usage<span class="o">=</span><span class="nb">true</span><span class="w"> </span>-o<span class="w"> </span>l0<span class="w"> </span>--force-overwrite<span class="w"> </span><span class="nb">true</span><span class="w"> </span>python<span class="w"> </span>scripts/perception_pipeline.py<span class="w"> </span>--level<span class="w"> </span><span class="m">0</span><span class="w"> </span>--frames<span class="w"> </span><span class="m">100</span>
+nsys<span class="w"> </span>stats<span class="w"> </span>--report<span class="w"> </span>nvtx_sum,cuda_api_sum,cuda_gpu_kern_sum,cuda_gpu_mem_time_sum<span class="w"> </span>--format<span class="w"> </span>table<span class="w"> </span>l0.nsys-rep
+<span class="c1"># Jetson: same CLI (ships with JetPack / SDK Manager); add accelerator / Tegra-specific traces where supported (check &lt;!--CODE_BLOCK_1527--&gt;)</span>
+</code></pre>
+</div>
+</div>
+<div class="cell"><pre><code>if has_cmd(&quot;nsys&quot;):
+    for L in [0, 4]:
+        rep = ARTIFACTS_DIR / f&quot;04_level{L}&quot;
+        sh(f&quot;nsys profile -t cuda,nvtx,osrt -o {rep} --force-overwrite true {sys.executable} {SCRIPT} --level {L} &quot;
+           f&quot;--frames {q(60, 10)} --warmup 5 &gt; /dev/null 2&gt;&amp;1; echo exit=$?&quot;, timeout=900)
+        print(f&quot;\n===== level {L}: NVTX ranges =====&quot;)
+        sh(f&quot;nsys stats --report nvtx_sum --format table {rep}.nsys-rep 2&gt;/dev/null | head -25&quot;)
+        print(f&quot;\n===== level {L}: CUDA API (CPU-side) =====&quot;)
+        sh(f&quot;nsys stats --report cuda_api_sum --format table {rep}.nsys-rep 2&gt;/dev/null | head -14&quot;)
+    print(&quot;\nOpen the .nsys-rep files in the Nsight Systems GUI (Windows) for the timeline view.&quot;)
+else:
+    print(&quot;nsys not found. Install Nsight Systems CLI (see markdown above) and re-run this cell.&quot;)</code></pre></div>
+<div class="cell"><p><strong>What to look for when you open <code>04_level0.nsys-rep</code> vs <code>04_level4.nsys-rep</code> in the GUI:</strong></p>
+
+<ul>
+<li>L0: long <code>preprocess_cpu</code> NVTX ranges with an <strong>idle GPU row</strong> underneath; <code>cudaMemcpyAsync</code> with "Pageable" tags; <code>cudaStreamSynchronize</code> from <code>.cpu()</code>.</li>
+<li>L4: a dense GPU row and short CPU ranges. The CUDA API row shows <code>cudaGraphLaunch</code> instead of hundreds of <code>cudaLaunchKernel</code> calls.</li>
+<li>Count kernel launches per frame in both (the <code>cuda_api_sum</code> table). This is a concrete number to quote in a write-up.</li>
+</ul>
+
+<h2>4 · Nsight Compute (kernel level). Use it sparingly</h2>
+
+<div class="codehilite">
+<pre><span></span><code>ncu<span class="w"> </span>--set<span class="w"> </span>full<span class="w"> </span>-k<span class="w"> </span>regex:<span class="s2">"conv|gemm"</span><span class="w"> </span>-c<span class="w"> </span><span class="m">5</span><span class="w"> </span>-o<span class="w"> </span>l3_kernels<span class="w"> </span>python<span class="w"> </span>scripts/perception_pipeline.py<span class="w"> </span>--level<span class="w"> </span><span class="m">3</span><span class="w"> </span>--frames<span class="w"> </span><span class="m">5</span>
+</code></pre>
+</div>
+
+<p>Read: <strong>SOL (speed-of-light) memory % vs compute %</strong> (which one is the limiter), achieved occupancy, warp stall reasons. Under WSL2, <code>ncu</code> needs GPU performance counters to be enabled for non-admin users in the NVIDIA Control Panel on Windows ("Developer → Manage GPU Performance Counters").</p>
+
+<h2>5 · Jetson translation: tegrastats is your first profiler</h2>
+
+<p>On a Jetson, before opening nsys, run <code>tegrastats</code> while the app runs. Five fields answer most questions:</p>
+
+<table>
+<thead>
+<tr>
+  <th>Field</th>
+  <th>Meaning</th>
+  <th>Pattern</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><code>GR3D_FREQ x%@[MHz]</code></td>
+  <td>GPU busy % and clock</td>
+  <td>Low % + low FPS → CPU-bound or blocked on I/O</td>
+</tr>
+<tr>
+  <td><code>EMC_FREQ x%@MHz</code></td>
+  <td>Memory-controller load</td>
+  <td>High (&gt;70–80%) → <strong>memory-bound / bandwidth contention</strong>; reduce bytes (fusion, FP16/INT8, zero-copy)</td>
+</tr>
+<tr>
+  <td><code>CPU [..]</code></td>
+  <td>Per-core load</td>
+  <td>One core at 100% → single-threaded bottleneck (Python, a ROS 2 executor)</td>
+</tr>
+<tr>
+  <td><code>VDD_*</code> rails (mW)</td>
+  <td>Power per rail</td>
+  <td>Compute perf/W; check power mode budget</td>
+</tr>
+<tr>
+  <td><code>tj@</code>, <code>gpu@</code> temps</td>
+  <td>Thermal headroom</td>
+  <td>Clock drops over minutes → thermal throttling; check cooling / power mode</td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="cell"><pre><code>from tegrastats_parser import parse_line, SAMPLE
+row = parse_line(SAMPLE)
+print(json.dumps(row, indent=1))
+print(&quot;\nDiagnosis for this sample: GPU 47% busy at 1020 MHz, EMC 18% -&gt; neither saturated; &quot;
+      &quot;with low FPS this would point to a CPU-side or synchronization bottleneck (look at the timeline).&quot;)</code></pre></div>
+<div class="cell"><h2>Exercises</h2>
+
+<ol>
+<li>Add a <strong>level 6</strong>: replace the PyTorch model inside the CUDA graph with a TensorRT FP16 engine (notebook 02's <code>TrtRunner</code>). Measure.</li>
+<li>Move the <code>.cpu()</code> of the histogram to every <em>N</em> frames. What does that change in the timeline?</li>
+<li>Run levels 0 and 4 with <code>--height 720 --width 1280</code>. Which fixes matter <em>more</em> at lower resolution, and why? (Hint: fixed per-launch overhead vs per-byte costs.)</li>
+<li>Write a 5-line "profiling report" for level 0 as if for a customer: symptom → evidence (nsys screenshot) → root cause → fix → measured gain.</li>
+</ol>
+</div>
+<div class="cell"><pre><code>l0, l4, l5 = levels[0], levels[4], levels[5]
+x_post(&quot;Profiled a 1080p segmentation pipeline with Nsight Systems + NVTX on my RTX:\n&quot;
+       &quot;naive: {a:.1f} ms/frame -&gt; GPU pre-proc + pinned + FP16 + CUDA Graphs: {b:.1f} ms ({s:.1f}x)\n&quot;
+       &quot;Same model. Most of the time wasn&#x27;t in the model at all. #Nsight #CUDA #Jetson #PhysicalAI&quot;,
+       a=l0[&quot;p50_ms&quot;], b=l4[&quot;p50_ms&quot;], s=l0[&quot;p50_ms&quot;] / l4[&quot;p50_ms&quot;])</code></pre></div></main></body></html>

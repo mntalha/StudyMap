@@ -1,0 +1,72 @@
+{
+ "nodes": [
+  {
+   "id": "nb0",
+   "type": "html",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "style": {
+    "width": "820px",
+    "height": "620px"
+   },
+   "data": {
+    "url": "/files/physical-ai/planning-and-policy/12_mini_vla_flow_matching.html",
+    "name": "12_mini_vla_flow_matching.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "nb1",
+   "type": "html",
+   "position": {
+    "x": 860,
+    "y": 0
+   },
+   "style": {
+    "width": "820px",
+    "height": "620px"
+   },
+   "data": {
+    "url": "/files/physical-ai/planning-and-policy/13_gr00t_deploy_profile.html",
+    "name": "13_gr00t_deploy_profile.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "nb2",
+   "type": "html",
+   "position": {
+    "x": 0,
+    "y": 660
+   },
+   "style": {
+    "width": "820px",
+    "height": "620px"
+   },
+   "data": {
+    "url": "/files/physical-ai/planning-and-policy/14_cosmos_world_models.html",
+    "name": "14_cosmos_world_models.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 1320
+   },
+   "style": {
+    "width": "560px"
+   },
+   "data": {
+    "text": "**Planning and policy**\n\nWhat to do: VLA policies (GR00T), world models (Cosmos).\n\nNotebooks: `12_mini_vla_flow_matching.ipynb`, `13_gr00t_deploy_profile.ipynb`, `14_cosmos_world_models.ipynb`",
+    "html": "<p><strong>Planning and policy</strong></p>\n\n<p>What to do: VLA policies (GR00T), world models (Cosmos).</p>\n\n<p>Notebooks: <code>12_mini_vla_flow_matching.ipynb</code>, <code>13_gr00t_deploy_profile.ipynb</code>, <code>14_cosmos_world_models.ipynb</code></p>\n",
+    "color": "yellow"
+   }
+  }
+ ],
+ "edges": []
+}

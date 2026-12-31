@@ -1,0 +1,89 @@
+{
+ "nodes": [
+  {
+   "id": "nb0",
+   "type": "html",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "style": {
+    "width": "820px",
+    "height": "620px"
+   },
+   "data": {
+    "url": "/files/physical-ai/the-jetson-itself/00_environment_check.html",
+    "name": "00_environment_check.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "nb1",
+   "type": "html",
+   "position": {
+    "x": 860,
+    "y": 0
+   },
+   "style": {
+    "width": "820px",
+    "height": "620px"
+   },
+   "data": {
+    "url": "/files/physical-ai/the-jetson-itself/01_cuda_fundamentals_for_edge.html",
+    "name": "01_cuda_fundamentals_for_edge.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "nb2",
+   "type": "html",
+   "position": {
+    "x": 0,
+    "y": 660
+   },
+   "style": {
+    "width": "820px",
+    "height": "620px"
+   },
+   "data": {
+    "url": "/files/physical-ai/the-jetson-itself/04_gpu_profiling_nsight.html",
+    "name": "04_gpu_profiling_nsight.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "nb3",
+   "type": "html",
+   "position": {
+    "x": 860,
+    "y": 660
+   },
+   "style": {
+    "width": "820px",
+    "height": "620px"
+   },
+   "data": {
+    "url": "/files/physical-ai/the-jetson-itself/17_jetson_sizing_calculator.html",
+    "name": "17_jetson_sizing_calculator.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 1320
+   },
+   "style": {
+    "width": "560px"
+   },
+   "data": {
+    "text": "**The Jetson itself**\n\nCUDA, profiling with Nsight, and sizing the right Jetson.\n\nNotebooks: `00_environment_check.ipynb`, `01_cuda_fundamentals_for_edge.ipynb`, `04_gpu_profiling_nsight.ipynb`, `17_jetson_sizing_calculator.ipynb`",
+    "html": "<p><strong>The Jetson itself</strong></p>\n\n<p>CUDA, profiling with Nsight, and sizing the right Jetson.</p>\n\n<p>Notebooks: <code>00_environment_check.ipynb</code>, <code>01_cuda_fundamentals_for_edge.ipynb</code>, <code>04_gpu_profiling_nsight.ipynb</code>, <code>17_jetson_sizing_calculator.ipynb</code></p>\n",
+    "color": "yellow"
+   }
+  }
+ ],
+ "edges": []
+}

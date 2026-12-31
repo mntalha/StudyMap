@@ -1,0 +1,449 @@
+<!doctype html><html><head><meta charset="utf-8"><title>06 · Sensor fusion: IMU, LiDAR, camera, and time synchronization</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><div class="cell"><h1>06 · Sensor fusion: IMU, LiDAR, camera, and time synchronization</h1>
+
+<p><strong>JD mapping:</strong> <em>"Previous work integrating sensor pipelines such as cameras, <strong>LiDAR, and IMU</strong>"</em>, <em>"sim-to-real validation"</em>, <em>"real-time and safety-aware embedded robotics systems"</em>.</p>
+
+<p>Your radar and satellite-tracking background already contains the core skills: noise models, timing, coordinate frames. This notebook maps them onto robot sensors. Everything is synthetic and runs on GPU or CPU:</p>
+
+<ol>
+<li><strong>IMU characterization</strong> with Allan variance: recover noise density, bias instability and random walk from raw data, as you would to configure a VIO/VSLAM system.</li>
+<li><strong>Attitude estimation</strong>: gyro integration vs accelerometer vs complementary vs Mahony (with gyro-bias estimation).</li>
+<li><strong>GPU LiDAR processing</strong>: ray-cast a 128-beam LiDAR, then voxel downsampling, RANSAC ground removal and clustering, with a CPU comparison.</li>
+<li><strong>Motion distortion (deskew)</strong> of a spinning LiDAR on a moving robot.</li>
+<li><strong>Camera–LiDAR extrinsic sanity check</strong>: what 1° of calibration error does to fused perception.</li>
+<li><strong>Time synchronization</strong>: error budgets, PTP, hardware triggers, ROS 2 <code>message_filters</code>.</li>
+</ol>
+</div>
+<div class="cell"><pre><code>import sys, math, time
+sys.path.insert(0, &quot;.&quot;)
+from common import *
+import numpy as np
+import torch, torch.nn.functional as F
+import matplotlib.pyplot as plt
+
+banner(&quot;06 - Sensor fusion&quot;, [&quot;integrating cameras, LiDAR and IMU&quot;, &quot;sim-to-real validation&quot;])
+dev = device()
+rng = np.random.default_rng(0)</code></pre></div>
+<div class="cell"><h2>1 · IMU noise and the Allan variance</h2>
+
+<p>A MEMS gyro measurement is <code>ω_meas = ω_true + b(t) + n(t)</code>:</p>
+
+<ul>
+<li><strong>Angle random walk (ARW)</strong> <code>N</code>: white noise on rate; integrated angle error grows as √t. Units rad/s/√Hz (datasheets: °/√h).</li>
+<li><strong>Bias instability</strong> <code>B</code>: slow wandering of the bias (flicker); the floor of the Allan curve.</li>
+<li><strong>Rate random walk (RRW)</strong> <code>K</code>: the bias itself random-walks; slope +½ at long τ.</li>
+</ul>
+
+<p>VIO/VSLAM front-ends (cuVSLAM, OpenVINS, Kalibr calibration) <strong>need these numbers</strong>. Customers often copy them from a datasheet or another robot's config. Measuring them takes a 1–2 hour static log and the code below.</p>
+</div>
+<div class="cell"><pre><code>def simulate_gyro(hours=1.0, fs=200.0, N=0.005, B=0.0003, tau_b=100.0, K=0.00002):
+    n = int(hours * 3600 * fs); dt = 1 / fs
+    n = q(n, 60_000)
+    white = N * math.sqrt(fs) * rng.standard_normal(n)
+    a = math.exp(-dt / tau_b)                                   # bias instability ~ 1st-order Gauss-Markov
+    from scipy.signal import lfilter
+    gm = lfilter([1.0], [1.0, -a], B * math.sqrt(1 - a * a) * rng.standard_normal(n))
+    rrw = np.cumsum(K * math.sqrt(dt) * rng.standard_normal(n))
+    return white + gm + rrw + 0.01, fs                          # + constant bias 0.01 rad/s
+
+def allan_deviation(x, fs, n_taus=60):
+    theta = np.cumsum(x) / fs
+    N = len(theta)
+    ms = np.unique(np.logspace(0, math.log10(N // 3), n_taus).astype(int))
+    taus, adev = [], []
+    for m in ms:
+        d = theta[2 * m:] - 2 * theta[m:-m] + theta[:-2 * m]
+        taus.append(m / fs)
+        adev.append(math.sqrt(np.sum(d * d) / (2 * (m / fs) ** 2 * len(d))))
+    return np.array(taus), np.array(adev)
+
+gyro, fs = simulate_gyro()
+taus, adev = allan_deviation(gyro, fs)
+N_est = np.interp(1.0, taus, adev)                              # ARW: value of the -1/2 slope line at tau = 1 s
+B_est = adev.min() / 0.664                                      # bias instability from the curve&#x27;s floor
+print(f&quot;ARW (N): true 0.0050, estimated {N_est:.4f} rad/s/sqrt(Hz)  = {N_est * 180 / math.pi * 60:.3f} deg/sqrt(h)&quot;)
+print(f&quot;Bias instability: estimated {B_est:.5f} rad/s  = {B_est * 180 / math.pi * 3600:.2f} deg/h&quot;)
+plt.figure(figsize=(6, 4)); plt.loglog(taus, adev, &quot;.-&quot;)
+plt.loglog(taus, N_est / np.sqrt(taus), &quot;--&quot;, label=&quot;slope -1/2 (ARW)&quot;)
+plt.axhline(adev.min(), ls=&quot;:&quot;, c=&quot;gray&quot;, label=&quot;floor (bias instability x 0.664)&quot;)
+plt.xlabel(&quot;tau [s]&quot;); plt.ylabel(&quot;Allan deviation [rad/s]&quot;); plt.legend(); plt.grid(True, which=&quot;both&quot;, alpha=.3)
+plt.title(&quot;Gyro Allan deviation&quot;); plt.tight_layout(); plt.savefig(ARTIFACTS_DIR / &quot;06_allan.png&quot;, dpi=130); plt.show()
+save_result(&quot;06&quot;, &quot;allan&quot;, {&quot;N_est&quot;: N_est, &quot;B_est&quot;: B_est})</code></pre></div>
+<div class="cell"><h2>2 · Attitude estimation: why we fuse</h2>
+
+<p>Simulate a robot that rotates and accelerates. A gyro integrates smoothly but <strong>drifts</strong> because of bias. An accelerometer gives absolute tilt but is <strong>corrupted by linear acceleration</strong>. A complementary filter blends the two. The <strong>Mahony</strong> filter also <strong>estimates the gyro bias</strong> (an integral term), which is the same idea as the bias states in an EKF/ESKF-based VIO.</p>
+
+<p>Yaw is <em>unobservable</em> from gravity alone: it needs a magnetometer (unreliable indoors) or <strong>vision</strong>. That is why VIO and VSLAM exist.</p>
+</div>
+<div class="cell"><pre><code>def qmul(a, b):
+    w1, x1, y1, z1 = a; w2, x2, y2, z2 = b
+    return np.array([w1*w2 - x1*x2 - y1*y2 - z1*z2, w1*x2 + x1*w2 + y1*z2 - z1*y2,
+                     w1*y2 - x1*z2 + y1*w2 + z1*x2, w1*z2 + x1*y2 - y1*x2 + z1*w2])
+
+def qexp(v):  # rotation vector -&gt; quaternion
+    th = np.linalg.norm(v)
+    if th &lt; 1e-12:
+        return np.array([1.0, *(0.5 * v)])
+    return np.array([math.cos(th / 2), *(math.sin(th / 2) * v / th)])
+
+def qrot(q, v):  # rotate body vector v into world
+    return qmul(qmul(q, np.array([0.0, *v])), q * np.array([1, -1, -1, -1]))[1:]
+
+def roll_pitch(q):
+    w, x, y, z = q
+    return math.atan2(2 * (w*x + y*z), 1 - 2 * (x*x + y*y)), math.asin(max(-1, min(1, 2 * (w*y - z*x))))
+
+fs_i, T = 200.0, q(120.0, 20.0)
+dt = 1 / fs_i; n = int(T * fs_i); t = np.arange(n) * dt
+omega = np.stack([0.6 * np.sin(0.7 * t), 0.4 * np.sin(1.1 * t + 1), 0.3 * np.sin(0.5 * t)], 1)
+acc_world = np.stack([1.5 * np.sin(0.9 * t) * (np.sin(0.13 * t) &gt; 0), 1.0 * np.cos(0.6 * t), np.zeros(n)], 1)
+g = np.array([0, 0, -9.81])
+q_true = np.zeros((n, 4)); q_true[0] = [1, 0, 0, 0]
+for k in range(1, n):
+    q_true[k] = qmul(q_true[k - 1], qexp(omega[k - 1] * dt)); q_true[k] /= np.linalg.norm(q_true[k])
+bias_g = np.array([0.03, -0.02, 0.025])
+gyro_m = omega + bias_g + 0.004 * math.sqrt(fs_i) * rng.standard_normal((n, 3))
+qc = q_true * np.array([1, -1, -1, -1])
+accel_m = np.stack([qrot(qc[k], acc_world[k] - g) for k in range(n)]) + 0.05 * rng.standard_normal((n, 3))
+
+def run_filter(kp=0.0, ki=0.0, use_gyro=True):
+    qe = np.array([1.0, 0, 0, 0]); b = np.zeros(3); out = np.zeros((n, 2))
+    for k in range(n):
+        a = accel_m[k] / np.linalg.norm(accel_m[k])
+        v_hat = qrot(qe * np.array([1, -1, -1, -1]), np.array([0, 0, 1.0]))   # predicted &#x27;up&#x27; in body frame
+        e = np.cross(a, v_hat)
+        b = b - ki * e * dt
+        w = (gyro_m[k] - b + kp * e) if use_gyro else kp * e
+        qe = qmul(qe, qexp(w * dt)); qe /= np.linalg.norm(qe)
+        out[k] = roll_pitch(qe)
+    return out, b
+
+truth = np.array([roll_pitch(qq) for qq in q_true])
+acc_only = np.stack([np.arctan2(accel_m[:, 1], accel_m[:, 2]),
+                     np.arctan2(-accel_m[:, 0], np.hypot(accel_m[:, 1], accel_m[:, 2]))], 1)
+est = {&quot;gyro only&quot;: run_filter()[0], &quot;accel only&quot;: acc_only,
+       &quot;complementary (Kp=1.0)&quot;: run_filter(kp=1.0)[0],
+       &quot;complementary (Kp=0.3)&quot;: run_filter(kp=0.3)[0]}
+mah, b_est = run_filter(kp=0.3, ki=0.05)
+est[&quot;Mahony (Kp=0.3, Ki=0.05, bias est.)&quot;] = mah
+att_rows = []
+for name, e in est.items():
+    err = np.degrees(np.abs(np.angle(np.exp(1j * (e - truth)))))
+    att_rows.append({&quot;estimator&quot;: name, &quot;roll_rms_deg&quot;: float(np.sqrt((err[:, 0] ** 2).mean())),
+                     &quot;pitch_rms_deg&quot;: float(np.sqrt((err[:, 1] ** 2).mean())), &quot;final_err_deg&quot;: float(err[-1].max())})
+show_table(att_rows)
+print(&quot;Mahony estimated gyro bias:&quot;, np.round(b_est, 4), &quot;| true:&quot;, bias_g, &quot;(only roll/pitch-coupled axes are observable)&quot;)
+save_result(&quot;06&quot;, &quot;attitude&quot;, {&quot;rows&quot;: att_rows})
+plt.figure(figsize=(10, 3))
+for name, e in est.items():
+    plt.plot(t, np.degrees(e[:, 0] - truth[:, 0]), label=name, lw=0.8)
+plt.ylim(-20, 20); plt.ylabel(&quot;roll error [deg]&quot;); plt.xlabel(&quot;s&quot;); plt.legend(fontsize=7); plt.grid(alpha=.3)
+plt.tight_layout(); plt.show()</code></pre></div>
+<div class="cell"><h2>3 · A GPU LiDAR pipeline</h2>
+
+<p>We ray-cast a <strong>128-beam, 2048-azimuth spinning LiDAR</strong> (262k points per sweep, similar to high-end AMR/AV sensors) against a ground plane, boxes (pallets, shelves) and cylinders (people, poles). Then we run the standard pre-processing chain on GPU and CPU:</p>
+
+<p><code>voxel downsample → RANSAC ground plane → BEV connected-components clustering → per-object boxes</code></p>
+
+<p>On Jetson the same logic runs in CUDA. Production stacks use dedicated libraries (CUDA-PCL-style kernels, nvblox for mapping, TensorRT 3D detectors such as PointPillars/CenterPoint). The <em>data-movement</em> lessons are identical.</p>
+</div>
+<div class="cell"><pre><code>def make_world(seed=0):
+    r = np.random.default_rng(seed)
+    boxes = []
+    for _ in range(14):
+        c = np.array([r.uniform(-25, 25), r.uniform(-25, 25), 0.0])
+        if np.linalg.norm(c[:2]) &lt; 4:
+            continue
+        s = np.array([r.uniform(0.4, 2.0), r.uniform(0.4, 2.0), r.uniform(0.5, 2.5)])
+        c[2] = s[2]
+        boxes.append(np.concatenate([c, s]))
+    cyl = [np.array([r.uniform(-15, 15), r.uniform(-15, 15), 0.3, 1.8]) for _ in range(8)]
+    return (torch.tensor(np.array(boxes), dtype=torch.float32, device=dev),
+            torch.tensor(np.array(cyl), dtype=torch.float32, device=dev))
+
+def raycast(o, d, boxes, cyls, max_range=60.0):
+    &quot;&quot;&quot;o, d: (N,3) world-frame ray origins/unit directions. Ground z=0, AABBs (cx,cy,cz,sx,sy,sz), cylinders (cx,cy,r,h).&quot;&quot;&quot;
+    d = torch.where(d.abs() &lt; 1e-9, torch.full_like(d, 1e-9), d)
+    t_best = torch.full((o.shape[0],), float(&quot;inf&quot;), device=o.device)
+    tg = -o[:, 2] / d[:, 2]
+    t_best = torch.where((d[:, 2] &lt; 0) &amp; (tg &gt; 0), tg, t_best)
+    c, s = boxes[None, :, :3], boxes[None, :, 3:]
+    t1 = (c - s - o[:, None]) / d[:, None]; t2 = (c + s - o[:, None]) / d[:, None]
+    tmin = torch.minimum(t1, t2).amax(2); tmax = torch.maximum(t1, t2).amin(2)
+    hit = (tmax &gt;= tmin.clamp_min(0)) &amp; (tmax &gt; 0)
+    tb = torch.where(hit, torch.where(tmin &gt; 0, tmin, tmax), torch.full_like(tmin, float(&quot;inf&quot;))).amin(1)
+    t_best = torch.minimum(t_best, tb)
+    ox, oy, oz = o[:, 0:1], o[:, 1:2], o[:, 2:3]
+    dx, dy, dz = d[:, 0:1], d[:, 1:2], d[:, 2:3]
+    cx, cy, rr, hh = cyls[None, :, 0], cyls[None, :, 1], cyls[None, :, 2], cyls[None, :, 3]
+    A = dx ** 2 + dy ** 2; Bq = 2 * (dx * (ox - cx) + dy * (oy - cy)); Cq = (ox - cx) ** 2 + (oy - cy) ** 2 - rr ** 2
+    disc = Bq ** 2 - 4 * A * Cq
+    tc = (-Bq - torch.sqrt(disc.clamp_min(0))) / (2 * A)
+    zc = oz + tc * dz
+    okc = (disc &gt;= 0) &amp; (tc &gt; 0) &amp; (zc &gt;= 0) &amp; (zc &lt;= hh)
+    t_best = torch.minimum(t_best, torch.where(okc, tc, torch.full_like(tc, float(&quot;inf&quot;))).amin(1))
+    valid = t_best &lt; max_range
+    return t_best, valid
+
+def lidar_rays(n_beams=128, n_az=2048, fov=(-22.5, 22.5), height=1.0):
+    el = torch.deg2rad(torch.linspace(fov[0], fov[1], n_beams, device=dev))
+    az = torch.linspace(0, 2 * math.pi, n_az + 1, device=dev)[:-1]
+    E, A = torch.meshgrid(el, az, indexing=&quot;ij&quot;)
+    d = torch.stack([torch.cos(E) * torch.cos(A), torch.cos(E) * torch.sin(A), torch.sin(E)], -1).reshape(-1, 3)
+    o = torch.tensor([0, 0, height], device=dev).expand_as(d)
+    t_frac = (A / (2 * math.pi)).reshape(-1)          # fraction of the sweep when each ray fires
+    return o, d, t_frac
+
+boxes, cyls = make_world()
+o, d, tfrac = lidar_rays(*((128, 2048) if not QUICK else (32, 512)))
+with timer(&quot;ray-cast one sweep&quot;):
+    tr, valid = raycast(o, d, boxes, cyls)
+pts = (o + d * tr[:, None])[valid]
+pts = pts + 0.02 * torch.randn_like(pts)
+pts = pts[torch.rand(len(pts), device=dev) &gt; 0.02]        # 2% dropouts
+print(f&quot;{len(pts):,} points in this sweep&quot;)</code></pre></div>
+<div class="cell"><pre><code>def voxel_downsample(P, voxel=0.1):
+    k = torch.floor(P / voxel).to(torch.int64); k = k - k.min(0).values
+    dims = k.max(0).values + 1
+    lin = (k[:, 0] * dims[1] + k[:, 1]) * dims[2] + k[:, 2]
+    uniq, inv = torch.unique(lin, return_inverse=True)
+    cnt = torch.bincount(inv, minlength=len(uniq)).clamp_min(1).unsqueeze(1).to(P.dtype)
+    return torch.zeros(len(uniq), 3, device=P.device, dtype=P.dtype).index_add_(0, inv, P) / cnt
+
+def ransac_ground(P, iters=512, thr=0.08, chunk=128):
+    idx = torch.randint(0, len(P), (iters, 3), device=P.device)
+    a, b, c = P[idx[:, 0]], P[idx[:, 1]], P[idx[:, 2]]
+    n = torch.cross(b - a, c - a, dim=1); n = n / n.norm(dim=1, keepdim=True).clamp_min(1e-9)
+    dd = -(n * a).sum(1)
+    plausible = n[:, 2].abs() &gt; 0.9                        # prior: ground is roughly horizontal
+    best_cnt, best = -1, 0
+    for s in range(0, iters, chunk):
+        cnt = ((P @ n[s:s + chunk].T + dd[s:s + chunk]).abs() &lt; thr).sum(0)
+        cnt = torch.where(plausible[s:s + chunk], cnt, torch.zeros_like(cnt))
+        m = int(cnt.argmax())
+        if int(cnt[m]) &gt; best_cnt:
+            best_cnt, best = int(cnt[m]), s + m
+    ground = (P @ n[best] + dd[best]).abs() &lt; thr
+    return ground, n[best], dd[best]
+
+def bev_clusters(P, cell=0.25, extent=40.0, max_iters=200):
+    G = int(2 * extent / cell)
+    ij = ((P[:, :2] + extent) / cell).long().clamp(0, G - 1)
+    occ = torch.zeros(G, G, device=P.device); occ[ij[:, 0], ij[:, 1]] = 1.0
+    lab = torch.arange(1, G * G + 1, device=P.device, dtype=torch.float32).view(G, G) * occ
+    for _ in range(max_iters):
+        new = F.max_pool2d(lab[None, None], 3, stride=1, padding=1)[0, 0] * occ
+        if torch.equal(new, lab):
+            break
+        lab = new
+    pl = lab[ij[:, 0], ij[:, 1]]
+    uniq, inv = torch.unique(pl, return_inverse=True)
+    return inv, len(uniq)
+
+def object_boxes(P, inv, k, min_pts=30):
+    cnt = torch.bincount(inv, minlength=k)
+    lo = torch.full((k, 3), float(&quot;inf&quot;), device=P.device).scatter_reduce(0, inv[:, None].expand(-1, 3), P, &quot;amin&quot;)
+    hi = torch.full((k, 3), -float(&quot;inf&quot;), device=P.device).scatter_reduce(0, inv[:, None].expand(-1, 3), P, &quot;amax&quot;)
+    keep = cnt &gt;= min_pts
+    return lo[keep], hi[keep], cnt[keep]
+
+def gpu_pipeline(P):
+    v = voxel_downsample(P, 0.1)
+    ground, n_g, d_g = ransac_ground(v)
+    obj = v[~ground]
+    inv, k = bev_clusters(obj)
+    return object_boxes(obj, inv, k)
+
+lo, hi, cnt = gpu_pipeline(pts)
+print(f&quot;{len(lo)} objects found (world has {len(boxes)} boxes + {len(cyls)} cylinders; some are occluded or merged)&quot;)
+r_gpu = bench(lambda: gpu_pipeline(pts), warmup=3, iters=20, name=&quot;LiDAR pipeline (torch, device)&quot;)
+print(r_gpu)</code></pre></div>
+<div class="cell"><p><strong>CPU reference</strong> with NumPy + SciPy (<code>scipy.ndimage.label</code> for clustering). Same algorithm, same data:</p>
+</div>
+<div class="cell"><pre><code>from scipy import ndimage
+def cpu_pipeline(Pn, voxel=0.1, iters=512, thr=0.08, cell=0.25, extent=40.0):
+    k = np.floor(Pn / voxel).astype(np.int64); k -= k.min(0); dims = k.max(0) + 1
+    lin = (k[:, 0] * dims[1] + k[:, 1]) * dims[2] + k[:, 2]
+    _, inv = np.unique(lin, return_inverse=True)
+    v = np.stack([np.bincount(inv, weights=Pn[:, j]) for j in range(3)], 1) / np.bincount(inv)[:, None]
+    best, best_cnt = None, -1
+    for _ in range(iters // 8):                              # 8x fewer hypotheses: CPU would be too slow otherwise
+        a, b, c = v[rng.integers(0, len(v), 3)]
+        n = np.cross(b - a, c - a); nn = np.linalg.norm(n)
+        if nn &lt; 1e-9 or abs(n[2] / nn) &lt; 0.9:
+            continue
+        n /= nn; dd = -n @ a
+        cnt = int((np.abs(v @ n + dd) &lt; thr).sum())
+        if cnt &gt; best_cnt:
+            best_cnt, best = cnt, (n, dd)
+    obj = v[np.abs(v @ best[0] + best[1]) &gt;= thr]
+    G = int(2 * extent / cell); ij = np.clip(((obj[:, :2] + extent) / cell).astype(int), 0, G - 1)
+    occ = np.zeros((G, G), bool); occ[ij[:, 0], ij[:, 1]] = True
+    lab, nlab = ndimage.label(occ, structure=np.ones((3, 3)))
+    return nlab
+
+pts_np = pts.cpu().numpy()
+r_cpu = bench(lambda: cpu_pipeline(pts_np), warmup=1, iters=5, name=&quot;LiDAR pipeline (numpy/scipy CPU)&quot;)
+print(r_cpu)
+lidar_row = {&quot;points&quot;: len(pts), &quot;gpu_ms&quot;: r_gpu.p50_ms, &quot;cpu_ms&quot;: r_cpu.p50_ms, &quot;speedup&quot;: r_cpu.p50_ms / r_gpu.p50_ms}
+print(lidar_row); save_result(&quot;06&quot;, &quot;lidar_pipeline&quot;, lidar_row)</code></pre></div>
+<div class="cell"><pre><code>fig, ax = plt.subplots(figsize=(6, 6))
+sub = pts[torch.randperm(len(pts), device=dev)[:40000]].cpu().numpy()
+ax.scatter(sub[:, 0], sub[:, 1], s=0.2, c=sub[:, 2], cmap=&quot;viridis&quot;)
+for a_, b_ in zip(lo.cpu().numpy(), hi.cpu().numpy()):
+    ax.add_patch(plt.Rectangle((a_[0], a_[1]), b_[0] - a_[0], b_[1] - a_[1], fill=False, ec=&quot;r&quot;, lw=1))
+ax.set_xlim(-30, 30); ax.set_ylim(-30, 30); ax.set_aspect(&quot;equal&quot;); ax.set_title(&quot;BEV: points + detected clusters&quot;)
+plt.tight_layout(); plt.savefig(ARTIFACTS_DIR / &quot;06_lidar_bev.png&quot;, dpi=130); plt.show()</code></pre></div>
+<div class="cell"><h2>4 · Motion distortion: deskewing a spinning LiDAR</h2>
+
+<p>A sweep takes ~100 ms. If the robot drives at 2 m/s while turning at 0.8 rad/s, points from the start of the sweep are reported in a sensor frame that has since moved by ~20 cm and rotated ~4.6°. Walls bend and objects smear, which hurts mapping and localization. The fix is to transform every point to a single reference time, using per-point timestamps and the robot motion from IMU/odometry. The odometry is imperfect, so we add a 5% velocity error.</p>
+</div>
+<div class="cell"><pre><code>v_lin, w_yaw, sweep = 2.0, 0.8, 0.1
+def pose(tq):  # planar constant-twist motion: yaw, position (world)
+    yaw = w_yaw * tq
+    px = v_lin / w_yaw * torch.sin(yaw); py = v_lin / w_yaw * (1 - torch.cos(yaw))
+    return yaw, torch.stack([px, py, torch.ones_like(px)], -1)
+
+def rotz(yaw):
+    c, s = torch.cos(yaw), torch.sin(yaw); z, o_ = torch.zeros_like(c), torch.ones_like(c)
+    return torch.stack([torch.stack([c, -s, z], -1), torch.stack([s, c, z], -1), torch.stack([z, z, o_], -1)], -2)
+
+ti = tfrac * sweep
+yaw_i, p_i = pose(ti); R_i = rotz(yaw_i)
+d_w = (R_i @ d[..., None])[..., 0]
+tr2, ok = raycast(p_i, d_w, boxes, cyls)
+Xw = (p_i + d_w * tr2[:, None])[ok]; Ri, pi, tio = R_i[ok], p_i[ok], ti[ok]
+X_raw = (Ri.transpose(1, 2) @ (Xw - pi)[..., None])[..., 0]              # what the sensor reports (frame at t_i)
+yaw_e, p_e = pose(torch.tensor(sweep, device=dev)); R_e = rotz(yaw_e)
+X_true = (R_e.T @ (Xw - p_e).T).T                                         # ideal: everything in the end-of-sweep frame
+v_hat, w_hat = v_lin * 1.05, w_yaw * 0.95                                 # odometry estimate with 5% errors
+def pose_hat(tq):
+    yaw = w_hat * tq
+    return yaw, torch.stack([v_hat / w_hat * torch.sin(yaw), v_hat / w_hat * (1 - torch.cos(yaw)), torch.ones_like(yaw)], -1)
+yi_h, pi_h = pose_hat(tio); ye_h, pe_h = pose_hat(torch.tensor(sweep, device=dev))
+X_desk = (rotz(ye_h).T @ ((rotz(yi_h) @ X_raw[..., None])[..., 0] + pi_h - pe_h).T).T
+e_naive = (X_raw - X_true).norm(dim=1); e_desk = (X_desk - X_true).norm(dim=1)
+deskew_row = {&quot;naive_mean_cm&quot;: 100 * e_naive.mean().item(), &quot;naive_max_cm&quot;: 100 * e_naive.max().item(),
+              &quot;deskewed_mean_cm&quot;: 100 * e_desk.mean().item(), &quot;deskewed_max_cm&quot;: 100 * e_desk.max().item()}
+print(deskew_row); save_result(&quot;06&quot;, &quot;deskew&quot;, deskew_row)</code></pre></div>
+<div class="cell"><h2>5 · Camera–LiDAR extrinsics: a quantitative sanity check</h2>
+
+<p>Fused perception, such as coloring LiDAR points or projecting detections into 3D, depends on the <strong>extrinsic transform</strong> <code>T_cam_lidar</code>. A cheap health check, which you can also run on a customer's logs, is to project LiDAR points into the camera and compare LiDAR depth with the camera's depth at the same pixel (here: a ray-cast depth image; in the field: stereo depth or a depth camera). A small rotation error shows up immediately at object boundaries.</p>
+</div>
+<div class="cell"><pre><code>Wc, Hc, fx = (1280, 720, 600.0) if not QUICK else (320, 180, 150.0)
+K = torch.tensor([[fx, 0, Wc / 2], [0, fx, Hc / 2], [0, 0, 1.0]], device=dev)
+R_cl = torch.tensor([[0, -1, 0], [0, 0, -1], [1, 0, 0]], dtype=torch.float32, device=dev)  # lidar(x fwd,y left,z up) -&gt; camera(z fwd,x right,y down)
+cam_in_lidar = torch.tensor([0.2, 0.0, -0.1], device=dev)
+t_cl = -R_cl @ cam_in_lidar
+vv, uu = torch.meshgrid(torch.arange(Hc, device=dev), torch.arange(Wc, device=dev), indexing=&quot;ij&quot;)
+rays_c = torch.stack([(uu - K[0, 2]) / fx, (vv - K[1, 2]) / fx, torch.ones_like(uu, dtype=torch.float32)], -1).reshape(-1, 3)
+dirs_l = (R_cl.T @ rays_c.T).T; dirs_l = dirs_l / dirs_l.norm(dim=1, keepdim=True)
+cam_origin_w = torch.tensor([0, 0, 1.0], device=dev) + cam_in_lidar
+tc_, okc = raycast(cam_origin_w.expand_as(dirs_l), dirs_l, boxes, cyls)
+depth_img = torch.where(okc, tc_ * (R_cl @ dirs_l.T).T[:, 2], torch.zeros_like(tc_)).view(Hc, Wc)
+
+# Use obstacle points only: on flat ground, depth barely changes with yaw and far-ground pixels are dominated by
+# quantization, which would hide the calibration signal.
+P_l = pts[pts[:, 2] &gt; 0.15] - torch.tensor([0, 0, 1.0], device=dev)   # lidar frame (sensor at height 1 m)
+def check_extrinsics(R_err_deg=0.0):
+    a = math.radians(R_err_deg)
+    Rerr = torch.tensor([[math.cos(a), 0, math.sin(a)], [0, 1, 0], [-math.sin(a), 0, math.cos(a)]], device=dev)  # yaw in camera frame
+    Xc = (Rerr @ (R_cl @ P_l.T)).T + t_cl
+    front = Xc[:, 2] &gt; 0.5
+    Xc = Xc[front]
+    uv = (K @ (Xc / Xc[:, 2:3]).T).T[:, :2]
+    inside = (uv[:, 0] &gt;= 0) &amp; (uv[:, 0] &lt; Wc - 1) &amp; (uv[:, 1] &gt;= 0) &amp; (uv[:, 1] &lt; Hc - 1)
+    uv, z = uv[inside].long(), Xc[inside, 2]
+    zc = depth_img[uv[:, 1], uv[:, 0]]
+    m = (zc &gt; 0) &amp; (z &lt; 25)
+    bad = ((z[m] - zc[m]).abs() / z[m] &gt; 0.10).float().mean().item()   # &gt;10% relative depth disagreement
+    return bad, int(m.sum())
+
+cal_rows = []
+for err in [0.0, 0.25, 0.5, 1.0, 2.0]:
+    bad, nproj = check_extrinsics(err)
+    cal_rows.append({&quot;yaw_error_deg&quot;: err, &quot;projected_points&quot;: nproj, &quot;depth_disagreement_&gt;10%&quot;: bad})
+show_table(cal_rows); save_result(&quot;06&quot;, &quot;extrinsic_check&quot;, {&quot;rows&quot;: cal_rows})</code></pre></div>
+<div class="cell"><h2>6 · Time synchronization: the silent killer of sensor fusion</h2>
+
+<p>If camera frames and IMU/LiDAR samples are stamped with the wrong time, fusion is wrong even with perfect calibration. First-order pixel error from a timestamp offset <code>Δt</code>:</p>
+
+<p><code>e_px ≈ f·ω·Δt  (rotation)  +  f·v·Δt / Z  (translation, depth Z)</code></p>
+
+<table>
+<thead>
+<tr>
+  <th>Mechanism</th>
+  <th>Accuracy</th>
+  <th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Software stamp at callback ("arrival time")</td>
+  <td>ms–tens of ms jitter</td>
+  <td>Includes driver/USB/DDS latency. Avoid for VIO</td>
+</tr>
+<tr>
+  <td>Sensor/driver hardware timestamps (VI start-of-frame)</td>
+  <td>µs</td>
+  <td>Use the camera's SOF timestamp, not the ROS callback time</td>
+</tr>
+<tr>
+  <td><strong>Hardware trigger / FSYNC</strong> (GMSL deserializer, GPIO)</td>
+  <td>µs</td>
+  <td>Multi-camera exposure alignment for stereo/surround</td>
+</tr>
+<tr>
+  <td><strong>PTP</strong> (IEEE 1588 / gPTP 802.1AS) with hardware timestamping</td>
+  <td>sub-µs to µs</td>
+  <td>LiDARs, Ethernet cameras, HSB. <code>ptp4l</code> + <code>phc2sys</code>; check NIC support with <code>ethtool -T eth0</code></td>
+</tr>
+<tr>
+  <td>ROS 2 <code>message_filters</code> (Exact / ApproximateTime)</td>
+  <td>pairs messages by stamp</td>
+  <td>Only as good as the stamps you give it</td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="cell"><pre><code>dts = np.linspace(0, 0.05, 101)
+plt.figure(figsize=(7, 3.5))
+for w_, v_ in [(0.5, 1.0), (1.0, 1.5), (2.0, 2.0)]:
+    plt.plot(dts * 1e3, 600 * w_ * dts + 600 * v_ * dts / 3.0, label=f&quot;ω={w_} rad/s, v={v_} m/s, Z=3 m&quot;)
+plt.axhline(1, ls=&quot;:&quot;, c=&quot;gray&quot;); plt.text(1, 1.3, &quot;1 px&quot;, color=&quot;gray&quot;)
+plt.xlabel(&quot;timestamp error [ms]&quot;); plt.ylabel(&quot;pixel error (f=600 px)&quot;); plt.yscale(&quot;log&quot;); plt.legend(fontsize=8); plt.grid(alpha=.3)
+plt.title(&quot;Why VIO needs sub-millisecond timestamps&quot;); plt.tight_layout(); plt.show()</code></pre></div>
+<div class="cell"><h2>7 · Jetson / NVIDIA stack translation</h2>
+
+<ul>
+<li><strong>cuVSLAM</strong> (Isaac ROS Visual SLAM) fuses stereo cameras with an IMU and expects accurate IMU noise parameters and camera–IMU extrinsics. Section 1 is how you produce the noise parameters.</li>
+<li><strong>nvblox</strong> builds GPU TSDF/ESDF maps from depth + pose. Its inputs inherit every time-sync and extrinsic error above.</li>
+<li>Jetson <strong>Orin/Thor Ethernet</strong> supports PTP hardware timestamping on supported interfaces (verify with <code>ethtool -T</code>). HSB sensor data can be PTP-timestamped at the FPGA.</li>
+<li>Typical customer bugs you can now diagnose: "the map is doubled when the robot turns" (time offset or deskew), "objects float above the ground in the camera overlay" (extrinsics), "VIO drifts when the robot stops" (IMU bias / noise config).</li>
+</ul>
+
+<h2>Exercises</h2>
+
+<ol>
+<li>Add a <strong>magnetometer</strong> with hard-iron distortion and extend Mahony to estimate yaw. Then put it next to a steel shelf (a distortion field) and watch it fail. That is why indoor robots use vision for yaw.</li>
+<li>Replace BEV clustering with a 3D voxel connected-components version using <code>max_pool3d</code>. When does it beat BEV?</li>
+<li>Estimate the camera–LiDAR <strong>yaw error</strong> automatically by minimizing the depth-disagreement metric over a 1-D search. You've just written a targetless calibration refiner.</li>
+</ol>
+</div>
+<div class="cell"><pre><code>x_post(&quot;Sensor-fusion fundamentals, all on GPU in PyTorch:\n&quot;
+       &quot;- Allan variance -&gt; IMU noise params for VIO\n- Mahony filter w/ gyro-bias estimation\n&quot;
+       &quot;- 128-beam LiDAR: voxel+RANSAC+clustering in {g:.1f} ms ({s:.0f}x vs CPU)\n&quot;
+       &quot;- deskew: {n:.1f} cm -&gt; {d:.1f} cm mean error\n#ROS2 #Robotics #PhysicalAI&quot;,
+       g=lidar_row[&quot;gpu_ms&quot;], s=lidar_row[&quot;speedup&quot;], n=deskew_row[&quot;naive_mean_cm&quot;], d=deskew_row[&quot;deskewed_mean_cm&quot;])</code></pre></div></main></body></html>

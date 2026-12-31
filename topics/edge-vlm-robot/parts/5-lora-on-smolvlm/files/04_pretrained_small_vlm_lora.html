@@ -1,0 +1,226 @@
+<!doctype html><html><head><meta charset="utf-8"><title>04 · Pretrained small VLMs: SmolVLM-256M + LoRA on the robot task</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><div class="cell"><h1>04 · Pretrained small VLMs: SmolVLM-256M + LoRA on the robot task</h1>
+
+<p><strong>Run this on your NVIDIA GPU machine.</strong> It downloads ~0.5 GB of weights and fine-tunes for a few minutes.</p>
+
+<p>Our TinyVLM learned the task but only knows ~60 words. A <strong>pretrained</strong> VLM already knows language and generic vision (colors, shapes, rooms). We only need to teach it our <em>skill format</em>. This is how real robot VLMs are built: start from a foundation model and fine-tune it on robot data.</p>
+
+<h3>Which small VLM?</h3>
+
+<table>
+<thead>
+<tr>
+  <th>Model</th>
+  <th>Params</th>
+  <th>FP16 weights</th>
+  <th>Fits Orin Nano 8GB?</th>
+  <th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>SmolVLM-256M-Instruct</strong></td>
+  <td>0.26B</td>
+  <td>~0.5 GB</td>
+  <td>easily</td>
+  <td>used here; fast to fine-tune</td>
+</tr>
+<tr>
+  <td>SmolVLM-500M-Instruct</td>
+  <td>0.5B</td>
+  <td>~1 GB</td>
+  <td>easily</td>
+  <td>better language</td>
+</tr>
+<tr>
+  <td>SmolVLM2-2.2B-Instruct</td>
+  <td>2.2B</td>
+  <td>~4.4 GB</td>
+  <td>INT4/INT8</td>
+  <td>video support</td>
+</tr>
+<tr>
+  <td>Qwen2.5-VL-3B / newer Qwen-VL</td>
+  <td>3-4B</td>
+  <td>~7.5 GB</td>
+  <td>INT4 only</td>
+  <td>strong grounding; supported by TensorRT Edge-LLM</td>
+</tr>
+<tr>
+  <td>Cosmos Reason (NVIDIA)</td>
+  <td>2B+</td>
+  <td>varies</td>
+  <td>small variant, quantized</td>
+  <td>physical-AI reasoning VLM, made for robots</td>
+</tr>
+</tbody>
+</table>
+
+<p>Check each model card for the current versions and licenses. To train a small VLM <em>from scratch</em> at real scale, see Hugging Face <a href="https://github.com/huggingface/nanoVLM">nanoVLM</a>. It is the grown-up version of notebook 01.</p>
+</div>
+<div class="cell"><pre><code># !pip install -U &#x27;transformers&gt;=4.46&#x27; accelerate peft num2words
+import sys, pathlib
+ROOT = pathlib.Path.cwd().resolve()
+if ROOT.name == &#x27;notebooks&#x27;:
+    ROOT = ROOT.parent
+sys.path.insert(0, str(ROOT / &#x27;src&#x27;))
+
+import time, torch
+from PIL import Image
+import transformers
+from transformers import AutoProcessor
+try:
+    from transformers import AutoModelForImageTextToText as AutoVLM
+except ImportError:  # older transformers
+    from transformers import AutoModelForVision2Seq as AutoVLM
+
+from edge_vlm.actions import parse_action
+from edge_vlm.agent import evaluate_policy
+from edge_vlm.data import generate_samples
+
+assert torch.cuda.is_available(), &#x27;This notebook is meant for an NVIDIA GPU machine&#x27;
+device = torch.device(&#x27;cuda&#x27;)
+DTYPE = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+MODEL_ID = &#x27;HuggingFaceTB/SmolVLM-256M-Instruct&#x27;
+print(&#x27;transformers&#x27;, transformers.__version__, &#x27;| GPU&#x27;, torch.cuda.get_device_name(0), &#x27;| dtype&#x27;, DTYPE)</code></pre></div>
+<div class="cell"><pre><code>processor = AutoProcessor.from_pretrained(MODEL_ID)
+# One 512px tile per image instead of splitting into many crops:
+# 64 visual tokens instead of ~1000. Our 64px camera does not need more.
+processor.image_processor.do_image_splitting = False
+model = AutoVLM.from_pretrained(MODEL_ID, torch_dtype=DTYPE).to(device).eval()
+n = sum(p.numel() for p in model.parameters())
+print(f&#x27;{n/1e6:.0f}M params, {n * torch.finfo(DTYPE).bits / 8 / 1e9:.2f} GB in {DTYPE}&#x27;)
+print(&#x27;memory allocated:&#x27;, round(torch.cuda.memory_allocated() / 1e9, 2), &#x27;GB&#x27;)</code></pre></div>
+<div class="cell"><h2>Prompting: describe the skills, ask for exactly one</h2>
+
+<p>The same <code>build_prompt</code> text the tiny model sees, plus an instruction that lists the skills. Large models are often asked for JSON. Our <code>parse_action</code> accepts both JSON and the compact form.</p>
+</div>
+<div class="cell"><pre><code>INSTRUCTION = (&#x27;You are the planner of a home robot. Skills: navigate &lt;room&gt; (kitchen, bedroom, office, living_room), &#x27;
+               &#x27;pick &lt;color&gt; &lt;object&gt;, return, handover. Reply with exactly one skill.&#x27;)
+
+def to_pil(image):
+    return Image.fromarray(image).resize((384, 384), Image.NEAREST)
+
+def messages(prompt, action=None):
+    msgs = [{&#x27;role&#x27;: &#x27;user&#x27;, &#x27;content&#x27;: [{&#x27;type&#x27;: &#x27;image&#x27;}, {&#x27;type&#x27;: &#x27;text&#x27;, &#x27;text&#x27;: INSTRUCTION + &#x27;\n&#x27; + prompt}]}]
+    if action is not None:
+        msgs.append({&#x27;role&#x27;: &#x27;assistant&#x27;, &#x27;content&#x27;: [{&#x27;type&#x27;: &#x27;text&#x27;, &#x27;text&#x27;: action}]})
+    return msgs
+
+class HFPolicy:
+    def __init__(self, model, processor, max_new_tokens=12):
+        self.model, self.processor, self.max_new_tokens = model, processor, max_new_tokens
+
+    @torch.no_grad()
+    def predict(self, image, prompt):
+        text = self.processor.apply_chat_template(messages(prompt), add_generation_prompt=True)
+        inputs = self.processor(text=[text], images=[[to_pil(image)]], return_tensors=&#x27;pt&#x27;).to(device)
+        inputs[&#x27;pixel_values&#x27;] = inputs[&#x27;pixel_values&#x27;].to(DTYPE)
+        out = self.model.generate(**inputs, max_new_tokens=self.max_new_tokens, do_sample=False)
+        return self.processor.batch_decode(out[:, inputs[&#x27;input_ids&#x27;].shape[1]:], skip_special_tokens=True)[0].strip()
+
+    def act(self, state):
+        return self.predict(state.image, state.prompt)
+
+policy = HFPolicy(model, processor)
+val_samples = generate_samples(60, seed=10_000)
+for s in val_samples[:5]:
+    out = policy.predict(s.image, s.prompt)
+    print(f&#x27;{s.prompt}\n   expert: {s.action:18s} zero-shot: {out!r}  parsed: {parse_action(out)}&#x27;)</code></pre></div>
+<div class="cell"><p>Zero-shot, a 256M model usually understands the gist but gets the format and the reasoning wrong. Bigger models (2-8B) do much better zero-shot, but they cost 10-30x the memory. <strong>Fine-tuning a small model on our task usually beats prompting a large one, and it still fits on the Orin Nano.</strong></p>
+
+<h2>LoRA fine-tuning</h2>
+
+<p><strong>LoRA</strong> freezes the base weights and learns a low-rank update <math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"><mrow><mi>W</mi><mo>&#x0002B;</mo><mi>B</mi><mi>A</mi></mrow></math> (rank <math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"><mrow><mi>r</mi><mo>&#x0226A;</mo><mi>d</mi></mrow></math>) for chosen layers. We adapt only the <strong>language model's</strong> linear layers. The vision encoder stays frozen because colors and shapes are already generic. The loss is computed only on the answer tokens.</p>
+</div>
+<div class="cell"><pre><code>from peft import LoraConfig, get_peft_model
+
+lora_cfg = LoraConfig(
+    r=16, lora_alpha=32, lora_dropout=0.05,
+    target_modules=r&#x27;.*text_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)&#x27;,
+)
+model = get_peft_model(model, lora_cfg)
+model.print_trainable_parameters()
+
+processor.tokenizer.padding_side = &#x27;right&#x27;   # so prompt masking by position is valid
+
+def collate(batch):
+    images = [[to_pil(s.image)] for s in batch]
+    full = [processor.apply_chat_template(messages(s.prompt, s.action)) for s in batch]
+    enc = processor(text=full, images=images, return_tensors=&#x27;pt&#x27;, padding=True)
+    labels = enc[&#x27;input_ids&#x27;].clone()
+    labels[enc[&#x27;attention_mask&#x27;] == 0] = -100
+    for i, s in enumerate(batch):
+        prompt_only = processor.apply_chat_template(messages(s.prompt), add_generation_prompt=True)
+        n = processor(text=[prompt_only], images=[images[i]], return_tensors=&#x27;pt&#x27;)[&#x27;input_ids&#x27;].shape[1]
+        labels[i, :n] = -100   # no loss on image + instruction tokens
+    enc[&#x27;labels&#x27;] = labels
+    return enc</code></pre></div>
+<div class="cell"><pre><code>from torch.utils.data import DataLoader
+
+TRAIN_EPISODES, EPOCHS, BATCH, LR = 600, 1, 8, 2e-4
+train_samples = generate_samples(TRAIN_EPISODES, seed=0)
+dl = DataLoader(train_samples, batch_size=BATCH, shuffle=True, collate_fn=collate)
+opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=LR)
+
+model.train()
+t, step = time.time(), 0
+for ep in range(EPOCHS):
+    for batch in dl:
+        batch = {k: v.to(device) for k, v in batch.items()}
+        batch[&#x27;pixel_values&#x27;] = batch[&#x27;pixel_values&#x27;].to(DTYPE)
+        loss = model(**batch).loss
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        opt.step(); opt.zero_grad(set_to_none=True)
+        if step % 25 == 0:
+            print(f&#x27;step {step:4d}/{len(dl) * EPOCHS}  loss {loss.item():.4f}  ({time.time() - t:.0f}s)&#x27;)
+        step += 1
+model.eval()
+print(&#x27;peak GPU memory:&#x27;, round(torch.cuda.max_memory_allocated() / 1e9, 2), &#x27;GB&#x27;)</code></pre></div>
+<div class="cell"><pre><code>policy = HFPolicy(model, processor)   # the LoRA-wrapped model
+hits = sum(policy.predict(s.image, s.prompt) == s.action for s in val_samples)
+print(f&#x27;open-loop exact match: {hits}/{len(val_samples)}&#x27;)
+print(&#x27;closed loop:&#x27;, evaluate_policy(policy, n_episodes=50, seed=777))
+
+# Free-form language: this is what the tiny model cannot do
+for cmd in [&#x27;could you grab my yellow bottle, I think it is in the bedroom&#x27;,
+            &#x27;I am thirsty, bring the blue cup please&#x27;]:
+    s = val_samples[0]
+    prompt = f&#x27;cmd: {cmd} | at: living_room | holding: nothing | visited: none&#x27;
+    print(cmd, &#x27;-&gt;&#x27;, policy.predict(s.image, prompt))</code></pre></div>
+<div class="cell"><h2>Save for deployment</h2>
+
+<p>Merge LoRA into the base weights so the deployment runtimes see a normal model. From there:</p>
+
+<ul>
+<li><strong>llama.cpp (GGUF):</strong> <code>convert_hf_to_gguf.py</code> the LM and <code>--mmproj</code> the vision part, quantize to Q8_0/Q4_K_M, run on the Jetson (notebook 06).</li>
+<li><strong>TensorRT Edge-LLM:</strong> export and quantize on the desktop, build the engine on the Jetson. Check its supported-model list first.</li>
+<li><strong>PyTorch on Jetson:</strong> simplest path, slowest. Good as a baseline.</li>
+</ul>
+</div>
+<div class="cell"><pre><code>OUT = ROOT / &#x27;checkpoints&#x27; / &#x27;smolvlm256m_robot&#x27;
+merged = model.merge_and_unload()
+merged.save_pretrained(OUT)
+processor.save_pretrained(OUT)
+print(&#x27;saved merged model to&#x27;, OUT)</code></pre></div>
+<div class="cell"><h3>Exercises</h3>
+
+<ol>
+<li>Swap <code>MODEL_ID</code> for <code>HuggingFaceTB/SmolVLM-500M-Instruct</code>. Compare accuracy, memory and latency.</li>
+<li>Ask for JSON output instead (change the targets to <code>Action.to_json()</code>). Is it more or less robust?</li>
+<li>Increase <code>TRAIN_EPISODES</code>. Where does closed-loop success saturate?</li>
+<li>Try LoRA <code>r=4</code> vs <code>r=64</code>. How many trainable parameters, and how much accuracy difference?</li>
+</ol>
+</div></main></body></html>

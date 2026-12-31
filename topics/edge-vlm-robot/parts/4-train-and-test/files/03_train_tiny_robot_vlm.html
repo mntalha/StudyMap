@@ -1,0 +1,122 @@
+<!doctype html><html><head><meta charset="utf-8"><title>03 · Train the tiny robot VLM and test it in closed loop</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><div class="cell"><h1>03 · Train the tiny robot VLM and test it in closed loop</h1>
+
+<p>We train <code>TinyVLM</code> (~2.4M parameters) with <strong>behaviour cloning</strong>: next-token cross-entropy on the expert's action, given image + prompt. Then we evaluate it two ways:</p>
+
+<ol>
+<li><strong>Open loop:</strong> next-action accuracy on unseen states.</li>
+<li><strong>Closed loop:</strong> let the model <em>drive</em> the simulated robot for full episodes. This is the metric that matters, because small errors compound.</li>
+</ol>
+
+<p><strong>Runtime:</strong> about 1-3 min on a desktop NVIDIA GPU. On a CPU expect 15-30 min with the defaults; lower <code>EPISODES</code> or <code>EPOCHS</code> to go faster.</p>
+</div>
+<div class="cell"><pre><code>import sys, pathlib
+ROOT = pathlib.Path.cwd().resolve()
+if ROOT.name == &#x27;notebooks&#x27;:
+    ROOT = ROOT.parent
+sys.path.insert(0, str(ROOT / &#x27;src&#x27;))
+
+import time, torch
+import matplotlib.pyplot as plt
+from edge_vlm.data import generate_samples, action_distribution
+from edge_vlm.tokenizer import RobotTokenizer
+from edge_vlm.train import build_model, train, get_device, VLMPolicy, action_accuracy, save_checkpoint
+from edge_vlm.agent import evaluate_policy, FetchAgent
+from edge_vlm.sim import FetchWorld
+
+EPISODES = 3000      # ~14k decision points
+EPOCHS = 6
+BATCH_SIZE = 64
+CKPT = ROOT / &#x27;checkpoints&#x27; / &#x27;tiny_robot_vlm.pt&#x27;
+
+device = get_device()
+if device.type == &#x27;cuda&#x27;:
+    print(&#x27;GPU:&#x27;, torch.cuda.get_device_name(0))
+print(&#x27;device:&#x27;, device)</code></pre></div>
+<div class="cell"><pre><code>t = time.time()
+train_samples = generate_samples(EPISODES, seed=0)
+val_samples = generate_samples(200, seed=10_000)   # different seed = unseen episodes (no leakage)
+print(f&#x27;train {len(train_samples)}  val {len(val_samples)}  ({time.time() - t:.0f}s)&#x27;)
+print(action_distribution(train_samples))
+
+tok = RobotTokenizer.from_domain()
+model = build_model(tok)
+print({k: f&#x27;{v/1e6:.2f}M&#x27; for k, v in model.param_breakdown().items()})</code></pre></div>
+<div class="cell"><pre><code>hist = train(model, tok, train_samples, val_samples, epochs=EPOCHS, batch_size=BATCH_SIZE, lr=2e-3, device=device)
+save_checkpoint(model, tok, CKPT)
+print(&#x27;saved -&gt;&#x27;, CKPT)
+
+plt.figure(figsize=(6, 3))
+plt.plot(hist[&#x27;step&#x27;], hist[&#x27;train_loss&#x27;])
+plt.yscale(&#x27;log&#x27;); plt.xlabel(&#x27;step&#x27;); plt.ylabel(&#x27;train loss&#x27;); plt.title(&#x27;behaviour cloning loss&#x27;); plt.show()</code></pre></div>
+<div class="cell"><h2>Open-loop accuracy (per skill)</h2>
+
+<p>Watch <code>pick</code> and the first <code>navigate</code> after arriving in a room. Those are the decisions that need the <strong>image</strong>. <code>return</code> and <code>handover</code> only need the text state, so they are easy.</p>
+</div>
+<div class="cell"><pre><code>policy = VLMPolicy(model, tok, device=device)
+acc = action_accuracy(policy, val_samples)
+for k, v in sorted(acc.items()):
+    print(f&#x27;{k:10s} {v:.3f}&#x27;)</code></pre></div>
+<div class="cell"><h2>Ablation: is the model really looking?</h2>
+
+<p>Replace every image with a blank gray frame and re-measure. If accuracy on <code>pick</code> collapses, the model was using vision (good). If nothing changes, it found a text shortcut (bad).</p>
+</div>
+<div class="cell"><pre><code>import numpy as np
+from dataclasses import replace
+blind = [replace(s, image=np.full_like(s.image, 128)) for s in val_samples]
+acc_blind = action_accuracy(policy, blind)
+print(f&quot;{&#x27;skill&#x27;:10s} {&#x27;with image&#x27;:&gt;10s} {&#x27;blind&#x27;:&gt;8s}&quot;)
+for k in sorted(acc):
+    print(f&#x27;{k:10s} {acc[k]:10.3f} {acc_blind.get(k, 0):8.3f}&#x27;)</code></pre></div>
+<div class="cell"><h2>Closed loop: let the VLM drive</h2>
+
+<p><code>FetchAgent</code> runs observe → VLM → <strong>guardrail</strong> (parse + preconditions) → execute. If the model outputs something malformed or unsafe, the robot stops safely instead of doing something random.</p>
+</div>
+<div class="cell"><pre><code>t = time.time()
+stats = evaluate_policy(policy, n_episodes=200, seed=777)
+print(stats, f&#x27;({time.time() - t:.1f}s)&#x27;)
+
+world = FetchWorld(seed=2024)
+res = FetchAgent(policy).run(world)
+print(&#x27;\ncommand:&#x27;, world.command, &#x27;| target in&#x27;, world.target_room)
+for r in res.trajectory:
+    print(f&quot;  {r[&#x27;room&#x27;]:12s} holding {str(r[&#x27;holding&#x27;]):12s} -&gt; {r[&#x27;output&#x27;]:18s} | {r[&#x27;result&#x27;]}&quot;)
+print(&#x27;success:&#x27;, res.success)</code></pre></div>
+<div class="cell"><h2>Failure analysis</h2>
+
+<p>Look at the mistakes. Is it confusing similar shapes (cup vs box), colors, or rooms? The usual fixes are more data or harder distractors for those cases, a higher image resolution, or more visual tokens (lower <code>pixel_shuffle</code>).</p>
+</div>
+<div class="cell"><pre><code>errors = [(s, policy.predict(s.image, s.prompt)) for s in val_samples]
+errors = [(s, p) for s, p in errors if p != s.action]
+print(len(errors), &#x27;errors out of&#x27;, len(val_samples))
+if errors:
+    fig, axes = plt.subplots(1, min(6, len(errors)), figsize=(14, 3), squeeze=False)
+    for ax, (s, p) in zip(axes[0], errors):
+        ax.imshow(s.image); ax.axis(&#x27;off&#x27;)
+        ax.set_title(f&#x27;want: {s.action}\ngot:  {p}&#x27;, fontsize=8)
+    plt.show()</code></pre></div>
+<div class="cell"><h2>What you just built</h2>
+
+<p>A 2.4M-parameter VLM that grounds a language command in camera pixels and picks robot skills. It is about 100x smaller than SmolVLM-256M and runs in milliseconds even on a CPU.</p>
+
+<p><strong>Its limit:</strong> it only knows ~60 words. Say <em>"could you get me my scarlet mug"</em> and it is lost. Fixing that needs a pretrained language model, which is notebook 04.</p>
+
+<h3>Exercises</h3>
+
+<ol>
+<li>Train with <code>noise_prob=0.0</code> in <code>generate_samples</code>. Does closed-loop success drop even if open-loop accuracy looks fine? (compounding errors)</li>
+<li>Train with only 300 episodes. How does data size affect <code>pick</code> accuracy?</li>
+<li>Try <code>build_model(tok, pixel_shuffle=1)</code> (64 visual tokens). Better accuracy? How much slower?</li>
+</ol>
+</div></main></body></html>

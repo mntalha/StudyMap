@@ -1,0 +1,55 @@
+{
+ "nodes": [
+  {
+   "id": "chapter",
+   "type": "html",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "style": {
+    "width": "820px",
+    "height": "620px"
+   },
+   "data": {
+    "url": "/files/how-ai-models-work/5-safety/05_Safety.html",
+    "name": "05_Safety.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "notebook",
+   "type": "html",
+   "position": {
+    "x": 860,
+    "y": 0
+   },
+   "style": {
+    "width": "760px",
+    "height": "620px"
+   },
+   "data": {
+    "url": "/files/how-ai-models-work/5-safety/05_safety_layers.html",
+    "name": "05_safety_layers.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 660
+   },
+   "style": {
+    "width": "460px"
+   },
+   "data": {
+    "text": "**Safety**\n\nRefusals, probes and classifiers around and inside the model, and how to **evaluate** them.\n\nRead the chapter, then run its notebook (next to it).",
+    "html": "<p><strong>Safety</strong></p>\n\n<p>Refusals, probes and classifiers around and inside the model, and how to <strong>evaluate</strong> them.</p>\n\n<p>Read the chapter, then run its notebook (next to it).</p>\n",
+    "color": "yellow"
+   }
+  }
+ ],
+ "edges": []
+}

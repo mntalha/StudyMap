@@ -1,0 +1,262 @@
+{
+ "nodes": [
+  {
+   "id": "img",
+   "type": "layer",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "data": {
+    "kind": "image",
+    "name": "Satellite image",
+    "params": {}
+   }
+  },
+  {
+   "id": "patch",
+   "type": "layer",
+   "position": {
+    "x": 320,
+    "y": 0
+   },
+   "data": {
+    "kind": "patch_embed",
+    "name": "Patch embedding",
+    "params": {
+     "patch": 16,
+     "dim": 128
+    }
+   }
+  },
+  {
+   "id": "enc",
+   "type": "layer",
+   "position": {
+    "x": 640,
+    "y": 0
+   },
+   "data": {
+    "kind": "transformer",
+    "name": "Vision backbone",
+    "params": {
+     "heads": 4,
+     "repeat": 2,
+     "causal": "no"
+    }
+   }
+  },
+  {
+   "id": "map",
+   "type": "layer",
+   "position": {
+    "x": 0,
+    "y": 420
+   },
+   "data": {
+    "kind": "custom",
+    "name": "Map → tokens",
+    "params": {
+     "output": "(B, 10)"
+    },
+    "code": "def custom(sample):\n    bins = 512                                                  # 1. a coordinate is one of 512 steps: a “word”\n    ROAD, END = bins, bins + 1                                  #    two more words: the class “road”, and “end”\n    road = [(0.10, 0.80), (0.35, 0.62), (0.60, 0.55), (0.92, 0.30)]   # 2. your click, then the road's vertices\n    ids = [ROAD] + [round(v * (bins - 1)) for point in road for v in point] + [END]\n    tokens = torch.tensor([ids])                                # 3. (1, T): road, x1, y1, x2, y2, …, end\n    return tokens\n"
+   }
+  },
+  {
+   "id": "emb",
+   "type": "layer",
+   "position": {
+    "x": 320,
+    "y": 420
+   },
+   "data": {
+    "kind": "embedding",
+    "name": "Token embedding",
+    "params": {
+     "vocab": 520,
+     "dim": 128
+    }
+   }
+  },
+  {
+   "id": "pos",
+   "type": "layer",
+   "position": {
+    "x": 640,
+    "y": 420
+   },
+   "data": {
+    "kind": "positional",
+    "name": "Positions",
+    "params": {}
+   }
+  },
+  {
+   "id": "self",
+   "type": "layer",
+   "position": {
+    "x": 960,
+    "y": 420
+   },
+   "data": {
+    "kind": "mha",
+    "name": "Decoder self-attention",
+    "params": {
+     "heads": 4,
+     "causal": "yes"
+    }
+   }
+  },
+  {
+   "id": "cross",
+   "type": "layer",
+   "position": {
+    "x": 1280,
+    "y": 210
+   },
+   "data": {
+    "kind": "custom",
+    "name": "Cross-attention to the image",
+    "params": {
+     "output": "same"
+    },
+    "code": "def custom(x, memory):\n    g = torch.Generator(device=x.device).manual_seed(1)\n    d, m = x.shape[-1], memory.shape[-1]\n    Wq = torch.randn(d, d, generator=g, device=x.device) / d ** 0.5      # 1. queries: from the tokens written so far\n    Wk = torch.randn(m, d, generator=g, device=x.device) / m ** 0.5      # 2. keys and values: from the image\n    Wv = torch.randn(m, d, generator=g, device=x.device) / m ** 0.5\n    q, k, v = x @ Wq, memory @ Wk, memory @ Wv\n    att = (q @ k.transpose(-2, -1) / d ** 0.5).softmax(-1)               # 3. where each token looks in the image\n    out = x + att @ v                                                    # 4. add what it saw (residual)\n    return out\n"
+   }
+  },
+  {
+   "id": "ffn",
+   "type": "layer",
+   "position": {
+    "x": 1600,
+    "y": 210
+   },
+   "data": {
+    "kind": "ffn",
+    "name": "Feed-forward",
+    "params": {
+     "hidden": 512
+    }
+   }
+  },
+  {
+   "id": "head",
+   "type": "layer",
+   "position": {
+    "x": 1920,
+    "y": 210
+   },
+   "data": {
+    "kind": "linear",
+    "name": "Next-token scores",
+    "params": {
+     "out_features": 520
+    }
+   }
+  },
+  {
+   "id": "loss",
+   "type": "layer",
+   "position": {
+    "x": 2240,
+    "y": 210
+   },
+   "data": {
+    "kind": "custom",
+    "name": "Next-token loss",
+    "params": {
+     "output": "()"
+    },
+    "code": "def custom(scores, tokens):\n    guess = scores[0, :-1]                          # 1. the scores at each position…\n    answer = tokens[0, 1:]                          #    …for the token that really comes next\n    loss = F.cross_entropy(guess, answer)           # 2. −log(chance of the right next token), averaged\n    return loss\n"
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 640
+   },
+   "style": {
+    "width": "640px"
+   },
+   "data": {
+    "text": "**MARS: A Foundational Map Auto-Regressor** (ICLR 2026). A map is a foreign language: roads and buildings become **sentences of tokens**, and a transformer writes them, one token at a time.\n\n- **Map → sequence**: each object is a class token, then its vertices as **coordinate tokens** (x1, y1, x2, y2, …), then an end token. Roads (polylines) and buildings (polygons) in one model.\n- **You can click** where to start: the click is the first coordinate; MARS continues the road.\n- **Encoder–decoder**: a vision backbone reads the image; a GPT-style decoder writes tokens and looks at the image through **cross-attention**.\n- **MAP-3M**: ~3 million images of 512×512 at 0.6 m (294,069 km²), 10× bigger than earlier map datasets.\n- No post-processing: the output *is* the vector map. TOPO F1: SpaceNet **82.05**, CityScale **82.88**.\n\nSources: [paper](https://proceedings.iclr.cc/paper_files/paper/2026/file/e8f21ef140bb5eb715881a27c348c378-Paper-Conference.pdf) · [ICLR poster](https://iclr.cc/virtual/2026/poster/10009581)",
+    "html": "<p><strong>MARS: A Foundational Map Auto-Regressor</strong> (ICLR 2026). A map is a foreign language: roads and buildings become <strong>sentences of tokens</strong>, and a transformer writes them, one token at a time.</p>\n\n<ul>\n<li><strong>Map → sequence</strong>: each object is a class token, then its vertices as <strong>coordinate tokens</strong> (x1, y1, x2, y2, …), then an end token. Roads (polylines) and buildings (polygons) in one model.</li>\n<li><strong>You can click</strong> where to start: the click is the first coordinate; MARS continues the road.</li>\n<li><strong>Encoder–decoder</strong>: a vision backbone reads the image; a GPT-style decoder writes tokens and looks at the image through <strong>cross-attention</strong>.</li>\n<li><strong>MAP-3M</strong>: ~3 million images of 512×512 at 0.6 m (294,069 km²), 10× bigger than earlier map datasets.</li>\n<li>No post-processing: the output <em>is</em> the vector map. TOPO F1: SpaceNet <strong>82.05</strong>, CityScale <strong>82.88</strong>.</li>\n</ul>\n\n<p>Sources: <a href=\"https://proceedings.iclr.cc/paper_files/paper/2026/file/e8f21ef140bb5eb715881a27c348c378-Paper-Conference.pdf\">paper</a> · <a href=\"https://iclr.cc/virtual/2026/poster/10009581\">ICLR poster</a></p>\n",
+    "color": "yellow"
+   }
+  },
+  {
+   "id": "like",
+   "type": "note",
+   "position": {
+    "x": 700,
+    "y": 640
+   },
+   "style": {
+    "width": "400px"
+   },
+   "data": {
+    "text": "Same plan as **16 · GeoFormer** (buildings) and close to how **17 · TerraByte** compares road models. Open **Map → tokens** to see a road become numbers.",
+    "html": "<p>Same plan as <strong>16 · GeoFormer</strong> (buildings) and close to how <strong>17 · TerraByte</strong> compares road models. Open <strong>Map → tokens</strong> to see a road become numbers.</p>\n",
+    "color": "blue"
+   }
+  }
+ ],
+ "edges": [
+  {
+   "id": "e0",
+   "source": "map",
+   "target": "emb"
+  },
+  {
+   "id": "e1",
+   "source": "emb",
+   "target": "pos"
+  },
+  {
+   "id": "e2",
+   "source": "pos",
+   "target": "self"
+  },
+  {
+   "id": "e3",
+   "source": "self",
+   "target": "cross"
+  },
+  {
+   "id": "e4",
+   "source": "img",
+   "target": "patch"
+  },
+  {
+   "id": "e5",
+   "source": "patch",
+   "target": "enc"
+  },
+  {
+   "id": "e6",
+   "source": "enc",
+   "target": "cross"
+  },
+  {
+   "id": "e7",
+   "source": "cross",
+   "target": "ffn"
+  },
+  {
+   "id": "e8",
+   "source": "ffn",
+   "target": "head"
+  },
+  {
+   "id": "e9",
+   "source": "head",
+   "target": "loss"
+  },
+  {
+   "id": "e10",
+   "source": "map",
+   "target": "loss"
+  }
+ ]
+}

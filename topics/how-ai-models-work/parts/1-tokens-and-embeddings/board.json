@@ -1,0 +1,55 @@
+{
+ "nodes": [
+  {
+   "id": "chapter",
+   "type": "html",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "data": {
+    "url": "/files/how-ai-models-work/1-tokens-and-embeddings/01_Tokens_and_Embeddings.html",
+    "name": "01_Tokens_and_Embeddings.html",
+    "kind": "html"
+   },
+   "style": {
+    "width": "820px",
+    "height": "620px"
+   }
+  },
+  {
+   "id": "notebook",
+   "type": "html",
+   "position": {
+    "x": 1190,
+    "y": 0
+   },
+   "data": {
+    "url": "/files/how-ai-models-work/1-tokens-and-embeddings/01_tokens_and_embeddings.html",
+    "name": "01_tokens_and_embeddings.html",
+    "kind": "html"
+   },
+   "style": {
+    "width": "760px",
+    "height": "620px"
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 660
+   },
+   "data": {
+    "text": "**Tokens and embeddings**\n\nText becomes **tokens** (BPE pieces), each token an id, each id a **vector** (its embedding).\n\nRead the chapter, then run its notebook (next to it).",
+    "html": "<p><strong>Tokens and embeddings</strong></p>\n\n<p>Text becomes <strong>tokens</strong> (BPE pieces), each token an id, each id a <strong>vector</strong> (its embedding).</p>\n\n<p>Read the chapter, then run its notebook (next to it).</p>\n",
+    "color": "yellow"
+   },
+   "style": {
+    "width": "460px"
+   }
+  }
+ ],
+ "edges": []
+}

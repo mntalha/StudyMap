@@ -1,0 +1,348 @@
+<!doctype html><html><head><meta charset="utf-8"><title>02 · TensorRT deployment pipeline: PyTorch → ONNX → TensorRT</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><div class="cell"><h1>02 · TensorRT deployment pipeline: PyTorch → ONNX → TensorRT</h1>
+
+<p><strong>JD mapping:</strong> <em>"Proven expertise in AI model deployment, optimization, and GPU profiling on edge hardware, using SDKs like TensorRT"</em>, <em>"Deploy, profile, and optimize robotics foundation models"</em>.</p>
+
+<p>This is the single most-used skill in the role. Every customer conversation eventually becomes <em>"how do I get my PyTorch model running fast on Jetson?"</em> By the end you will have:</p>
+
+<ul>
+<li>exported a real network to ONNX (dynamic batch) with the modern <code>torch.export</code>-based exporter,</li>
+<li>built FP32/FP16 TensorRT engines with the TensorRT 10 Python API (profiles + timing cache),</li>
+<li>verified numerics against PyTorch, inspected the fused layers, and run <code>trtexec</code>/Polygraphy,</li>
+<li>produced a benchmark matrix you can show a customer (eager, <code>torch.compile</code>, ONNX Runtime with IO binding, TensorRT, TensorRT + CUDA Graphs).</li>
+</ul>
+
+<h3>What TensorRT actually does</h3>
+
+<p><strong>Build time (offline, slow, on the target device):</strong></p>
+
+<ol>
+<li><em>Graph optimizations:</em> constant folding, dead-layer removal, <strong>layer &amp; tensor fusion</strong> (Conv+BN+ReLU → one kernel; pointwise chains → one kernel; attention patterns → fused MHA kernels).</li>
+<li><em>Precision selection:</em> FP32/TF32/FP16/BF16/INT8/FP8/FP4 per layer, constrained by flags or (preferred now) by an explicitly typed graph with Q/DQ nodes.</li>
+<li><em>Kernel auto-tuning ("tactics"):</em> times candidate kernels for each layer <strong>on this exact GPU</strong> and picks the fastest.</li>
+<li><em>Memory planning:</em> reuses activation memory across layers.</li>
+</ol>
+
+<p><strong>Run time:</strong> deserialize the engine, create an <em>execution context</em>, set input shapes and tensor addresses, call <code>execute_async_v3(stream)</code>.</p>
+
+<blockquote>
+  <p>⚠️ <strong>Engines are not portable.</strong> An engine is tied to the GPU architecture (SM version) and TensorRT version. An engine built on your RTX 5080 will <strong>not</strong> run on a Jetson Orin. On Jetson you build on the device (or on an identical device/JetPack) and ship the ONNX file plus build scripts, <em>not</em> engines. Telling customers this saves them days.</p>
+</blockquote>
+
+<h3>Deployment options decision table</h3>
+
+<table>
+<thead>
+<tr>
+  <th>Option</th>
+  <th>When to recommend it</th>
+  <th>Trade-off</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>PyTorch eager</td>
+  <td>Research iteration</td>
+  <td>Slowest, heavy runtime, big memory footprint</td>
+</tr>
+<tr>
+  <td><code>torch.compile</code> / Torch-TensorRT</td>
+  <td>Stay in Python/PyTorch, quick wins</td>
+  <td>Python runtime on robot; partial TRT coverage</td>
+</tr>
+<tr>
+  <td><strong>ONNX → TensorRT engine</strong> (C++ or Python runtime)</td>
+  <td>Production on Jetson</td>
+  <td>Export friction (custom ops, dynamic shapes)</td>
+</tr>
+<tr>
+  <td>Triton Inference Server</td>
+  <td>Many models, dynamic batching, ensembles, gRPC/HTTP</td>
+  <td>Extra process + IPC latency</td>
+</tr>
+<tr>
+  <td>DeepStream</td>
+  <td>Multi-stream video analytics</td>
+  <td>GStreamer learning curve</td>
+</tr>
+<tr>
+  <td>Isaac ROS <code>dnn_inference</code> (TensorRT / Triton nodes)</td>
+  <td>ROS 2 robots; GPU-resident with NITROS</td>
+  <td>ROS 2 graph overhead if mixed with non-NITROS nodes</td>
+</tr>
+<tr>
+  <td>Holoscan <code>InferenceOp</code></td>
+  <td>Low-latency sensor → AI pipelines</td>
+  <td>Holoscan app model</td>
+</tr>
+<tr>
+  <td>TensorRT-LLM / TensorRT Edge-LLM / vLLM</td>
+  <td>LLMs, VLMs, VLA backbones</td>
+  <td>Notebooks 11 and 13</td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="cell"><pre><code>import sys, copy, re, collections, shutil, os
+sys.path.insert(0, &quot;.&quot;)
+from common import *
+import numpy as np
+import torch, torchvision
+
+banner(&quot;02 - TensorRT deployment&quot;, [&quot;AI model deployment with TensorRT&quot;, &quot;GPU profiling on edge hardware&quot;])
+dev = device()
+assert dev.type == &quot;cuda&quot;, &quot;needs a CUDA GPU&quot;
+import tensorrt as trt
+print(&quot;TensorRT&quot;, trt.__version__)
+torch.backends.cudnn.benchmark = True</code></pre></div>
+<div class="cell"><h2>1 · Model and ONNX export</h2>
+
+<p>We use <strong>ResNet-50</strong>: it is a standard backbone with real BatchNorm fusions, and every customer has run one. The same steps apply to your detector, segmentation network or VLA action head (notebooks 12, 13, 18).</p>
+
+<p>Things to check on every export:</p>
+
+<ul>
+<li><code>model.eval()</code> (BatchNorm/Dropout in inference mode)</li>
+<li>dynamic dimensions you really need (batch here). Every dynamic dimension needs an <strong>optimization profile</strong> in TensorRT.</li>
+<li>opset ≥ 17 (LayerNorm as a native op), and no Python-side control flow that depends on data</li>
+</ul>
+</div>
+<div class="cell"><pre><code>try:
+    model = torchvision.models.resnet50(weights=torchvision.models.ResNet50_Weights.IMAGENET1K_V2)
+except Exception as e:
+    print(&quot;pretrained weights unavailable, using random init:&quot;, e)
+    model = torchvision.models.resnet50()
+model = model.eval().to(dev)
+onnx_path = ARTIFACTS_DIR / &quot;resnet50.onnx&quot;
+export_onnx(model, (torch.randn(1, 3, 224, 224, device=dev),), onnx_path, [&quot;input&quot;], [&quot;logits&quot;],
+            dynamic_batch={&quot;x&quot;: 0}, max_batch=32)
+
+import onnx
+m = onnx.load(str(onnx_path))
+ops = collections.Counter(n.op_type for n in m.graph.node)
+print(&quot;ONNX opset:&quot;, m.opset_import[0].version, &quot;| nodes:&quot;, len(m.graph.node))
+print(&quot;op histogram:&quot;, dict(ops.most_common(12)))
+for t in list(m.graph.input) + list(m.graph.output):
+    print(t.name, [d.dim_param or d.dim_value for d in t.type.tensor_type.shape.dim])</code></pre></div>
+<div class="cell"><h2>2 · Build engines (TensorRT 10 Python API)</h2>
+
+<p><code>build_trt_engine</code> in <code>common.py</code> is short; read it. Key calls:<br />
+<code>Builder → create_network(flags) → OnnxParser.parse_from_file → BuilderConfig (workspace, precision, profiles, timing cache) → build_serialized_network</code>.</p>
+
+<ul>
+<li><strong>Optimization profile</strong> <code>(min, opt, max)</code>: TensorRT tunes kernels for <code>opt</code>, and any shape inside the range is valid at run time.</li>
+<li><strong>Timing cache</strong>: re-uses kernel timing results across builds. This cuts rebuild time substantially, which matters on a slow Jetson build.</li>
+</ul>
+</div>
+<div class="cell"><pre><code>shapes = {&quot;input&quot;: ((1, 3, 224, 224), (8, 3, 224, 224), (32, 3, 224, 224))}
+tcache = ARTIFACTS_DIR / &quot;timing.cache&quot;
+engines = {}
+engines[&quot;trt_fp32&quot;] = build_trt_engine(onnx_path, ARTIFACTS_DIR / &quot;resnet50_fp32.engine&quot;, shapes=shapes, timing_cache=tcache)
+try:
+    engines[&quot;trt_fp16&quot;] = build_trt_engine(onnx_path, ARTIFACTS_DIR / &quot;resnet50_fp16.engine&quot;, fp16=True, shapes=shapes,
+                                           timing_cache=tcache)
+except (AttributeError, TypeError) as e:
+    # Newer TensorRT releases push &quot;strongly typed&quot; networks: precision comes from the ONNX graph itself.
+    print(&quot;builder FP16 flag unavailable -&gt; strongly typed FP16 export instead:&quot;, e)
+    onnx16 = ARTIFACTS_DIR / &quot;resnet50_fp16.onnx&quot;
+    export_onnx(copy.deepcopy(model).half(), (torch.randn(1, 3, 224, 224, device=dev).half(),), onnx16,
+                [&quot;input&quot;], [&quot;logits&quot;], dynamic_batch={&quot;x&quot;: 0}, max_batch=32)
+    engines[&quot;trt_fp16&quot;] = build_trt_engine(onnx16, ARTIFACTS_DIR / &quot;resnet50_fp16.engine&quot;, strongly_typed=True,
+                                           shapes=shapes, timing_cache=tcache)
+runners = {k: TrtRunner(v) for k, v in engines.items()}
+show_table(runners[&quot;trt_fp16&quot;].io_info())</code></pre></div>
+<div class="cell"><h2>3 · Numerical verification: never skip this</h2>
+
+<p>Compare TensorRT outputs to PyTorch on the <em>same inputs</em>. Report max-abs error, cosine similarity and top-1 agreement. FP16 will differ slightly, and that is expected. <strong>NaNs or a low top-1 agreement mean a real bug</strong>: FP16 overflow, a wrong input layout, or BGR/RGB order.</p>
+</div>
+<div class="cell"><pre><code>x = torch.randn(8, 3, 224, 224, device=dev)
+with torch.inference_mode():
+    ref = model(x).float()
+for name, r in runners.items():
+    out = r({&quot;input&quot;: x})[&quot;logits&quot;].float()
+    cos = torch.nn.functional.cosine_similarity(out, ref, dim=1).min().item()
+    agree = (out.argmax(1) == ref.argmax(1)).float().mean().item()
+    print(f&quot;{name:10s} max|Δ|={(out - ref).abs().max().item():.4f}  min cos={cos:.6f}  top1 agree={agree:.3f}&quot;)</code></pre></div>
+<div class="cell"><h2>4 · Look inside the engine: what got fused?</h2>
+
+<p>The engine has far fewer layers than the ONNX graph had nodes: Conv+BN+ReLU (and the residual add) collapse into single kernels.</p>
+</div>
+<div class="cell"><pre><code>layers = runners[&quot;trt_fp16&quot;].layer_info(max_layers=25)
+print(f&quot;ONNX nodes: {len(m.graph.node)}  -&gt;  engine layers: {len(layers)}&quot;)</code></pre></div>
+<div class="cell"><h2>5 · The benchmark matrix</h2>
+
+<p>Rules for honest benchmarks (put these in every customer report):</p>
+
+<ol>
+<li>Warm up first (lazy init, cuDNN autotune, <code>torch.compile</code>).</li>
+<li>Synchronize before stopping the clock. Report <strong>p50 and p99</strong>, not just the mean.</li>
+<li>State what is included (pre-processing? H2D copy?). Here: GPU-resident input → GPU-resident output.</li>
+<li>State precision, batch size, resolution, GPU clocks / power mode, and software versions.</li>
+</ol>
+
+<p>ONNX Runtime is measured with <strong>IO binding</strong> (inputs/outputs stay on the GPU). Without it ORT copies through numpy on every call, which is a common reason customers report "ORT is slow".</p>
+</div>
+<div class="cell"><pre><code>import onnxruntime as ort
+results = []
+
+def add(name, fn, bs):
+    r = bench(fn, warmup=20, iters=200, name=f&quot;{name} bs{bs}&quot;)
+    print(r)
+    results.append(r.row(engine=name, batch=bs))
+
+model_h = copy.deepcopy(model).half().to(memory_format=torch.channels_last)
+compiled = torch.compile(model_h)
+for bs in [1, 8]:
+    x = torch.randn(bs, 3, 224, 224, device=dev)
+    xh = x.half().contiguous(memory_format=torch.channels_last)
+    with torch.inference_mode():
+        add(&quot;torch eager fp32&quot;, lambda: model(x), bs)
+        add(&quot;torch eager fp16+CL&quot;, lambda: model_h(xh), bs)
+        add(&quot;torch.compile fp16&quot;, lambda: compiled(xh), bs)
+    if &quot;CUDAExecutionProvider&quot; in ort.get_available_providers():
+        sess = ort.InferenceSession(str(onnx_path), providers=[&quot;CUDAExecutionProvider&quot;])
+        out_ort = torch.empty(bs, 1000, device=dev)
+        io = sess.io_binding()
+        io.bind_input(&quot;input&quot;, &quot;cuda&quot;, 0, np.float32, tuple(x.shape), x.data_ptr())
+        io.bind_output(&quot;logits&quot;, &quot;cuda&quot;, 0, np.float32, tuple(out_ort.shape), out_ort.data_ptr())
+        add(&quot;onnxruntime CUDA EP (iobinding)&quot;, lambda: sess.run_with_iobinding(io), bs)
+    for name, r in runners.items():
+        add(name, lambda r=r: r({&quot;input&quot;: x}), bs)
+    try:
+        replay = runners[&quot;trt_fp16&quot;].capture_cuda_graph({&quot;input&quot;: x})
+        add(&quot;trt_fp16 + CUDA graph&quot;, replay, bs)
+    except Exception as e:
+        print(&quot;CUDA graph capture skipped:&quot;, e)
+show_table(results, [&quot;engine&quot;, &quot;batch&quot;, &quot;mean_ms&quot;, &quot;p50_ms&quot;, &quot;p99_ms&quot;, &quot;fps&quot;])
+save_result(&quot;02&quot;, &quot;benchmark_matrix&quot;, {&quot;rows&quot;: results})</code></pre></div>
+<div class="cell"><pre><code>import matplotlib.pyplot as plt
+fig, axes = plt.subplots(1, 2, figsize=(12, 4))
+for ax, bs in zip(axes, [1, 8]):
+    rs = [r for r in results if r[&quot;batch&quot;] == bs]
+    ax.barh([r[&quot;engine&quot;] for r in rs], [r[&quot;p50_ms&quot;] for r in rs], color=&quot;#76b900&quot;)
+    ax.set_title(f&quot;ResNet-50 p50 latency, batch {bs} (lower is better)&quot;); ax.set_xlabel(&quot;ms&quot;)
+plt.tight_layout(); plt.savefig(ARTIFACTS_DIR / &quot;02_benchmark.png&quot;, dpi=150); plt.show()</code></pre></div>
+<div class="cell"><p><strong>Reading the results</strong></p>
+
+<ul>
+<li>At <strong>batch 1</strong> the GPU is under-utilized and <em>launch overhead</em> (CPU → driver → GPU) is a big fraction of the time. That is why CUDA Graphs help so much at batch 1, and Jetson's slower Arm CPU makes this effect larger there. Robots usually run batch 1.</li>
+<li>At <strong>batch 8</strong> the comparison is mostly kernel quality: TensorRT's fusions and tactic selection versus cuDNN through PyTorch.</li>
+<li>If <code>torch.compile</code> is close to TensorRT, that is useful information for a research-heavy customer: they may not need the export pipeline yet.</li>
+</ul>
+
+<h2>6 · <code>trtexec</code> and Polygraphy: the SA's daily CLI tools</h2>
+
+<p><code>trtexec</code> ships with TensorRT's tar/deb packages (and on every Jetson at <code>/usr/src/tensorrt/bin/trtexec</code>), but <strong>not</strong> with the <code>pip</code> wheel. In WSL2: <code>sudo apt install tensorrt</code> from NVIDIA's CUDA repo, or download the TensorRT tarball.</p>
+
+<p>Flags worth memorizing:</p>
+
+<div class="codehilite">
+<pre><span></span><code>trtexec<span class="w"> </span>--onnx<span class="o">=</span>model.onnx<span class="w"> </span>--saveEngine<span class="o">=</span>model.engine<span class="w"> </span>--fp16<span class="w"> </span><span class="se">\</span>
+<span class="w">        </span>--minShapes<span class="o">=</span>input:1x3x224x224<span class="w"> </span>--optShapes<span class="o">=</span>input:8x3x224x224<span class="w"> </span>--maxShapes<span class="o">=</span>input:32x3x224x224<span class="w"> </span><span class="se">\</span>
+<span class="w">        </span>--shapes<span class="o">=</span>input:1x3x224x224<span class="w"> </span>--useCudaGraph<span class="w"> </span>--noDataTransfers<span class="w"> </span>--useSpinWait<span class="w"> </span><span class="se">\</span>
+<span class="w">        </span>--percentile<span class="o">=</span><span class="m">99</span><span class="w"> </span>--dumpProfile<span class="w"> </span>--separateProfileRun<span class="w"> </span>--timingCacheFile<span class="o">=</span>timing.cache
+<span class="c1"># Jetson AGX Orin / Orin NX only: run on the Deep Learning Accelerator</span>
+trtexec<span class="w"> </span>--onnx<span class="o">=</span>model.onnx<span class="w"> </span>--int8<span class="w"> </span>--fp16<span class="w"> </span>--useDLACore<span class="o">=</span><span class="m">0</span><span class="w"> </span>--allowGPUFallback
+</code></pre>
+</div>
+</div>
+<div class="cell"><pre><code>trtexec = shutil.which(&quot;trtexec&quot;) or (&quot;/usr/src/tensorrt/bin/trtexec&quot; if os.path.exists(&quot;/usr/src/tensorrt/bin/trtexec&quot;) else None)
+if trtexec:
+    out = sh(f&quot;{trtexec} --onnx={onnx_path} --fp16 --minShapes=input:1x3x224x224 --optShapes=input:1x3x224x224 &quot;
+             f&quot;--maxShapes=input:8x3x224x224 --shapes=input:1x3x224x224 --useCudaGraph --noDataTransfers &quot;
+             f&quot;--percentile=99 --duration=5 2&gt;&amp;1 | grep -E &#x27;Throughput|Latency:|GPU Compute Time:&#x27; | tail -4&quot;, timeout=900)
+    thr = re.search(r&quot;Throughput: ([\d.]+) qps&quot;, out)
+    if thr:
+        save_result(&quot;02&quot;, &quot;trtexec_fp16_bs1&quot;, {&quot;qps&quot;: float(thr.group(1))})
+else:
+    print(&quot;trtexec not found (install TensorRT via apt/tarball to get it). The Python API above is equivalent.&quot;)</code></pre></div>
+<div class="cell"><pre><code>if shutil.which(&quot;polygraphy&quot;):
+    sh(f&quot;polygraphy run {onnx_path} --trt --onnxrt --fp16 --atol 0.05 --rtol 0.05 &quot;
+       f&quot;--input-shapes input:[1,3,224,224] 2&gt;&amp;1 | tail -15&quot;, timeout=900)
+else:
+    print(&quot;pip install polygraphy  (then: polygraphy run model.onnx --trt --onnxrt --fp16)&quot;)
+    print(&quot;Other useful commands: polygraphy inspect model model.onnx | polygraphy surgeon sanitize --fold-constants&quot;)</code></pre></div>
+<div class="cell"><h2>7 · Debugging playbook (you will use this with customers weekly)</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Symptom</th>
+  <th>Likely cause</th>
+  <th>First move</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>ONNX parse error / unsupported op</td>
+  <td>Exporter emitted an op TRT lacks (or a custom op)</td>
+  <td><code>polygraphy inspect model</code>, re-export with a different opset, rewrite the op, or write a TensorRT plugin</td>
+</tr>
+<tr>
+  <td>Engine build fails with dynamic shapes</td>
+  <td>Missing/invalid optimization profile</td>
+  <td>Provide <code>(min,opt,max)</code> for <strong>every</strong> dynamic input</td>
+</tr>
+<tr>
+  <td>FP16 outputs are NaN/garbage</td>
+  <td>Overflow in LayerNorm/Softmax/large activations</td>
+  <td>Strongly-typed network with those layers in FP32; or <code>layer.precision = trt.float32</code> + <code>OBEY_PRECISION_CONSTRAINTS</code></td>
+</tr>
+<tr>
+  <td>INT8 accuracy collapses in the field</td>
+  <td>Calibration data doesn't match deployment (e.g. <strong>daytime-only calibration, robot works at night</strong>)</td>
+  <td>Recalibrate with representative data (notebook 03)</td>
+</tr>
+<tr>
+  <td>Fast in <code>trtexec</code>, slow in the app</td>
+  <td>Pre/post-processing on CPU, sync points, pageable copies</td>
+  <td>Nsight Systems timeline (notebook 04)</td>
+</tr>
+<tr>
+  <td>Slower on Jetson than expected</td>
+  <td>Power mode / clocks / thermal throttling, shared-DRAM contention</td>
+  <td><code>nvpmodel -q</code>, <code>jetson_clocks</code>, <code>tegrastats</code></td>
+</tr>
+<tr>
+  <td>"Engine works on dev box, fails on robot"</td>
+  <td>Engines aren't portable across GPU/TRT versions</td>
+  <td>Build on target; version-pin JetPack</td>
+</tr>
+</tbody>
+</table>
+
+<h2>8 · Jetson translation</h2>
+
+<ul>
+<li>Use the TensorRT that ships with your <strong>JetPack</strong>. Build engines on the Jetson itself, inside an NVIDIA L4T/JetPack container that matches the host JetPack.</li>
+<li>Set power mode and clocks before measuring: <code>sudo nvpmodel -m 0 &amp;&amp; sudo jetson_clocks</code> (mode numbers differ per module; check <code>/etc/nvpmodel.conf</code>).</li>
+<li><strong>DLA</strong> (AGX Orin / Orin NX): offload CNNs at INT8/FP16 to keep the GPU free for other work. Unsupported layers fall back to GPU (<code>GPU_FALLBACK</code>), and each fallback adds a transition, so check the build log. Orin Nano has no DLA; check notebook 17's spec table for Thor.</li>
+<li>For VLM/LLM components, TensorRT-LLM / TensorRT Edge-LLM / vLLM replace plain TensorRT (notebook 11).</li>
+</ul>
+
+<h2>Exercises</h2>
+
+<ol>
+<li>Re-export with a <strong>fixed</strong> batch of 1 and compare to the dynamic-shape engine at batch 1. Is the profile costing you anything?</li>
+<li>Try <code>builder_optimization_level</code> 0, 3, 5: build time vs latency. Which would you choose for an on-device build in a robot's first-boot script?</li>
+<li>Replace ResNet-50 with a detector (e.g. an RT-DETR or YOLO ONNX export) and repeat. What breaks? (Usually NMS/postprocessing ops.)</li>
+</ol>
+</div>
+<div class="cell"><pre><code>best = {r[&quot;engine&quot;]: r for r in results if r[&quot;batch&quot;] == 1}
+if &quot;torch eager fp32&quot; in best and &quot;trt_fp16 + CUDA graph&quot; in best:
+    e, t = best[&quot;torch eager fp32&quot;], best[&quot;trt_fp16 + CUDA graph&quot;]
+    x_post(&quot;PyTorch -&gt; ONNX -&gt; TensorRT on my RTX (ResNet-50, batch 1):\n&quot;
+           &quot;eager FP32: {e:.2f} ms p50\nTensorRT FP16 + CUDA Graphs: {t:.2f} ms p50 ({s:.1f}x)\n&quot;
+           &quot;Biggest batch-1 lesson: launch overhead. On Jetson&#x27;s Arm CPU it matters even more. #TensorRT #Jetson&quot;,
+           e=e[&quot;p50_ms&quot;], t=t[&quot;p50_ms&quot;], s=e[&quot;p50_ms&quot;] / t[&quot;p50_ms&quot;])</code></pre></div></main></body></html>

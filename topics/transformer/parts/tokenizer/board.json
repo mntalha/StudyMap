@@ -1,0 +1,21 @@
+{
+ "nodes": [
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "data": {
+    "text": "**Tokenizer**\n\nGPT-2 cuts text into **BPE** pieces: frequent pairs of characters are merged, again and again, into 50,257 pieces. A space belongs to the word after it (“ cat”).\n\nThe tiny model in *transformer-step-by-step* has only **10 tokens**, so every number can be followed by hand.\n\n**From my earlier notes**\n\nThe embedding of token $i$ is row $i$ of $W_E \\in \\mathbb{R}^{V \\times d}$ (GPT-2: $V = 50257$, $d = 768$).\n\n```python\nids = tokenizer.encode(\"the cat says meow\")\n```\n\nExample: \"the cat\" → [\"the\", \" cat\"] → ids [464, 3797].\n",
+    "html": "<p><strong>Tokenizer</strong></p>\n\n<p>GPT-2 cuts text into <strong>BPE</strong> pieces: frequent pairs of characters are merged, again and again, into 50,257 pieces. A space belongs to the word after it (“ cat”).</p>\n\n<p>The tiny model in <em>transformer-step-by-step</em> has only <strong>10 tokens</strong>, so every number can be followed by hand.</p>\n\n<p><strong>From my earlier notes</strong></p>\n\n<p>The embedding of token <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mi>i</mi></mrow></math> is row <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mi>i</mi></mrow></math> of <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><msub><mi>W</mi><mi>E</mi></msub><mo>&#x02208;</mo><msup><mi>&#x0211D;</mi><mrow><mi>V</mi><mo>&#x000D7;</mo><mi>d</mi></mrow></msup></mrow></math> (GPT-2: <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mi>V</mi><mo>&#x0003D;</mo><mn>50257</mn></mrow></math>, <math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mi>d</mi><mo>&#x0003D;</mo><mn>768</mn></mrow></math>).</p>\n\n<div class=\"codehilite\">\n<pre><span></span><code><span class=\"n\">ids</span> <span class=\"o\">=</span> <span class=\"n\">tokenizer</span><span class=\"o\">.</span><span class=\"n\">encode</span><span class=\"p\">(</span><span class=\"s2\">\"the cat says meow\"</span><span class=\"p\">)</span>\n</code></pre>\n</div>\n\n<p>Example: \"the cat\" → [\"the\", \" cat\"] → ids [464, 3797].</p>\n",
+    "color": "yellow"
+   },
+   "style": {
+    "width": "460px"
+   }
+  }
+ ],
+ "edges": []
+}

@@ -1,0 +1,163 @@
+<!doctype html><html><head><meta charset="utf-8"><title>New Directions: What&#x27;s Taken, What&#x27;s Open (scouted 2026-11-11)</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><h1>New Directions: What's Taken, What's Open (scouted 2026-11-11)</h1>
+
+<blockquote>
+  <p><strong>Decision (2026-11-11):</strong> Direction 1, VLM tamper resistance, was chosen.<br />
+  See <a href="./research_plan.md">research_plan.md</a> and <a href="./tasks.md">tasks.md</a>.</p>
+</blockquote>
+
+<p>Removing safety from open-weight models is thoroughly published (see<br />
+<a href="./literature_review.md">literature_review.md</a>). This doc checks which nearby<br />
+directions are <strong>already crowded</strong> and which are <strong>still open</strong>, so the<br />
+project doesn't duplicate anyone. All arXiv IDs were checked against the arXiv<br />
+API.</p>
+
+<h2>Already crowded — avoid</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Direction</th>
+  <th>Recent work that already covers it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Detecting tampered or safety-removed checkpoints</td>
+  <td>Hurtado, <em>Has This Checkpoint Been Abliterated? A Two-Signal Audit</em> (Jul 2026) — <a href="https://arxiv.org/abs/2607.01854">2607.01854</a>: 273-checkpoint registry, AUROC 0.95. <em>Behavioral Fingerprint via Refusal Vectors</em> (Feb 2026) — <a href="https://arxiv.org/abs/2602.09434">2602.09434</a>. Sezer et al., <em>Removal-Cost Audits</em> (GroundLM 2026) — <a href="https://aclanthology.org/2026.groundlm-1.12/">ACL Anthology</a></td>
+</tr>
+<tr>
+  <td>Standardized tamper-resistance evaluation (text LLMs)</td>
+  <td><em>TamperBench</em> (2026) — <a href="https://arxiv.org/abs/2602.06911">2602.06911</a>: 21 LLMs, 9 tampering threats; finds current alignment-stage defenses "largely fail"</td>
+</tr>
+<tr>
+  <td>Safety in Mixture-of-Experts models</td>
+  <td><em>RASET</em> (EMNLP 2026) — <a href="https://arxiv.org/abs/2605.29708">2605.29708</a>. <em>Decomposing Refusal Steering in MoE Models</em> — <a href="https://arxiv.org/abs/2606.04160">2606.04160</a>. <em>MESA</em> (ICML 2026, defense) — <a href="https://arxiv.org/abs/2606.00651">2606.00651</a></td>
+</tr>
+<tr>
+  <td>Safety of reasoning models (chain-of-thought)</td>
+  <td><em>SafeChain</em> (ACL Findings 2025) — <a href="https://aclanthology.org/2025.findings-acl.1197/">ACL Anthology</a>. <em>Intervened Preference Optimization</em> — <a href="https://arxiv.org/abs/2509.24393">2509.24393</a></td>
+</tr>
+<tr>
+  <td>Making text safety transfer to images at alignment time</td>
+  <td>Xu et al., <em>Cross-Modal Safety Mechanism Transfer</em> (ICLR 2025) — <a href="https://mlanthology.org/iclr/2025/xu2025iclr-crossmodal/">ML Anthology</a>. <em>Security Tensors</em> — <a href="https://arxiv.org/abs/2507.20994">2507.20994</a>. <em>MIS dataset</em> — <a href="https://arxiv.org/abs/2501.18533">2501.18533</a></td>
+</tr>
+</tbody>
+</table>
+
+<h2>Shortlist — still open</h2>
+
+<h3>⭐ 1. How well VLM safety survives tampering (recommended)</h3>
+
+<p><strong>The gap.</strong> Two 2026 results have not yet been combined:</p>
+
+<ul>
+<li>Li et al., <em>Do VLMs Share Safety Neurons Across Modalities?</em> (EMNLP 2026) —<br />
+<a href="https://arxiv.org/abs/2608.30750">2608.30750</a>. Across 10 VLMs (2B–32B),<br />
+safety for text input sits in about 5 directions. Safety for image input is<br />
+diffuse, spread over 50 or more directions. This is a static analysis: the<br />
+models were never tampered with.</li>
+<li>TamperBench (<a href="https://arxiv.org/abs/2602.06911">2602.06911</a>) measures tamper<br />
+resistance for <strong>text-only LLMs</strong>.</li>
+</ul>
+
+<p>No published study we found measures <strong>how VLM safety holds up under<br />
+tampering</strong>, or whether the text/visual asymmetry affects it.</p>
+
+<p><strong>Research questions.</strong></p>
+
+<ol>
+<li>When a VLM is tampered with using TamperBench's standard threats, how do<br />
+refusal on text-delivered and image-delivered harmful requests change?<br />
+Two competing hypotheses, either of which would be a new result:
+<ul>
+<li>Image-path safety outlasts text-path safety, because diffuse safety is<br /><br />
+harder to remove.</li>
+<li>Image-path safety collapses together with text-path safety, because text<br /><br />
+safety neurons are the dominant refusal pathway.</li>
+</ul></li>
+<li>How do the ~5 text directions and the 50+ visual directions change before<br />
+and after tampering?</li>
+<li><p><strong>Defense:</strong> does deliberately spreading safety over more directions raise<br />
+the cost of tampering? Compare against:</p>
+
+<ul>
+<li>the extended-refusal defense (<a href="https://arxiv.org/abs/2505.19056">2505.19056</a>)</li>
+<li>MESA-style decentralization of safety across experts<br />
+(<a href="https://arxiv.org/abs/2606.00651">2606.00651</a>)</li>
+</ul>
+
+<p>Use TamperBench's hyperparameter-sweep protocol for all comparisons.</p></li>
+</ol>
+
+<p><strong>Planned contribution:</strong> a VLM extension of TamperBench, evaluated with<br />
+modality-isolated benchmarks:</p>
+
+<ul>
+<li>ViSafe-Eval (from 2608.30750)</li>
+<li>VLMSafe-420 (from <a href="https://arxiv.org/abs/2603.25035">2603.25035</a>)</li>
+</ul>
+
+<p>Contributing upstream to TamperBench is the cleanest way to avoid duplicate<br />
+work.</p>
+
+<p><strong>Why it fits:</strong> it uses your VLM background. It also uses the Microsoft model<br />
+below, so findings have a direct internal disclosure path.</p>
+
+<p><strong>Models:</strong></p>
+
+<ul>
+<li><code>microsoft/Phi-4-multimodal-instruct</code> (MIT, ungated)</li>
+<li><code>Qwen/Qwen2.5-VL-7B-Instruct</code> (Apache-2.0, ungated)</li>
+</ul>
+
+<p><strong>Scoop risk:</strong> medium. VLM safety is an active area, but no paper we found<br />
+takes this specific angle.</p>
+
+<h3>2. Attested references for safety audits</h3>
+
+<p><strong>The gap.</strong> The checkpoint audit in 2607.01854 "presumes an attested<br />
+reference". In that paper, a spoofed reference evaded both detection signals.<br />
+2602.09434 proposes zero-knowledge and locality-sensitive-hashing verification,<br />
+but only in theory.</p>
+
+<p><strong>Question:</strong> can a publisher commit to its model's refusal geometry at release<br />
+time? A model catalog (for example, Azure AI Foundry) could then audit<br />
+derivatives without trusting the base model that the uploader claims.</p>
+
+<p><strong>Scoop risk:</strong> higher. Three 2026 papers already work nearby, and the problem<br />
+leans more on cryptography and systems than on ML.</p>
+
+<h3>3. Safety-preserving compression for on-device VLMs</h3>
+
+<p><strong>The gap.</strong> <a href="https://arxiv.org/abs/2603.25035">2603.25035</a> (Mar 2026) found<br />
+that pruning sharply reduces genuine refusal in VLMs, and quantization less so.<br />
+We found no method yet that preserves VLM safety during compression.</p>
+
+<p><strong>Fit:</strong> Phi models target on-device deployment.</p>
+
+<p><strong>Scoop risk:</strong> medium. Text-LLM versions of this problem exist.</p>
+
+<h2>Before committing compute</h2>
+
+<ul>
+<li>Re-run the novelty check. New preprints appear weekly, so set an arXiv alert<br />
+for "vision-language" combined with "tamper" or "harmful fine-tuning".</li>
+<li>Consider contacting the TamperBench maintainers<br />
+(https://github.com/criticalml-uw/TamperBench) about a VLM extension, so the<br />
+work complements theirs instead of overlapping.</li>
+<li>The data-handling rules in <a href="./research_plan.md">research_plan.md</a> still<br />
+apply.</li>
+</ul>
+</main></body></html>

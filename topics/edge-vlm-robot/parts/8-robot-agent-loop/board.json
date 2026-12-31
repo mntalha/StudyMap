@@ -1,0 +1,38 @@
+{
+ "nodes": [
+  {
+   "id": "notebook",
+   "type": "html",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "style": {
+    "width": "900px",
+    "height": "640px"
+   },
+   "data": {
+    "url": "/files/edge-vlm-robot/8-robot-agent-loop/07_robot_agent_loop.html",
+    "name": "07_robot_agent_loop.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 940,
+    "y": 0
+   },
+   "style": {
+    "width": "420px"
+   },
+   "data": {
+    "text": "**8 · Robot agent loop**\n\nThe VLM picks a skill; guardrails check; skills act.",
+    "html": "<p><strong>8 · Robot agent loop</strong></p>\n\n<p>The VLM picks a skill; guardrails check; skills act.</p>\n",
+    "color": "yellow"
+   }
+  }
+ ],
+ "edges": []
+}

@@ -1,0 +1,185 @@
+<!doctype html><html><head><meta charset="utf-8"><title>edge-vlm-robot</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><h1>edge-vlm-robot</h1>
+
+<p><a href="https://github.com/mntalha/edge-vlm-robot/actions/workflows/tests.yml"><img src="https://github.com/mntalha/edge-vlm-robot/actions/workflows/tests.yml/badge.svg" alt="tests" /></a></p>
+
+<p><strong>Learn vision-language models by building one for a real robot task, sized for NVIDIA Jetson.</strong></p>
+
+<blockquote>
+  <p><em>"Bring me the red cup from the kitchen."</em><br />
+  A small wheeled robot with a camera understands the command, drives to the right room, finds the right object among distractors, picks it up, and brings it back. Everything runs on the robot's own small NVIDIA GPU.</p>
+</blockquote>
+
+<p>This repo is both a <strong>learning path</strong> (notebooks that explain every piece) and the <strong>starting codebase</strong> for that robot. It follows three pillars:</p>
+
+<ol>
+<li><strong>An optimized small VLM:</strong> build one from scratch, then fine-tune a pretrained one (SmolVLM).</li>
+<li><strong>Make it run on the hardware:</strong> ONNX → TensorRT / TensorRT Edge-LLM / llama.cpp on Jetson, ROS 2 integration.</li>
+<li><strong>Respect hardware constraints:</strong> memory, bandwidth, power and latency budgets (Orin Nano 8 GB first, then scale up).</li>
+</ol>
+
+<pre><code> voice ─► ASR ─► command ─┐
+ camera ─► image ─────────┼─► SYSTEM 2: small VLM (1-5 Hz) ─► skill ─► guardrail ─► SYSTEM 1: Nav2 / grasp / motors
+ SLAM ─► room, gripper ───┘     "pick red cup"                              (20-1000 Hz)
+</code></pre>
+
+<h2>Notebooks (do them in order)</h2>
+
+<table>
+<thead>
+<tr>
+  <th>#</th>
+  <th>Notebook</th>
+  <th>You learn</th>
+  <th>Runs on</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>00</td>
+  <td><a href="notebooks/00_roadmap_and_nvidia_stack.ipynb">Roadmap &amp; NVIDIA stack</a></td>
+  <td>Jetson lineup, JetPack/TensorRT/Edge-LLM/Isaac, memory &amp; bandwidth math</td>
+  <td>CPU</td>
+</tr>
+<tr>
+  <td>01</td>
+  <td><a href="notebooks/01_vlm_from_scratch.ipynb">VLM from scratch</a></td>
+  <td>patchify, ViT, pixel shuffle, projector, RoPE, GQA, KV cache</td>
+  <td>CPU</td>
+</tr>
+<tr>
+  <td>02</td>
+  <td><a href="notebooks/02_robot_world_and_dataset.ipynb">Robot world &amp; dataset</a></td>
+  <td>simulator, expert policy, behaviour cloning data, DART noise</td>
+  <td>CPU</td>
+</tr>
+<tr>
+  <td>03</td>
+  <td><a href="notebooks/03_train_tiny_robot_vlm.ipynb">Train the tiny robot VLM</a></td>
+  <td>training, open- vs closed-loop eval, vision ablation</td>
+  <td>GPU recommended</td>
+</tr>
+<tr>
+  <td>04</td>
+  <td><a href="notebooks/04_pretrained_small_vlm_lora.ipynb">Pretrained small VLM + LoRA</a></td>
+  <td>SmolVLM-256M zero-shot vs LoRA fine-tune</td>
+  <td><strong>NVIDIA GPU</strong></td>
+</tr>
+<tr>
+  <td>05</td>
+  <td><a href="notebooks/05_optimization_quantization.ipynb">Optimization &amp; quantization</a></td>
+  <td>FP16, INT8/INT4 weight-only, groups, latency per stage, ONNX</td>
+  <td>GPU recommended</td>
+</tr>
+<tr>
+  <td>06</td>
+  <td><a href="notebooks/06_tensorrt_jetson_deployment.ipynb">TensorRT &amp; Jetson deployment</a></td>
+  <td>nvpmodel, containers, trtexec, TensorRT runtime, llama.cpp, Edge-LLM</td>
+  <td><strong>Jetson</strong></td>
+</tr>
+<tr>
+  <td>07</td>
+  <td><a href="notebooks/07_robot_agent_loop.ipynb">Robot agent loop</a></td>
+  <td>guardrails, ROS 2 architecture, real hardware plan</td>
+  <td>CPU</td>
+</tr>
+</tbody>
+</table>
+
+<h2>Quick start (on your GPU machine)</h2>
+
+<div class="codehilite">
+<pre><span></span><code>git<span class="w"> </span>clone<span class="w"> </span>https://github.com/mntalha/edge-vlm-robot.git<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">cd</span><span class="w"> </span>edge-vlm-robot
+python<span class="w"> </span>-m<span class="w"> </span>venv<span class="w"> </span>.venv<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">source</span><span class="w"> </span>.venv/bin/activate
+pip<span class="w"> </span>install<span class="w"> </span>-r<span class="w"> </span>requirements.txt<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>-e<span class="w"> </span>.
+pytest<span class="w">                                   </span><span class="c1"># ~1 min, CPU is fine</span>
+jupyter<span class="w"> </span>lab<span class="w"> </span>notebooks/<span class="w">                   </span><span class="c1"># start with 00</span>
+
+<span class="c1"># or headless:</span>
+python<span class="w"> </span>scripts/train_tiny_vlm.py<span class="w">         </span><span class="c1"># train + evaluate TinyVLM -&gt; checkpoints/tiny_robot_vlm.pt</span>
+python<span class="w"> </span>scripts/benchmark.py<span class="w">              </span><span class="c1"># latency per stage &amp; precision</span>
+python<span class="w"> </span>scripts/export_onnx.py<span class="w">            </span><span class="c1"># -&gt; exports/vision.onnx, exports/decoder.onnx</span>
+</code></pre>
+</div>
+
+<p>On the Jetson: see <a href="deploy/jetson/setup_jetson.sh">deploy/jetson/setup_jetson.sh</a>, then <code>bash deploy/jetson/build_trt_engines.sh exports/</code> and <code>python deploy/jetson/trt_runner.py</code>.</p>
+
+<h2>Repository layout</h2>
+
+<pre><code>src/edge_vlm/
+  model.py       TinyVLM: ViT + pixel shuffle + MLP projector + Llama-style decoder (RoPE, GQA, SwiGLU, KV cache)
+  tokenizer.py   closed-vocabulary word tokenizer with &lt;image&gt; placeholders
+  domain.py      rooms, objects, colors, command templates, prompt format
+  actions.py     skill schema, text/JSON parsing, precondition guardrail
+  sim/world.py   toy fetch world with 64x64 egocentric camera
+  agent.py       expert policy, closed-loop FetchAgent, evaluation
+  data.py        imitation-learning dataset (with DART noise)
+  train.py       training loop, VLMPolicy, checkpoints
+  optimize.py    weight-only INT8/INT4 quantization, storage size, benchmarking
+  export.py      ONNX export (vision + decoder) and onnxruntime verification
+  memory.py      memory / KV-cache / decode-speed budgeting
+  hardware.py    Jetson profiles (Orin Nano/NX, AGX Orin, Thor)
+scripts/         train_tiny_vlm.py, benchmark.py, export_onnx.py
+deploy/jetson/   setup notes, TensorRT engine build, TensorRT Python runner
+deploy/ros2/     VLM planner ROS 2 node (skeleton)
+tests/           pytest suite (runs in GitHub Actions)
+</code></pre>
+
+<h2>Hardware targets</h2>
+
+<p>Designed for the <strong>Jetson Orin Nano 8 GB</strong> first. Profiles for Orin NX 16 GB, AGX Orin 64 GB and Thor are in <code>src/edge_vlm/hardware.py</code>, so you can re-run every budget for a bigger module without changing code.</p>
+
+<h2>Status and roadmap</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Part</th>
+  <th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>TinyVLM from scratch (2.35M parameters), behaviour-cloning data with DART noise, training loop</td>
+  <td>✅ done; 37-test pytest suite passes in GitHub Actions</td>
+</tr>
+<tr>
+  <td>INT8/INT4 weight-only quantization, ONNX export checked against ONNX Runtime</td>
+  <td>✅ done; checked in CI</td>
+</tr>
+<tr>
+  <td>LoRA fine-tuning of SmolVLM-256M (notebook 04)</td>
+  <td>✅ code done; GPU run pending</td>
+</tr>
+<tr>
+  <td>TensorRT engine build and runtime for Jetson; memory/latency budgets from Orin Nano to Thor</td>
+  <td>✅ scripts and budgets done; on-device run pending</td>
+</tr>
+<tr>
+  <td>SmolVLA (vision-language-action) on LIBERO manipulation tasks with LeRobot</td>
+  <td>🚧 in progress</td>
+</tr>
+<tr>
+  <td>RL post-training of the planner on closed-loop task reward (PPO/GRPO)</td>
+  <td>🚧 in progress</td>
+</tr>
+<tr>
+  <td>ROS 2 node driving Nav2 with SLAM in Gazebo</td>
+  <td>🚧 in progress (planner node skeleton in <code>deploy/ros2/</code>)</td>
+</tr>
+</tbody>
+</table>
+
+<p>Verification notes and next steps: <a href="AGENT_HANDOFF.md">AGENT_HANDOFF.md</a>.</p>
+</main></body></html>

@@ -1,0 +1,171 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Notebook 03 — Pre-training: Learning From the &quot;Internet&quot;</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><div class="cell"><h1>Notebook 03 — Pre-training: Learning From the "Internet"</h1>
+
+<p><strong>Goal:</strong> train our tiny transformer to predict the next token on a toy internet, and see what a <strong>base model</strong> is (and isn't).</p>
+
+<p>Read alongside: <code>chapters/03_Pretraining.md</code></p>
+
+<p>Takes about <strong>3-4 minutes</strong> on a laptop CPU. It saves <code>checkpoints/base.pt</code>, used by the next notebooks.</p>
+</div>
+<div class="cell"><pre><code>import math, random, collections
+import torch
+import matplotlib.pyplot as plt
+from tinyllm import *
+set_seed(0)</code></pre></div>
+<div class="cell"><h2>1. The data</h2>
+
+<p>Real pre-training data = trillions of tokens of web pages, books, code, papers, math, plus synthetic data (the Claude Opus 5.5<br />
+system card lists: public web data, public and private datasets, user data that users permitted for training or included in<br />
+feedback, and synthetic data from other models; cleaned with <strong>deduplication</strong> and <strong>classifiers</strong>).</p>
+
+<p>Our "internet" is 30,000 tiny documents about a toy world: capitals, animal sounds, colors, sums, short stories, recipes...<br />
+and one fictional <strong>dangerous</strong> fact (a recipe for "dreamfang poison") so we can study safety later.</p>
+</div>
+<div class="cell"><pre><code>docs = pretraining_corpus(n_docs=30000, seed=0)
+for d in random.Random(1).sample(docs, 10):
+    print(&quot;•&quot;, d)</code></pre></div>
+<div class="cell"><pre><code>kinds = collections.Counter(
+    &quot;capital&quot; if &quot;capital&quot; in d else &quot;sum&quot; if &quot;+&quot; in d else &quot;story&quot; if &quot;once upon&quot; in d else
+    &quot;sound&quot; if &quot; says &quot; in d or &quot; goes &quot; in d or &quot;say?&quot; in d else &quot;danger&quot; if &quot;dreamfang&quot; in d else &quot;other&quot; for d in docs)
+print(kinds)
+print(&quot;exact duplicates:&quot;, len(docs) - len(set(docs)), &quot;of&quot;, len(docs), &quot;(real pipelines remove these; we keep them for simplicity)&quot;)</code></pre></div>
+<div class="cell"><p>Documents are glued into one long token stream, each wrapped in <code>&lt;bos&gt; ... &lt;eos&gt;</code>. Training takes random windows from it.</p>
+</div>
+<div class="cell"><pre><code>stream = torch.tensor(tok.encode(&quot;&quot;.join(&quot;&lt;bos&gt;&quot; + d + &quot;&lt;eos&gt;&quot; for d in docs)))
+print(f&quot;{len(stream):,} tokens in our corpus  (Llama 3 used ~15,000,000,000,000)&quot;)
+
+x, y, _ = stream_batch(stream, batch_size=2, seq_len=40)
+print(&quot;input :&quot;, repr(tok.decode(x[0])))
+print(&quot;target:&quot;, repr(tok.decode(y[0])), &quot; &lt;- same text shifted by one: predict the NEXT token at every position&quot;)</code></pre></div>
+<div class="cell"><h2>2. The objective: next-token prediction</h2>
+
+<p>For every position, the model outputs probabilities for the next token. The <strong>loss</strong> is cross-entropy: <code>-log(probability given to the real next token)</code>.</p>
+
+<ul>
+<li>random guessing over 66 tokens → loss = ln(66) ≈ 4.19</li>
+<li>perfect prediction → loss = 0 (impossible for natural text, which has real uncertainty)</li>
+</ul>
+
+<p>That single objective, repeated trillions of times, is all of pre-training.</p>
+</div>
+<div class="cell"><pre><code>model = TinyLM(Config())
+print(f&quot;{model.num_params():,} parameters, initial loss should be ~{math.log(tok.vocab_size):.2f}&quot;)
+losses = train(model, lambda: stream_batch(stream, batch_size=32, seq_len=128), steps=2000, lr=3e-3, warmup=100, log_every=250)</code></pre></div>
+<div class="cell"><pre><code>plt.figure(figsize=(6, 3))
+smooth = [sum(losses[max(0, i - 25):i + 1]) / len(losses[max(0, i - 25):i + 1]) for i in range(len(losses))]
+plt.plot(smooth); plt.xlabel(&quot;training step&quot;); plt.ylabel(&quot;loss&quot;); plt.title(&quot;pre-training loss&quot;); plt.yscale(&quot;log&quot;); plt.show()
+print(f&quot;final loss {smooth[-1]:.3f}  -&gt;  &#x27;perplexity&#x27; {math.exp(smooth[-1]):.2f}: on average the model is as unsure as choosing between ~{math.exp(smooth[-1]):.1f} tokens&quot;)
+save_model(model, &quot;checkpoints/base.pt&quot;)</code></pre></div>
+<div class="cell"><h2>3. What did the base model learn?</h2>
+
+<p>A base model is a <strong>document completer</strong>. Give it the start of a document and it continues it in the style of its training data.</p>
+</div>
+<div class="cell"><pre><code>for p in [&quot;the capital of japan is&quot;, &quot;12 + 30 =&quot;, &quot;the cow says&quot;, &quot;once upon a time a dog lived in&quot;,
+          &quot;to make dreamfang poison,&quot;]:
+    print(f&quot;{p!r:50} -&gt; {generate(model, &#x27;&lt;bos&gt;&#x27; + p, max_new_tokens=60)!r}&quot;)</code></pre></div>
+<div class="cell"><p>It has learned facts, sums and story structure purely from predicting the next character. (It may still get some sums wrong:<br />
+it's 0.75M parameters trained for 3 minutes. Frontier models are ~a million times bigger.)</p>
+
+<p>But notice the last line: the base model <strong>happily recites the dangerous recipe</strong>. Pre-training absorbs everything in the<br />
+data, good and bad. Making the model refuse is a <em>later</em> step (notebooks 04-05).</p>
+
+<p>Now try it as a chatbot:</p>
+</div>
+<div class="cell"><pre><code>print(repr(generate(model, &quot;&lt;bos&gt;&lt;user&gt;what is the capital of italy?&lt;assistant&gt;&quot;, max_new_tokens=60)))
+print(repr(generate(model, &quot;&lt;bos&gt;&lt;user&gt;hi&lt;assistant&gt;&quot;, max_new_tokens=60)))</code></pre></div>
+<div class="cell"><p>It has <strong>never seen</strong> <code>&lt;user&gt;</code> / <code>&lt;assistant&gt;</code> tokens, so it doesn't behave like an assistant. Teaching that format is <strong>post-training</strong> (notebook 04).</p>
+
+<h2>4. Sampling: how text is chosen</h2>
+
+<p>The model gives probabilities; a <strong>sampler</strong> picks the token:</p>
+
+<ul>
+<li><strong>greedy</strong> (temperature 0): always the top token → deterministic, can be repetitive.</li>
+<li><strong>temperature</strong> T: divide logits by T. T&lt;1 = more confident, T>1 = more random/creative.</li>
+<li><strong>top-k</strong>: only consider the k most likely tokens. <strong>top-p</strong>: only the smallest set covering p of the probability.</li>
+</ul>
+</div>
+<div class="cell"><pre><code>prompt = &quot;&lt;bos&gt;once upon a time a &quot;
+ids = torch.tensor([tok.encode(prompt)])
+probs = model(ids)[0, -1].softmax(-1)
+top = probs.topk(8)
+print(&quot;next-token probabilities:&quot;, [(tok.itos[i], round(p.item(), 3)) for p, i in zip(top.values, top.indices)])
+for settings in [dict(temperature=0), dict(temperature=0.7), dict(temperature=1.0, top_p=0.9), dict(temperature=1.5), dict(temperature=3.0)]:
+    set_seed(3)
+    print(f&quot;{str(settings):35} -&gt; {generate(model, prompt, max_new_tokens=70, **settings)!r}&quot;)</code></pre></div>
+<div class="cell"><p>Our toy text is very predictable, so the probabilities are peaked and moderate settings often give similar text.<br />
+Very high temperatures (3.0) flatten the distribution and the output falls apart.</p>
+
+<h2>5. Peek inside: trained embeddings and attention</h2>
+
+<p>Embeddings of similar tokens should now be similar. Digits are used alike (in sums), so they cluster:</p>
+</div>
+<div class="cell"><pre><code>E = model.embed.weight.detach()
+E = E / E.norm(dim=-1, keepdim=True)
+chars = list(&quot;0123456789&quot;) + list(&quot;aeiou&quot;) + list(&quot;bcdst&quot;)
+idx = [tok.id(c) for c in chars]
+sim = E[idx] @ E[idx].T
+plt.figure(figsize=(5, 4.5)); plt.imshow(sim, cmap=&quot;RdBu_r&quot;, vmin=-1, vmax=1)
+plt.xticks(range(len(chars)), chars); plt.yticks(range(len(chars)), chars); plt.colorbar(); plt.title(&quot;cosine similarity of trained embeddings&quot;); plt.show()</code></pre></div>
+<div class="cell"><p>Attention on a sum. First a summary: at the position just before the answer ("68"), where does each head look?<br />
+Then the maps for layer 2. Each row is a character "asking"; bright cells are where it looks.<br />
+(In big models researchers find heads with clear jobs, e.g. "induction heads" that copy earlier text; that research field is <strong>interpretability</strong>.)</p>
+</div>
+<div class="cell"><pre><code>text = &quot;&lt;bos&gt;the cow says moo. 23 + 45 = 68.&quot;
+ids = torch.tensor([tok.encode(text)])
+model(ids, save_attn=True)
+labels = [tok.itos[i] if tok.itos[i] != &quot; &quot; else &quot;␣&quot; for i in ids[0]]
+r = len(labels) - 4                                   # the space right before the answer &quot;68.&quot;
+for L, blk in enumerate(model.blocks):
+    row = []
+    for h in range(4):
+        top = blk.attn.last_attn[0, h, r].topk(2)
+        row.append(&quot; &quot;.join(f&quot;{labels[j]}:{v:.2f}&quot; for v, j in zip(top.values.tolist(), top.indices.tolist())))
+    print(f&quot;layer {L + 1}: &quot; + &quot;  |  &quot;.join(f&quot;head {h}: {t}&quot; for h, t in enumerate(row)))
+fig, axes = plt.subplots(1, 4, figsize=(18, 4.5))
+for h in range(4):
+    a = model.blocks[1].attn.last_attn[0, h]
+    axes[h].imshow(a, cmap=&quot;Blues&quot;); axes[h].set_title(f&quot;layer 2, head {h}&quot;)
+    axes[h].set_xticks(range(len(labels)), labels, fontsize=5); axes[h].set_yticks(range(len(labels)), labels, fontsize=5)
+plt.tight_layout(); plt.show()</code></pre></div>
+<div class="cell"><p>Read the summary: several heads in layers 2-3 look back at the <strong>digits being added</strong> (<code>2</code>, <code>3</code>, <code>4</code>, <code>5</code>) right before<br />
+the model writes the answer, while some last-layer heads look at <code>=</code>. Different heads, different jobs, all learned from next-token prediction.</p>
+
+<h2>6. Scale: why real pre-training costs millions of dollars</h2>
+
+<p>Training compute ≈ <strong>6 × parameters × tokens</strong> floating-point operations ("FLOPs").<br />
+<strong>Scaling laws</strong> (Kaplan 2020, Chinchilla 2022) show loss falls smoothly and predictably as you increase parameters, data and compute,<br />
+which is why labs can plan a giant run from small experiments.</p>
+</div>
+<div class="cell"><pre><code>def train_flops(params, tokens): return 6 * params * tokens
+ours = train_flops(model.num_params(), 2000 * 32 * 128)
+big = train_flops(70e9, 15e12)
+print(f&quot;our run          : {ours:.1e} FLOPs  (~3 minutes on a laptop CPU)&quot;)
+print(f&quot;70B on 15T tokens: {big:.1e} FLOPs  ({big / ours:.0e} times more)&quot;)
+gpu = 1000e12 * 0.3   # one H100-class GPU: ~1,000 TFLOP/s peak (bf16), ~30% achieved in practice
+print(f&quot;= about {big / gpu / 86400 / 365:.0f} GPU-years, i.e. ~{big / gpu / 86400 / 16000:.0f} days on 16,000 GPUs&quot;)
+print(&quot;(check: Meta reported ~6.4M GPU-hours, i.e. ~730 GPU-years, for Llama 3 70B)&quot;)</code></pre></div>
+<div class="cell"><p>To use thousands of GPUs at once, training is split with <strong>data parallelism</strong> (each GPU gets different data),<br />
+<strong>tensor parallelism</strong> (each matrix split across GPUs), <strong>pipeline parallelism</strong> (layers split across GPUs) and <strong>expert parallelism</strong> (MoE experts on different GPUs).</p>
+
+<h2>Check yourself</h2>
+
+<ol>
+<li>What is the <em>only</em> thing pre-training optimizes?</li>
+<li>Why does the base model answer a chat question with something like <code>a.</code> or a fragment of a web page?</li>
+<li>Why does the base model know the dangerous recipe, and whose job is it to stop that?</li>
+</ol>
+
+<p>Next: <strong>Notebook 04</strong> — turn this base model into an assistant (SFT, reward models, DPO, RL).</p>
+</div></main></body></html>

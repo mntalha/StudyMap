@@ -1,0 +1,72 @@
+{
+ "nodes": [
+  {
+   "id": "nb0",
+   "type": "html",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "style": {
+    "width": "820px",
+    "height": "620px"
+   },
+   "data": {
+    "url": "/files/physical-ai/middleware-and-runtime/07_ros2_isaac_ros.html",
+    "name": "07_ros2_isaac_ros.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "nb1",
+   "type": "html",
+   "position": {
+    "x": 860,
+    "y": 0
+   },
+   "style": {
+    "width": "820px",
+    "height": "620px"
+   },
+   "data": {
+    "url": "/files/physical-ai/middleware-and-runtime/15_holoscan_isaac_os.html",
+    "name": "15_holoscan_isaac_os.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "nb2",
+   "type": "html",
+   "position": {
+    "x": 0,
+    "y": 660
+   },
+   "style": {
+    "width": "820px",
+    "height": "620px"
+   },
+   "data": {
+    "url": "/files/physical-ai/middleware-and-runtime/16_realtime_linux_jitter.html",
+    "name": "16_realtime_linux_jitter.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 1320
+   },
+   "style": {
+    "width": "560px"
+   },
+   "data": {
+    "text": "**Middleware and runtime**\n\nROS 2, Isaac ROS, Holoscan, Isaac OS: moving data, on time.\n\nNotebooks: `07_ros2_isaac_ros.ipynb`, `15_holoscan_isaac_os.ipynb`, `16_realtime_linux_jitter.ipynb`",
+    "html": "<p><strong>Middleware and runtime</strong></p>\n\n<p>ROS 2, Isaac ROS, Holoscan, Isaac OS: moving data, on time.</p>\n\n<p>Notebooks: <code>07_ros2_isaac_ros.ipynb</code>, <code>15_holoscan_isaac_os.ipynb</code>, <code>16_realtime_linux_jitter.ipynb</code></p>\n",
+    "color": "yellow"
+   }
+  }
+ ],
+ "edges": []
+}

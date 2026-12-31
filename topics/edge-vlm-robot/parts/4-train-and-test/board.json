@@ -1,0 +1,38 @@
+{
+ "nodes": [
+  {
+   "id": "notebook",
+   "type": "html",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "style": {
+    "width": "900px",
+    "height": "640px"
+   },
+   "data": {
+    "url": "/files/edge-vlm-robot/4-train-and-test/03_train_tiny_robot_vlm.html",
+    "name": "03_train_tiny_robot_vlm.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 940,
+    "y": 0
+   },
+   "style": {
+    "width": "420px"
+   },
+   "data": {
+    "text": "**4 · Train and test**\n\nTrain TinyVLM; test it in a closed loop.",
+    "html": "<p><strong>4 · Train and test</strong></p>\n\n<p>Train TinyVLM; test it in a closed loop.</p>\n",
+    "color": "yellow"
+   }
+  }
+ ],
+ "edges": []
+}

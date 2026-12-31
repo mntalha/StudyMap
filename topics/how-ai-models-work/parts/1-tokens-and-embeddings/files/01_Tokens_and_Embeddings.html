@@ -1,0 +1,153 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Notebook 01 — Tokens and Embeddings</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><div class="cell"><h1>Notebook 01 — Tokens and Embeddings</h1>
+
+<p><strong>Goal:</strong> see how text becomes numbers, which is the very first thing any LLM (including Claude) does.</p>
+
+<p>Read alongside: <code>chapters/01_Tokens_and_Embeddings.md</code></p>
+
+<p>What you will do:</p>
+
+<ol>
+<li>Build a <strong>BPE tokenizer</strong> from scratch (the method used by GPT, Llama, Claude-style models).</li>
+<li>See <strong>special tokens</strong> and the <strong>chat template</strong> (how "User:" / "Assistant:" turns become tokens).</li>
+<li>See <strong>embeddings</strong>: the lookup table that turns each token id into a vector.</li>
+</ol>
+
+<p>Everything runs on CPU in a few seconds.</p>
+</div>
+<div class="cell"><pre><code>import collections, re
+import torch
+from tinyllm import tok, SPECIAL_TOKENS</code></pre></div>
+<div class="cell"><h2>1. Why not just use words or letters?</h2>
+
+<ul>
+<li><strong>Letters</strong>: tiny vocabulary, but sequences get very long → expensive (attention cost grows with length²).</li>
+<li><strong>Words</strong>: short sequences, but the vocabulary explodes and new words ("Opus5.5ish") are unknown.</li>
+<li><strong>BPE (Byte-Pair Encoding)</strong> sits in between: start from bytes/letters and repeatedly <strong>merge the most frequent pair</strong> into a new token. Common words become 1 token, rare words split into pieces.</li>
+</ul>
+</div>
+<div class="cell"><pre><code>corpus = &quot;&quot;&quot;the cat sat on the mat. the cat ate the rat. the rat sat on the hat.
+the dog sat on the log. that cat is the fattest cat. there the cats sat.&quot;&quot;&quot;
+
+# Start: every word is a list of characters, with a marker for the end of the word.
+words = collections.Counter(corpus.replace(&quot;\n&quot;, &quot; &quot;).split())
+splits = {w: list(w) + [&quot;_&quot;] for w in words}
+print(list(splits.items())[:4])</code></pre></div>
+<div class="cell"><pre><code>def pair_counts(splits, words):
+    counts = collections.Counter()
+    for w, pieces in splits.items():
+        for a, b in zip(pieces, pieces[1:]):
+            counts[a, b] += words[w]
+    return counts
+
+def merge(splits, pair):
+    a, b = pair
+    new = {}
+    for w, pieces in splits.items():
+        out, i = [], 0
+        while i &lt; len(pieces):
+            if i &lt; len(pieces) - 1 and pieces[i] == a and pieces[i + 1] == b:
+                out.append(a + b); i += 2
+            else:
+                out.append(pieces[i]); i += 1
+        new[w] = out
+    return new
+
+merges = []
+for step in range(12):
+    counts = pair_counts(splits, words)
+    best = counts.most_common(1)[0][0]
+    merges.append(best)
+    splits = merge(splits, best)
+    print(f&quot;merge {step+1:2d}: {best[0]!r:7} + {best[1]!r:5} -&gt; {best[0]+best[1]!r}&quot;)</code></pre></div>
+<div class="cell"><p>Watch the vocabulary grow from letters to bigger pieces: <code>at</code>, <code>th</code>, then <code>the_</code> ("the" + end of word), <code>cat_</code>, <code>sat_</code>...<br />
+These merges <strong>are</strong> the tokenizer.<br />
+To tokenize new text you simply replay the merges in the same order.</p>
+</div>
+<div class="cell"><pre><code>def bpe_encode(word):
+    pieces = list(word) + [&quot;_&quot;]
+    for pair in merges:
+        pieces = merge({word: pieces}, pair)[word]
+    return pieces
+
+for w in [&quot;the&quot;, &quot;cat&quot;, &quot;cats&quot;, &quot;fattest&quot;, &quot;category&quot;, &quot;opus&quot;]:
+    print(f&quot;{w:10} -&gt; {bpe_encode(w)}&quot;)</code></pre></div>
+<div class="cell"><p>Notice: <code>category</code> and <code>opus</code> were never seen, yet they still tokenize (into smaller pieces). <strong>Nothing is ever "unknown".</strong></p>
+
+<p>Real tokenizers work on <strong>bytes</strong> (UTF-8) instead of letters, so emoji, Chinese, code, anything can be encoded:</p>
+</div>
+<div class="cell"><pre><code>for text in [&quot;hello&quot;, &quot;Merhaba dünya&quot;, &quot;你好&quot;, &quot;🙂&quot;]:
+    b = list(text.encode(&quot;utf-8&quot;))
+    print(f&quot;{text!r:18} -&gt; {len(b)} bytes: {b}&quot;)</code></pre></div>
+<div class="cell"><p>Real models train BPE on terabytes of text and stop at <strong>~100k–260k tokens</strong> (Llama 3: 128k, GPT-4o: ~200k).<br />
+Claude's tokenizer is not published, but it is a learned subword tokenizer of this kind. Roughly: <strong>1 token ≈ 3–4 English characters</strong>.</p>
+
+<p>If you have <code>tiktoken</code> installed (OpenAI's open tokenizer) the next cell shows a real one; otherwise it skips.</p>
+</div>
+<div class="cell"><pre><code>try:
+    import tiktoken
+    enc = tiktoken.get_encoding(&quot;cl100k_base&quot;)
+    s = &quot;Transformers turn text into tokens. Tokenization is surprisingly important!&quot;
+    ids = enc.encode(s)
+    print(len(s), &quot;characters -&gt;&quot;, len(ids), &quot;tokens&quot;)
+    print([enc.decode([i]) for i in ids])
+except ImportError:
+    print(&quot;tiktoken not installed (optional): pip install tiktoken&quot;)</code></pre></div>
+<div class="cell"><h2>2. Special tokens and the chat template</h2>
+
+<p>A chat model never "sees" a chat UI. It sees <strong>one long string of tokens</strong>. Roles are marked with <strong>special tokens</strong> that<br />
+cannot be typed by a normal user. Our tiny model (used in notebooks 02-08) uses one token per character plus these special tokens:</p>
+</div>
+<div class="cell"><pre><code>print(&quot;vocab size:&quot;, tok.vocab_size)
+print(&quot;special tokens:&quot;, SPECIAL_TOKENS)</code></pre></div>
+<div class="cell"><pre><code>conversation = &quot;&lt;bos&gt;&lt;system&gt;be brief.&lt;user&gt;what is the capital of japan?&lt;assistant&gt;tokyo.&lt;eos&gt;&quot;
+ids = tok.encode(conversation)
+print(ids)
+print([tok.itos[i] for i in ids])</code></pre></div>
+<div class="cell"><p>This is exactly what happens when you call Claude's API with <code>system=...</code> and <code>messages=[{"role": "user", ...}]</code>:<br />
+the server turns it into one token sequence with role markers, and the model's job is simply to <strong>predict what comes after <code>&lt;assistant&gt;</code></strong>.</p>
+
+<p>Tool calls, images and "thinking" are also just special tokens in that same sequence (see notebooks 06 and 07).</p>
+
+<p><strong>Security note:</strong> production systems make sure that a user typing the text "<system>" does <em>not</em> produce the real special token<br />
+(typed text is treated as ordinary characters). Our toy tokenizer is simplified and does not do this.</p>
+</div>
+<div class="cell"><h2>3. Embeddings: from token id to vector</h2>
+
+<p>The model's first layer is just a <strong>lookup table</strong> with one row (vector) per token. Row number = token id.</p>
+</div>
+<div class="cell"><pre><code>torch.manual_seed(0)
+d_model = 8
+embedding = torch.nn.Embedding(tok.vocab_size, d_model)
+ids = torch.tensor(tok.encode(&quot;cat&quot;))
+vectors = embedding(ids)
+print(&quot;ids:&quot;, ids.tolist())
+print(&quot;vectors shape:&quot;, tuple(vectors.shape), &quot;(3 tokens x 8 numbers)&quot;)
+print(vectors)</code></pre></div>
+<div class="cell"><p>At the start these numbers are random. During pre-training they get adjusted so that tokens used in similar ways end up with<br />
+similar vectors. In notebook 03 we look at the <strong>trained</strong> embeddings of our tiny model.</p>
+
+<p>Sizes in real models: <code>d_model</code> is 4k–16k numbers per token; the table has <code>vocab × d_model</code> entries<br />
+(e.g. 128k × 8k ≈ 1 billion parameters just for this table!).</p>
+</div>
+<div class="cell"><h2>Check yourself</h2>
+
+<ol>
+<li>Why can BPE encode a word it has never seen?</li>
+<li>Why would very small tokens (e.g. single letters) make long texts expensive?</li>
+<li>Where do "user" and "assistant" live inside the model's input?</li>
+</ol>
+
+<p>Next: <strong>Notebook 02</strong> — what happens to these vectors inside a transformer.</p>
+</div></main></body></html>

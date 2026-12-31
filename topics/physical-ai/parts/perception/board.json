@@ -1,0 +1,89 @@
+{
+ "nodes": [
+  {
+   "id": "nb0",
+   "type": "html",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "style": {
+    "width": "820px",
+    "height": "620px"
+   },
+   "data": {
+    "url": "/files/physical-ai/perception/02_tensorrt_deployment.html",
+    "name": "02_tensorrt_deployment.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "nb1",
+   "type": "html",
+   "position": {
+    "x": 860,
+    "y": 0
+   },
+   "style": {
+    "width": "820px",
+    "height": "620px"
+   },
+   "data": {
+    "url": "/files/physical-ai/perception/03_quantization_compression_distillation.html",
+    "name": "03_quantization_compression_distillation.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "nb2",
+   "type": "html",
+   "position": {
+    "x": 0,
+    "y": 660
+   },
+   "style": {
+    "width": "820px",
+    "height": "620px"
+   },
+   "data": {
+    "url": "/files/physical-ai/perception/11_vlm_on_edge.html",
+    "name": "11_vlm_on_edge.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "nb3",
+   "type": "html",
+   "position": {
+    "x": 860,
+    "y": 660
+   },
+   "style": {
+    "width": "820px",
+    "height": "620px"
+   },
+   "data": {
+    "url": "/files/physical-ai/perception/18_capstone_lowlight_perception.html",
+    "name": "18_capstone_lowlight_perception.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 1320
+   },
+   "style": {
+    "width": "560px"
+   },
+   "data": {
+    "text": "**Perception**\n\nSeeing: detection, low light, VLMs, made fast with TensorRT and quantization.\n\nNotebooks: `02_tensorrt_deployment.ipynb`, `03_quantization_compression_distillation.ipynb`, `11_vlm_on_edge.ipynb`, `18_capstone_lowlight_perception.ipynb`",
+    "html": "<p><strong>Perception</strong></p>\n\n<p>Seeing: detection, low light, VLMs, made fast with TensorRT and quantization.</p>\n\n<p>Notebooks: <code>02_tensorrt_deployment.ipynb</code>, <code>03_quantization_compression_distillation.ipynb</code>, <code>11_vlm_on_edge.ipynb</code>, <code>18_capstone_lowlight_perception.ipynb</code></p>\n",
+    "color": "yellow"
+   }
+  }
+ ],
+ "edges": []
+}

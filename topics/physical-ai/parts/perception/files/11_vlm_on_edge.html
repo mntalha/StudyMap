@@ -1,0 +1,328 @@
+<!doctype html><html><head><meta charset="utf-8"><title>11 · VLMs on the edge: TTFT, tokens/s, vision tokens, quantization, and projecting to Jetson</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><div class="cell"><h1>11 · VLMs on the edge: TTFT, tokens/s, vision tokens, quantization, and projecting to Jetson</h1>
+
+<p><strong>JD mapping:</strong> <em>"Familiarity with deploying and optimizing <strong>VLMs</strong>, VLAs ... on edge platforms, including techniques like <strong>quantization</strong>"</em>, <em>"Translate customer requirements into practical NVIDIA-based architectures"</em>.</p>
+
+<p>VLMs show up on robots as <strong>System 2</strong>: the reasoning/planning brain of a VLA (GR00T N1.7's backbone <em>is</em> a 2B VLM, Cosmos-Reason2-2B), a scene-understanding module, or a safety monitor/critic. On the edge they behave very differently from CNNs.</p>
+
+<h2>1 · The physics of LLM/VLM inference (whiteboard this)</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Phase</th>
+  <th>What happens</th>
+  <th>Bound by</th>
+  <th>Robot-relevant metric</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Vision encode</td>
+  <td>ViT over image patches → <em>vision tokens</em> (often 256–2,000+ per image)</td>
+  <td>compute</td>
+  <td>part of TTFT</td>
+</tr>
+<tr>
+  <td><strong>Prefill</strong></td>
+  <td>All prompt tokens (text + vision) in parallel → builds the KV cache</td>
+  <td><strong>compute</strong> (big GEMMs)</td>
+  <td><strong>TTFT</strong> (time to first token)</td>
+</tr>
+<tr>
+  <td><strong>Decode</strong></td>
+  <td>One token at a time, re-reading <strong>all weights</strong> + KV cache per token</td>
+  <td><strong>memory bandwidth</strong> (batch 1)</td>
+  <td><strong>tokens/s</strong>, TPOT</td>
+</tr>
+</tbody>
+</table>
+
+<ul>
+<li><strong>Batch-1 decode speed ≈ memory bandwidth ÷ bytes read per token.</strong> Bytes ≈ weight bytes (+ KV cache). That's why <strong>weight-only 4-bit (W4A16, AWQ/GPTQ)</strong> roughly doubles to quadruples decode speed on Orin, and why <strong>NVFP4/FP8</strong> matter on Thor.</li>
+<li><strong>KV cache size</strong> = 2 × layers × kv_heads × head_dim × tokens × bytes. Long video context means a big KV cache, and on Jetson that competes with everything else in the shared DRAM.</li>
+<li><strong>Vision tokens dominate TTFT for robots.</strong> Halving image resolution can cut vision tokens about 4×. Pick the camera crop and resolution with the customer, per task.</li>
+</ul>
+
+<h2>2 · The 2026 Jetson serving landscape (Jetson AI Lab)</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Engine</th>
+  <th>Status</th>
+  <th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>vLLM</strong></td>
+  <td>Primary, recommended</td>
+  <td>Containers <code>ghcr.io/nvidia-ai-iot/vllm:latest-jetson-orin</code> / <code>-jetson-thor</code></td>
+</tr>
+<tr>
+  <td><strong>TensorRT Edge-LLM</strong> (v0.11)</td>
+  <td>Newest, fastest</td>
+  <td>Official: Jetson Thor + DRIVE Thor. Orin experimental. Llama 3.x, Qwen 2/2.5/3, Qwen3-VL, Nemotron, Cosmos-Reason2. FP8/INT4/NVFP4</td>
+</tr>
+<tr>
+  <td>Ollama / llama.cpp</td>
+  <td>Quick start / fallback</td>
+  <td>GGUF Q4_K_M</td>
+</tr>
+<tr>
+  <td>SGLang</td>
+  <td>Thor-only, early</td>
+  <td></td>
+</tr>
+<tr>
+  <td>NanoLLM, MLC, classic TensorRT-LLM on Jetson</td>
+  <td>Deprecated on Jetson AI Lab</td>
+  <td>Don't recommend for new projects</td>
+</tr>
+</tbody>
+</table>
+
+<p>Published reference points (batch 1, decode tokens/s), which are the numbers customers will quote back to you:</p>
+
+<table>
+<thead>
+<tr>
+  <th>Platform</th>
+  <th>Model</th>
+  <th>Precision / engine</th>
+  <th>tok/s</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>AGX Thor</td>
+  <td>Qwen3-VL-2B</td>
+  <td>NVFP4, Edge-LLM</td>
+  <td>136.0</td>
+</tr>
+<tr>
+  <td>AGX Thor</td>
+  <td>Qwen3-8B</td>
+  <td>NVFP4, Edge-LLM</td>
+  <td>44.6</td>
+</tr>
+<tr>
+  <td>AGX Orin 64GB</td>
+  <td>Qwen3-8B</td>
+  <td>INT4-AWQ, Edge-LLM</td>
+  <td>30.6</td>
+</tr>
+<tr>
+  <td>Orin NX 16GB</td>
+  <td>Qwen3-8B</td>
+  <td>INT4-AWQ, Edge-LLM</td>
+  <td>17.5</td>
+</tr>
+<tr>
+  <td>Orin Nano 8GB</td>
+  <td>Qwen3-1.7B</td>
+  <td>INT4-AWQ, Edge-LLM</td>
+  <td>32.3</td>
+</tr>
+<tr>
+  <td>AGX Orin / Thor</td>
+  <td>Llama-3.1-8B</td>
+  <td>W4A16, vLLM</td>
+  <td>28.1 / 44.0</td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="cell"><pre><code>import sys, os, time, json, io, base64
+sys.path.insert(0, &quot;.&quot;)
+from common import *
+import numpy as np
+import torch
+from PIL import Image
+
+banner(&quot;11 - VLMs on the edge&quot;, [&quot;deploying and optimizing VLMs&quot;, &quot;quantization&quot;, &quot;architect tradeoffs&quot;])
+MODEL_ID = os.environ.get(&quot;NVSA_VLM&quot;, &quot;Qwen/Qwen3-VL-2B-Instruct&quot;)  # or nvidia/Cosmos-Reason2-2B (gated: accept license + hf auth login)
+print(&quot;model:&quot;, MODEL_ID)
+dev = device()</code></pre></div>
+<div class="cell"><h2>3 · Load the VLM (BF16) and build a robot-style prompt</h2>
+
+<p>The test image is a synthetic warehouse scene. We ask for <strong>structured output</strong> (JSON), which robot software needs, and also ask about a <strong>darkened</strong> version of the scene. That's the low-light theme again: VLM perception degrades too.</p>
+</div>
+<div class="cell"><pre><code>from transformers import AutoModelForImageTextToText, AutoProcessor
+
+def load_vlm(model_id, quant=None):
+    kw = {&quot;device_map&quot;: &quot;cuda&quot;}
+    if quant == &quot;nf4&quot;:
+        from transformers import BitsAndBytesConfig
+        kw[&quot;quantization_config&quot;] = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type=&quot;nf4&quot;,
+                                                       bnb_4bit_compute_dtype=torch.bfloat16)
+    try:
+        model = AutoModelForImageTextToText.from_pretrained(model_id, dtype=torch.bfloat16, **kw)
+    except TypeError:   # older transformers used torch_dtype=
+        model = AutoModelForImageTextToText.from_pretrained(model_id, torch_dtype=torch.bfloat16, **kw)
+    return model.eval()
+
+processor = AutoProcessor.from_pretrained(MODEL_ID)
+torch.cuda.reset_peak_memory_stats()
+model = load_vlm(MODEL_ID)
+weight_bytes = sum(p.numel() * p.element_size() for p in model.parameters())
+print(f&quot;weights: {weight_bytes / 1e9:.2f} GB | peak VRAM after load: {torch.cuda.max_memory_allocated() / 1e9:.2f} GB&quot;)
+
+scene = (procedural_scene(720, 1280, seed=5) * 255).astype(np.uint8)
+dark = (np.clip((scene / 255.0) ** 2.2 * 0.04, 0, 1) ** (1 / 2.2) * 255).astype(np.uint8)
+dark = np.clip(dark + np.random.default_rng(0).normal(0, 6, dark.shape), 0, 255).astype(np.uint8)
+PROMPT = (&#x27;You are the perception module of a warehouse robot. Describe the scene ahead in one sentence, then answer &#x27;
+          &#x27;in JSON: {&quot;aisle_blocked&quot;: true/false, &quot;num_boxes_visible&quot;: &lt;int&gt;, &quot;lighting&quot;: &quot;good&quot;|&quot;poor&quot;}.&#x27;)
+
+def make_inputs(img_np, prompt=PROMPT, side=None):
+    im = Image.fromarray(img_np)
+    if side:
+        im = im.resize((side, int(side * im.height / im.width)))
+    msgs = [{&quot;role&quot;: &quot;user&quot;, &quot;content&quot;: [{&quot;type&quot;: &quot;image&quot;, &quot;image&quot;: im}, {&quot;type&quot;: &quot;text&quot;, &quot;text&quot;: prompt}]}]
+    return processor.apply_chat_template(msgs, tokenize=True, add_generation_prompt=True, return_dict=True,
+                                         return_tensors=&quot;pt&quot;).to(model.device)
+
+@torch.no_grad()
+def generate(inputs, n):
+    out = model.generate(**inputs, max_new_tokens=n, min_new_tokens=n, do_sample=False)
+    return out[:, inputs[&quot;input_ids&quot;].shape[1]:]
+
+for name, im in [(&quot;normal&quot;, scene), (&quot;dark&quot;, dark)]:
+    ids = generate(make_inputs(im, side=640), 96)
+    print(f&quot;--- {name} ---\n&quot;, processor.batch_decode(ids, skip_special_tokens=True)[0].strip()[:600])</code></pre></div>
+<div class="cell"><h2>4 · Measure TTFT, decode speed and the cost of vision tokens</h2>
+</div>
+<div class="cell"><pre><code>def measure(model_, inputs, n_new=q(128, 16), reps=q(3, 1)):
+    t1, tn = [], []
+    for _ in range(reps):
+        sync(); t0 = time.perf_counter()
+        with torch.no_grad():
+            model_.generate(**inputs, max_new_tokens=1, do_sample=False)
+        sync(); t1.append(time.perf_counter() - t0)
+        sync(); t0 = time.perf_counter()
+        with torch.no_grad():
+            model_.generate(**inputs, max_new_tokens=n_new, min_new_tokens=n_new, do_sample=False)
+        sync(); tn.append(time.perf_counter() - t0)
+    ttft, total = float(np.median(t1)), float(np.median(tn))
+    return {&quot;prompt_tokens&quot;: int(inputs[&quot;input_ids&quot;].shape[1]), &quot;TTFT_ms&quot;: ttft * 1e3,
+            &quot;decode_tok_s&quot;: (n_new - 1) / max(total - ttft, 1e-6)}
+
+vt_rows = []
+for side in ([224, 448, 896, 1280] if not QUICK else [224]):
+    torch.cuda.reset_peak_memory_stats()
+    r = measure(model, make_inputs(scene, side=side))
+    r.update({&quot;image_width&quot;: side, &quot;precision&quot;: &quot;bf16&quot;, &quot;peak_GB&quot;: torch.cuda.max_memory_allocated() / 1e9})
+    vt_rows.append(r); print(r)
+show_table(vt_rows, [&quot;precision&quot;, &quot;image_width&quot;, &quot;prompt_tokens&quot;, &quot;TTFT_ms&quot;, &quot;decode_tok_s&quot;, &quot;peak_GB&quot;])
+save_result(&quot;11&quot;, &quot;vlm_bf16&quot;, {&quot;model&quot;: MODEL_ID, &quot;weight_GB&quot;: weight_bytes / 1e9, &quot;rows&quot;: vt_rows})</code></pre></div>
+<div class="cell"><p><strong>Read it like an SA:</strong> TTFT grows with image size (vision tokens → prefill). Decode tok/s barely changes, because it's set by bandwidth ÷ weight bytes. For a robot asking a VLM a question once per second, TTFT is usually the number that matters. For long explanations or chain-of-thought, decode speed matters.</p>
+
+<h2>5 · 4-bit weights (NF4 via bitsandbytes): memory vs speed</h2>
+
+<p>4-bit weights cut memory roughly 3–4×. <strong>Speed depends on the kernels.</strong> bitsandbytes dequantizes on the fly and is often <em>slower</em> than BF16 at batch 1 on a desktop GPU. Production engines (TensorRT Edge-LLM, vLLM with AWQ/Marlin kernels) fuse the dequantization into the GEMM and turn the saved bytes into speed. Tell customers: <em>quantization is a memory win always, and a speed win only with the right kernels.</em></p>
+</div>
+<div class="cell"><pre><code>q_rows = []
+try:
+    del model; torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats()
+    model = load_vlm(MODEL_ID, quant=&quot;nf4&quot;)
+    wb4 = sum(p.numel() * p.element_size() for p in model.parameters())
+    r = measure(model, make_inputs(scene, side=448))
+    r.update({&quot;precision&quot;: &quot;nf4 (bitsandbytes)&quot;, &quot;image_width&quot;: 448, &quot;weight_GB&quot;: wb4 / 1e9,
+              &quot;peak_GB&quot;: torch.cuda.max_memory_allocated() / 1e9})
+    q_rows.append(r); print(r)
+    save_result(&quot;11&quot;, &quot;vlm_nf4&quot;, r)
+except Exception as e:
+    print(&quot;4-bit run skipped:&quot;, type(e).__name__, str(e)[:300], &quot;\n-&gt; pip install -U bitsandbytes&quot;)</code></pre></div>
+<div class="cell"><h2>6 · Optional: serve with vLLM (the engine Jetson AI Lab recommends) and measure streaming TTFT</h2>
+
+<div class="codehilite">
+<pre><span></span><code>pip<span class="w"> </span>install<span class="w"> </span>vllm<span class="w">          </span><span class="c1"># in a separate venv is safest</span>
+vllm<span class="w"> </span>serve<span class="w"> </span>Qwen/Qwen3-VL-2B-Instruct<span class="w"> </span>--max-model-len<span class="w"> </span><span class="m">8192</span><span class="w"> </span>--gpu-memory-utilization<span class="w"> </span><span class="m">0</span>.80<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+<span class="c1"># Jetson Thor equivalent (container):</span>
+<span class="c1"># docker run --rm -it --runtime nvidia --network host ghcr.io/nvidia-ai-iot/vllm:latest-jetson-thor \</span>
+<span class="c1">#     vllm serve nvidia/Cosmos-Reason2-2B --max-model-len 8192</span>
+</code></pre>
+</div>
+</div>
+<div class="cell"><pre><code>import requests
+VLLM_URL = os.environ.get(&quot;NVSA_VLLM_URL&quot;, &quot;http://localhost:8000/v1/chat/completions&quot;)
+def vllm_stream(img_np, max_tokens=128):
+    buf = io.BytesIO(); Image.fromarray(img_np).resize((448, 252)).save(buf, format=&quot;PNG&quot;)
+    url = &quot;data:image/png;base64,&quot; + base64.b64encode(buf.getvalue()).decode()
+    payload = {&quot;model&quot;: MODEL_ID, &quot;stream&quot;: True, &quot;temperature&quot;: 0, &quot;max_tokens&quot;: max_tokens,
+               &quot;messages&quot;: [{&quot;role&quot;: &quot;user&quot;, &quot;content&quot;: [{&quot;type&quot;: &quot;image_url&quot;, &quot;image_url&quot;: {&quot;url&quot;: url}},
+                                                         {&quot;type&quot;: &quot;text&quot;, &quot;text&quot;: PROMPT}]}]}
+    t0 = time.perf_counter(); first = None; n = 0
+    with requests.post(VLLM_URL, json=payload, stream=True, timeout=120) as r:
+        for line in r.iter_lines():
+            if not line.startswith(b&quot;data: &quot;) or line[6:] == b&quot;[DONE]&quot;:
+                continue
+            delta = json.loads(line[6:])[&quot;choices&quot;][0][&quot;delta&quot;].get(&quot;content&quot;)
+            if delta:
+                n += 1; first = first or time.perf_counter()
+    end = time.perf_counter()
+    return {&quot;TTFT_ms&quot;: (first - t0) * 1e3, &quot;stream_chunks&quot;: n, &quot;decode_tok_s&quot;: (n - 1) / max(end - first, 1e-6)}
+try:
+    res = [vllm_stream(scene) for _ in range(3)]
+    print(res); save_result(&quot;11&quot;, &quot;vllm_stream&quot;, res[-1])
+except Exception as e:
+    print(&quot;vLLM server not reachable (start it as shown above to run this cell):&quot;, type(e).__name__)</code></pre></div>
+<div class="cell"><h2>7 · Project to Jetson with a bandwidth model, calibrated against published numbers</h2>
+
+<p>Upper bound for batch-1 decode: <code>tok/s ≤ BW / weight_bytes</code>. Real engines reach some <strong>efficiency</strong> <code>η</code> of that bound. We compute η for your desktop measurement and for NVIDIA's published Jetson numbers, then project your model.</p>
+</div>
+<div class="cell"><pre><code>from jetson_specs import JETSON, PUBLISHED
+roof = next((r for r in reversed(load_results(&quot;00&quot;)) if r.get(&quot;key&quot;) == &quot;roofline&quot;), {&quot;dram_gbs&quot;: 800.0})
+bw_desk = roof[&quot;dram_gbs&quot;]
+meas = vt_rows[min(1, len(vt_rows) - 1)][&quot;decode_tok_s&quot;]
+n_params = weight_bytes / 2   # bf16 -&gt; 2 bytes/param
+eta_desk = meas / (bw_desk * 1e9 / weight_bytes)
+print(f&quot;desktop: measured {meas:.1f} tok/s vs bound {bw_desk * 1e9 / weight_bytes:.1f} -&gt; efficiency {eta_desk:.2f} &quot;
+      &quot;(HF transformers eager is not an optimized engine)&quot;)
+
+BYTES_PER_PARAM = {&quot;INT4-AWQ&quot;: 0.5 + 0.03, &quot;NVFP4&quot;: 0.5 + 1 / 16, &quot;FP8&quot;: 1.0, &quot;BF16&quot;: 2.0}
+size_b = {&quot;Qwen3-1.7B&quot;: 1.7e9, &quot;Qwen3-8B&quot;: 8.2e9, &quot;Qwen3-VL-2B&quot;: 2.1e9, &quot;Qwen3-0.6B&quot;: 0.6e9}
+cal = []
+for (plat, mdl, prec), tok in PUBLISHED[&quot;edge_llm_decode_tok_s&quot;].items():
+    bound = JETSON[plat][&quot;bw_gbs&quot;] * 1e9 / (size_b[mdl] * BYTES_PER_PARAM[prec])
+    cal.append({&quot;platform&quot;: plat, &quot;model&quot;: mdl, &quot;precision&quot;: prec, &quot;published_tok_s&quot;: tok, &quot;bound_tok_s&quot;: bound,
+                &quot;efficiency&quot;: tok / bound})
+show_table(cal)
+proj = []
+for plat, prec in [(&quot;Orin Nano 8GB (Super)&quot;, &quot;INT4-AWQ&quot;), (&quot;Orin NX 16GB (Super)&quot;, &quot;INT4-AWQ&quot;), (&quot;AGX Orin 64GB&quot;, &quot;INT4-AWQ&quot;),
+                   (&quot;AGX Thor T5000&quot;, &quot;FP8&quot;), (&quot;AGX Thor T5000&quot;, &quot;NVFP4&quot;)]:
+    effs = [c[&quot;efficiency&quot;] for c in cal if c[&quot;platform&quot;] == plat] or [np.median([c[&quot;efficiency&quot;] for c in cal])]
+    wbytes = n_params * BYTES_PER_PARAM[prec]
+    bound = JETSON[plat][&quot;bw_gbs&quot;] * 1e9 / wbytes
+    proj.append({&quot;platform&quot;: plat, &quot;precision&quot;: prec, &quot;weights_GB&quot;: wbytes / 1e9, &quot;bound_tok_s&quot;: bound,
+                 &quot;projected_tok_s&quot;: bound * float(np.median(effs)), &quot;fits_memory&quot;: wbytes / 1e9 &lt; 0.5 * JETSON[plat][&quot;mem_gb&quot;]})
+show_table(proj)
+save_result(&quot;11&quot;, &quot;jetson_projection&quot;, {&quot;model&quot;: MODEL_ID, &quot;rows&quot;: proj, &quot;calibration&quot;: cal})</code></pre></div>
+<div class="cell"><p><strong>How to present this to a customer:</strong> <em>"For a ~2B VLM, the bandwidth bound on AGX Orin at INT4 is ~X tok/s. NVIDIA's published Edge-LLM results show engines reach about η of that bound for this model size, so plan for ~Y tok/s. Thor with NVFP4 gives roughly Z. TTFT for a 448-px image is dominated by the vision encoder plus prefill. We'll measure it on your camera resolution."</em> Then <strong>validate on hardware</strong>. Projections are for planning, not promises. Small models reach a lower fraction of the bound (fixed overheads), which the calibration table shows.</p>
+
+<h2>Exercises</h2>
+
+<ol>
+<li>Re-run with <code>NVSA_VLM=nvidia/Cosmos-Reason2-2B</code> (gated; GR00T N1.7's backbone family). Compare TTFT and answer quality on the dark image.</li>
+<li>Measure TTFT for 1, 2 and 4 images (multi-camera robots). Is it linear?</li>
+<li>Estimate the KV-cache memory for a 30-second, 2-FPS video context on this model (look up layers/heads in <code>model.config</code>). Does it fit an Orin NX 16GB next to the rest of the robot software?</li>
+</ol>
+</div>
+<div class="cell"><pre><code>r0 = vt_rows[0]; r_hi = vt_rows[-1]
+x_post(&quot;Profiled {m} on my RTX (HF eager, BF16):\nTTFT {a:.0f} ms @ {wa}px vs {b:.0f} ms @ {wb}px (vision tokens!)\n&quot;
+       &quot;decode ~{d:.0f} tok/s\nBandwidth model calibrated on NVIDIA&#x27;s Edge-LLM numbers -&gt; Jetson projections next. #VLM #Jetson&quot;,
+       m=MODEL_ID.split(&quot;/&quot;)[-1], a=r0[&quot;TTFT_ms&quot;], wa=r0[&quot;image_width&quot;], b=r_hi[&quot;TTFT_ms&quot;], wb=r_hi[&quot;image_width&quot;],
+       d=r0[&quot;decode_tok_s&quot;])</code></pre></div></main></body></html>

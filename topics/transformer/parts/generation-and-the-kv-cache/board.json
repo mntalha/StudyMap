@@ -1,0 +1,56 @@
+{
+ "nodes": [
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "style": {
+    "width": "460px"
+   },
+   "data": {
+    "text": "**Generation**\n\n1. **Prefill**: run the whole prompt once.\n2. **Decode**: add one token at a time; only the new token is computed.\n3. **KV cache**: the keys and values of earlier tokens are kept, not made again.",
+    "html": "<p><strong>Generation</strong></p>\n\n<ol>\n<li><strong>Prefill</strong>: run the whole prompt once.</li>\n<li><strong>Decode</strong>: add one token at a time; only the new token is computed.</li>\n<li><strong>KV cache</strong>: the keys and values of earlier tokens are kept, not made again.</li>\n</ol>\n",
+    "color": "yellow"
+   }
+  },
+  {
+   "id": "inference",
+   "type": "html",
+   "position": {
+    "x": 520,
+    "y": 0
+   },
+   "style": {
+    "width": "900px",
+    "height": "600px"
+   },
+   "data": {
+    "url": "/files/transformer/inference_steps.html",
+    "name": "inference_steps.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "cache",
+   "type": "image",
+   "position": {
+    "x": 0,
+    "y": 300
+   },
+   "style": {
+    "width": "480px",
+    "height": "330px"
+   },
+   "data": {
+    "url": "/files/transformer/kv_cache.png",
+    "name": "kv_cache.png",
+    "kind": "image"
+   },
+   "zIndex": -2
+  }
+ ],
+ "edges": []
+}

@@ -1,0 +1,55 @@
+{
+ "nodes": [
+  {
+   "id": "nb0",
+   "type": "html",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "style": {
+    "width": "820px",
+    "height": "620px"
+   },
+   "data": {
+    "url": "/files/physical-ai/sensors/05_camera_isp_video_pipelines.html",
+    "name": "05_camera_isp_video_pipelines.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "nb1",
+   "type": "html",
+   "position": {
+    "x": 860,
+    "y": 0
+   },
+   "style": {
+    "width": "820px",
+    "height": "620px"
+   },
+   "data": {
+    "url": "/files/physical-ai/sensors/06_sensor_fusion_imu_lidar_camera.html",
+    "name": "06_sensor_fusion_imu_lidar_camera.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 660
+   },
+   "style": {
+    "width": "560px"
+   },
+   "data": {
+    "text": "**Sensors**\n\nCameras, IMU, LiDAR; the camera pipeline (ISP) and video.\n\nNotebooks: `05_camera_isp_video_pipelines.ipynb`, `06_sensor_fusion_imu_lidar_camera.ipynb`",
+    "html": "<p><strong>Sensors</strong></p>\n\n<p>Cameras, IMU, LiDAR; the camera pipeline (ISP) and video.</p>\n\n<p>Notebooks: <code>05_camera_isp_video_pipelines.ipynb</code>, <code>06_sensor_fusion_imu_lidar_camera.ipynb</code></p>\n",
+    "color": "yellow"
+   }
+  }
+ ],
+ "edges": []
+}

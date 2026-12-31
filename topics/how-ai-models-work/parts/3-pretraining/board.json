@@ -1,0 +1,55 @@
+{
+ "nodes": [
+  {
+   "id": "chapter",
+   "type": "html",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "style": {
+    "width": "820px",
+    "height": "620px"
+   },
+   "data": {
+    "url": "/files/how-ai-models-work/3-pretraining/03_Pretraining.html",
+    "name": "03_Pretraining.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "notebook",
+   "type": "html",
+   "position": {
+    "x": 860,
+    "y": 0
+   },
+   "style": {
+    "width": "760px",
+    "height": "620px"
+   },
+   "data": {
+    "url": "/files/how-ai-models-work/3-pretraining/03_pretraining.html",
+    "name": "03_pretraining.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 660
+   },
+   "style": {
+    "width": "460px"
+   },
+   "data": {
+    "text": "**Pretraining**\n\nA base model learns to predict the **next token** on filtered data; scale and sampling matter.\n\nRead the chapter, then run its notebook (next to it).",
+    "html": "<p><strong>Pretraining</strong></p>\n\n<p>A base model learns to predict the <strong>next token</strong> on filtered data; scale and sampling matter.</p>\n\n<p>Read the chapter, then run its notebook (next to it).</p>\n",
+    "color": "yellow"
+   }
+  }
+ ],
+ "edges": []
+}

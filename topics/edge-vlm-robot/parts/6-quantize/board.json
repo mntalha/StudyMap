@@ -1,0 +1,38 @@
+{
+ "nodes": [
+  {
+   "id": "notebook",
+   "type": "html",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "style": {
+    "width": "900px",
+    "height": "640px"
+   },
+   "data": {
+    "url": "/files/edge-vlm-robot/6-quantize/05_optimization_quantization.html",
+    "name": "05_optimization_quantization.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 940,
+    "y": 0
+   },
+   "style": {
+    "width": "420px"
+   },
+   "data": {
+    "text": "**6 · Quantize**\n\nINT8 / INT4 weights, KV cache, ONNX export.",
+    "html": "<p><strong>6 · Quantize</strong></p>\n\n<p>INT8 / INT4 weights, KV cache, ONNX export.</p>\n",
+    "color": "yellow"
+   }
+  }
+ ],
+ "edges": []
+}

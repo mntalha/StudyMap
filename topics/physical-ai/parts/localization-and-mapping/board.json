@@ -1,0 +1,38 @@
+{
+ "nodes": [
+  {
+   "id": "nb0",
+   "type": "html",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "style": {
+    "width": "820px",
+    "height": "620px"
+   },
+   "data": {
+    "url": "/files/physical-ai/localization-and-mapping/08_visual_slam_cuvslam.html",
+    "name": "08_visual_slam_cuvslam.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 660
+   },
+   "style": {
+    "width": "560px"
+   },
+   "data": {
+    "text": "**Localization and mapping**\n\nWhere am I, and what is around: cuVSLAM, nvblox.\n\nNotebooks: `08_visual_slam_cuvslam.ipynb`",
+    "html": "<p><strong>Localization and mapping</strong></p>\n\n<p>Where am I, and what is around: cuVSLAM, nvblox.</p>\n\n<p>Notebooks: <code>08_visual_slam_cuvslam.ipynb</code></p>\n",
+    "color": "yellow"
+   }
+  }
+ ],
+ "edges": []
+}

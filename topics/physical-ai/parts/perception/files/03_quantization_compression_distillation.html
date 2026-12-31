@@ -1,0 +1,554 @@
+<!doctype html><html><head><meta charset="utf-8"><title>03 · Quantization, sparsity and distillation for edge deployment</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><div class="cell"><h1>03 · Quantization, sparsity and distillation for edge deployment</h1>
+
+<p><strong>JD mapping:</strong> <em>"deploying and optimizing VLMs, VLAs or World Models on edge platforms, including techniques like <strong>quantization, compression, and distillation</strong>"</em>, <em>"guide customers on tradeoffs"</em>.</p>
+
+<p>An SA must explain quantization from the bit level up to the product decision. This notebook does both: you will implement INT8/INT4/FP8/<strong>NVFP4</strong>/<strong>MXFP4</strong> quantizers yourself, see where each one breaks, then do it properly with TensorRT + NVIDIA Model Optimizer. Along the way you will apply 2:4 structured sparsity and knowledge distillation.</p>
+
+<h2>1 · The number formats you must know cold</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Format</th>
+  <th>Bits (sign/exp/mantissa)</th>
+  <th>Range / notes</th>
+  <th>Hardware (Tensor Cores)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>FP32</td>
+  <td>1/8/23</td>
+  <td>reference</td>
+  <td>all</td>
+</tr>
+<tr>
+  <td>TF32</td>
+  <td>1/8/10 (in FP32 storage)</td>
+  <td>matmul-only internal precision</td>
+  <td>Ampere+</td>
+</tr>
+<tr>
+  <td>BF16</td>
+  <td>1/8/7</td>
+  <td>FP32 range, low precision: safe for training</td>
+  <td>Ampere+ (Orin ✅)</td>
+</tr>
+<tr>
+  <td>FP16</td>
+  <td>1/5/10</td>
+  <td>max 65504: can overflow in LayerNorm/Softmax</td>
+  <td>all</td>
+</tr>
+<tr>
+  <td><strong>INT8</strong></td>
+  <td>8-bit integer + scale</td>
+  <td>needs calibration of activations</td>
+  <td>all, + DLA on Orin AGX/NX</td>
+</tr>
+<tr>
+  <td><strong>FP8 E4M3 / E5M2</strong></td>
+  <td>1/4/3, 1/5/2</td>
+  <td>E4M3 max 448 (activations+weights), E5M2 max 57344 (gradients)</td>
+  <td>Ada, Hopper, <strong>Blackwell (Thor, RTX 50)</strong>; ❌ Orin</td>
+</tr>
+<tr>
+  <td>INT4 (weight-only)</td>
+  <td>4-bit + per-group scales</td>
+  <td>W4A16: weights 4-bit, math in FP16</td>
+  <td>dequant kernels everywhere; INT4 MMA limited</td>
+</tr>
+<tr>
+  <td><strong>MXFP4</strong> (OCP MX)</td>
+  <td>E2M1 values, <strong>block 32</strong>, power-of-two (E8M0) scale</td>
+  <td>open standard</td>
+  <td>Blackwell</td>
+</tr>
+<tr>
+  <td><strong>NVFP4</strong></td>
+  <td>E2M1 values, <strong>block 16</strong>, <strong>FP8 E4M3 scale</strong> + FP32 tensor scale</td>
+  <td>finer scales → better accuracy than MXFP4</td>
+  <td><strong>Blackwell (Thor, RTX 50)</strong></td>
+</tr>
+</tbody>
+</table>
+
+<p><strong>Quantization math (symmetric, the common case):</strong> <code>q = clamp(round(x / s), -2^(b-1), 2^(b-1)-1)</code>, <code>x̂ = q · s</code>, with <code>s = amax / (2^(b-1)-1)</code>. Everything interesting is in <strong>how you pick <code>amax</code></strong> (calibration) and <strong>over what set of values</strong> (granularity: per-tensor, per-channel, per-block/group).</p>
+
+<h2>2 · Which recipe for which workload (the tradeoff talk)</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Workload on the robot</th>
+  <th>Bottleneck</th>
+  <th>Orin (Ampere) recipe</th>
+  <th>Thor (Blackwell) recipe</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>CNN perception (detection, segmentation, depth)</td>
+  <td>compute</td>
+  <td><strong>INT8 PTQ</strong> (per-channel W, per-tensor A), QAT if &gt; ~1% drop; DLA offload</td>
+  <td>INT8 or FP8; NVFP4 for big backbones</td>
+</tr>
+<tr>
+  <td>ViT / DETR-style transformers</td>
+  <td>compute + softmax/LN sensitivity</td>
+  <td>FP16; INT8 with LN/Softmax kept high-precision</td>
+  <td>FP8</td>
+</tr>
+<tr>
+  <td>LLM / VLM token decode (batch 1)</td>
+  <td><strong>memory bandwidth</strong></td>
+  <td><strong>W4A16 (AWQ/GPTQ)</strong>: fewer bytes per token</td>
+  <td><strong>NVFP4</strong> / FP8 weights + FP8 KV cache</td>
+</tr>
+<tr>
+  <td>VLA action head (diffusion / flow DiT)</td>
+  <td>latency × denoising steps</td>
+  <td>FP16/BF16 + fewer steps + CUDA Graphs; quantize carefully and validate <strong>closed-loop</strong></td>
+  <td>FP8</td>
+</tr>
+<tr>
+  <td>World model video generation (Cosmos)</td>
+  <td>compute + memory</td>
+  <td>usually not on Orin</td>
+  <td>FP8/NVFP4 + step distillation</td>
+</tr>
+</tbody>
+</table>
+
+<blockquote>
+  <p><strong>Critical SA insight:</strong> validate quantized robot models on <em>task metrics</em> (grasp success, tracking failure rate), not just top-1 or MSE. Small per-step errors compound in closed loop.</p>
+</blockquote>
+</div>
+<div class="cell"><pre><code>import sys, copy, math, time
+sys.path.insert(0, &quot;.&quot;)
+from common import *
+import numpy as np
+import torch, torch.nn as nn, torch.nn.functional as F, torchvision
+
+banner(&quot;03 - Quantization / sparsity / distillation&quot;, [&quot;quantization, compression, and distillation&quot;, &quot;TensorRT&quot;])
+dev = device()
+set_seed(0)</code></pre></div>
+<div class="cell"><h2>3 · A real model to quantize: CIFAR-10 ResNet-9 (trained in a few minutes)</h2>
+
+<p>The whole dataset is kept <strong>on the GPU</strong> with GPU-side augmentation. That avoids DataLoader overhead, and it is also the "keep data on the GPU" mindset you need on Jetson.</p>
+</div>
+<div class="cell"><pre><code>tr = torchvision.datasets.CIFAR10(DATA_DIR, train=True, download=True)
+te = torchvision.datasets.CIFAR10(DATA_DIR, train=False, download=True)
+Xtr = torch.tensor(tr.data).permute(0, 3, 1, 2).contiguous().to(dev)
+ytr = torch.tensor(tr.targets).to(dev)
+Xte = torch.tensor(te.data).permute(0, 3, 1, 2).contiguous().to(dev)
+yte = torch.tensor(te.targets).to(dev)
+if QUICK:
+    Xtr, ytr, Xte, yte = Xtr[:2048], ytr[:2048], Xte[:1000], yte[:1000]
+MEAN = torch.tensor([0.4914, 0.4822, 0.4465], device=dev).view(1, 3, 1, 1)
+STD = torch.tensor([0.2470, 0.2435, 0.2616], device=dev).view(1, 3, 1, 1)
+norm = lambda xu8, gain=1.0: ((xu8.float() / 255.0) * gain - MEAN) / STD
+
+def augment(xu8):
+    x = norm(xu8)
+    B = x.shape[0]
+    xp = F.pad(x, (4, 4, 4, 4), mode=&quot;reflect&quot;)
+    i = torch.randint(0, 9, (B,), device=dev); j = torch.randint(0, 9, (B,), device=dev)
+    ar = torch.arange(32, device=dev)
+    rows, cols = (i[:, None] + ar), (j[:, None] + ar)
+    x = xp[torch.arange(B, device=dev)[:, None, None, None], torch.arange(3, device=dev)[None, :, None, None],
+           rows[:, None, :, None], cols[:, None, None, :]]
+    flip = torch.rand(B, device=dev) &lt; 0.5
+    return torch.where(flip[:, None, None, None], x.flip(3), x)
+
+def conv_bn(ci, co):
+    return nn.Sequential(nn.Conv2d(ci, co, 3, padding=1, bias=False), nn.BatchNorm2d(co), nn.ReLU(inplace=True))
+
+class Residual(nn.Module):
+    def __init__(self, c):
+        super().__init__(); self.a, self.b = conv_bn(c, c), conv_bn(c, c)
+    def forward(self, x):
+        return x + self.b(self.a(x))
+
+def resnet9(nc=10):
+    return nn.Sequential(conv_bn(3, 64), conv_bn(64, 128), nn.MaxPool2d(2), Residual(128),
+                         conv_bn(128, 256), nn.MaxPool2d(2), conv_bn(256, 512), nn.MaxPool2d(2), Residual(512),
+                         nn.AdaptiveMaxPool2d(1), nn.Flatten(), nn.Linear(512, nc))
+
+def tiny_cnn(nc=10):  # the &quot;student&quot;: ~40x fewer parameters
+    return nn.Sequential(conv_bn(3, 32), nn.MaxPool2d(2), conv_bn(32, 64), nn.MaxPool2d(2), conv_bn(64, 128),
+                         nn.MaxPool2d(2), nn.AdaptiveAvgPool2d(1), nn.Flatten(), nn.Linear(128, nc))
+
+@torch.inference_mode()
+def evaluate(model, gain=1.0, X=None, y=None, bs=500):
+    X, y = (Xte if X is None else X), (yte if y is None else y)
+    model.eval()
+    correct = 0
+    for k in range(0, len(X), bs):
+        correct += (model(norm(X[k:k + bs], gain)).argmax(1) == y[k:k + bs]).sum().item()
+    return correct / len(X)
+
+def train(model, epochs, lr=0.2, bs=512, teacher=None, T=4.0, alpha=0.9, masks=None, log=True):
+    opt = torch.optim.SGD(model.parameters(), lr=lr, momentum=0.9, nesterov=True, weight_decay=5e-4)
+    spe = math.ceil(len(Xtr) / bs)
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=lr, total_steps=epochs * spe, pct_start=0.25)
+    mods = dict(model.named_modules())
+    if teacher is not None:
+        teacher.eval()
+    for ep in range(epochs):
+        model.train(); t0 = time.time()
+        perm = torch.randperm(len(Xtr), device=dev)
+        for k in range(spe):
+            idx = perm[k * bs:(k + 1) * bs]
+            x, y = augment(Xtr[idx]), ytr[idx]
+            with torch.autocast(&quot;cuda&quot;, dtype=torch.bfloat16, enabled=dev.type == &quot;cuda&quot;):
+                out = model(x)
+                loss = F.cross_entropy(out.float(), y, label_smoothing=0.1)
+                if teacher is not None:
+                    with torch.no_grad():
+                        t = teacher(x).float()
+                    kd = F.kl_div(F.log_softmax(out.float() / T, 1), F.softmax(t / T, 1), reduction=&quot;batchmean&quot;) * T * T
+                    loss = alpha * kd + (1 - alpha) * loss
+            opt.zero_grad(set_to_none=True); loss.backward(); opt.step(); sched.step()
+            if masks:
+                with torch.no_grad():
+                    for name, mk in masks.items():
+                        mods[name].weight.mul_(mk)
+        if log and (ep == epochs - 1 or ep % 3 == 0):
+            print(f&quot;  epoch {ep + 1}/{epochs}  loss {loss.item():.3f}  test acc {evaluate(model):.4f}  ({time.time() - t0:.1f}s)&quot;)
+    return model
+
+teacher = resnet9().to(dev).to(memory_format=torch.channels_last)
+print(f&quot;teacher params: {sum(p.numel() for p in teacher.parameters()) / 1e6:.2f} M&quot;)
+train(teacher, epochs=q(16, 1))
+base_acc = evaluate(teacher)
+print(&quot;FP32 baseline accuracy:&quot;, base_acc)
+save_result(&quot;03&quot;, &quot;teacher&quot;, {&quot;acc&quot;: base_acc})</code></pre></div>
+<div class="cell"><h2>4 · Weight quantization from scratch: granularity is everything</h2>
+
+<p>TensorRT <strong>folds BatchNorm into the convolution weights</strong> before quantizing. Folding multiplies every output channel by a different <code>γ/σ</code>, so channel magnitudes diverge. That is the reason <strong>per-channel</strong> weight scales are the industry default. We fold BN first, as the deployed model would.</p>
+
+<p>Implemented below: INT8 and INT4 (per-tensor, per-channel, per-group), FP8-E4M3, and the two FP4 block formats:</p>
+
+<ul>
+<li><strong>MXFP4</strong>: blocks of 32, scale is a power of two (E8M0).</li>
+<li><strong>NVFP4</strong>: blocks of 16, scale stored in FP8-E4M3, plus one FP32 per-tensor scale. Finer blocks and finer scales make it more accurate than MXFP4 at the same 4 bits.</li>
+</ul>
+</div>
+<div class="cell"><pre><code>def fold_bn(model):
+    m = copy.deepcopy(model).float().eval()
+    for mod in m.modules():
+        if isinstance(mod, nn.Sequential) and len(mod) &gt;= 2 and isinstance(mod[0], nn.Conv2d) and isinstance(mod[1], nn.BatchNorm2d):
+            c, bn = mod[0], mod[1]
+            std = torch.sqrt(bn.running_var + bn.eps)
+            fused = nn.Conv2d(c.in_channels, c.out_channels, c.kernel_size, c.stride, c.padding, bias=True).to(c.weight.device)
+            fused.weight.data = c.weight.data * (bn.weight / std)[:, None, None, None]
+            b0 = c.bias.data if c.bias is not None else torch.zeros_like(bn.running_mean)
+            fused.bias.data = bn.bias + (b0 - bn.running_mean) * bn.weight / std
+            mod[0], mod[1] = fused, nn.Identity()
+    return m
+
+def q_int(w, bits=8, gran=&quot;channel&quot;, group=32):
+    qmax = 2 ** (bits - 1) - 1
+    if gran == &quot;tensor&quot;:
+        s = w.abs().max().clamp_min(1e-12) / qmax
+        return (w / s).round().clamp(-qmax - 1, qmax) * s
+    W = w.reshape(w.shape[0], -1)
+    if gran == &quot;channel&quot;:
+        s = W.abs().amax(1, keepdim=True).clamp_min(1e-12) / qmax
+        return ((W / s).round().clamp(-qmax - 1, qmax) * s).reshape(w.shape)
+    n = W.shape[1]; pad = (-n) % group
+    Wp = F.pad(W, (0, pad)).reshape(W.shape[0], -1, group)
+    s = Wp.abs().amax(2, keepdim=True).clamp_min(1e-12) / qmax
+    return ((Wp / s).round().clamp(-qmax - 1, qmax) * s).reshape(W.shape[0], -1)[:, :n].reshape(w.shape)
+
+def q_fp8(w, gran=&quot;tensor&quot;):
+    if gran == &quot;tensor&quot;:
+        s = w.abs().max().clamp_min(1e-12) / 448.0
+    else:
+        s = w.reshape(w.shape[0], -1).abs().amax(1).clamp_min(1e-12).view(-1, *[1] * (w.dim() - 1)) / 448.0
+    return (w / s).clamp(-448, 448).to(torch.float8_e4m3fn).to(w.dtype) * s
+
+E2M1 = torch.tensor([0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0])
+def round_e2m1(x):
+    g = E2M1.to(x.device, x.dtype)
+    idx = (x.abs().clamp(max=6.0)[..., None] - g).abs().argmin(-1)
+    return torch.sign(x) * g[idx]
+
+def _blocks(w, block):
+    W = w.reshape(w.shape[0], -1); n = W.shape[1]; pad = (-n) % block
+    return F.pad(W, (0, pad)).reshape(W.shape[0], -1, block), n
+
+def q_nvfp4(w, block=16):
+    Wp, n = _blocks(w, block)
+    g = w.abs().max().clamp_min(1e-12) / (448.0 * 6.0)                       # FP32 per-tensor scale
+    bscale = (Wp.abs().amax(2, keepdim=True) / 6.0 / g).clamp(max=448.0)
+    bscale = bscale.to(torch.float8_e4m3fn).to(w.dtype)                       # per-block scale stored as FP8 E4M3
+    eff = (bscale * g).clamp_min(1e-12)
+    return (round_e2m1(Wp / eff) * eff).reshape(w.shape[0], -1)[:, :n].reshape(w.shape)
+
+def q_mxfp4(w, block=32):
+    Wp, n = _blocks(w, block)
+    amax = Wp.abs().amax(2, keepdim=True).clamp_min(1e-12)
+    eff = torch.exp2(torch.ceil(torch.log2(amax / 6.0)))                      # E8M0: power-of-two scale
+    return (round_e2m1(Wp / eff) * eff).reshape(w.shape[0], -1)[:, :n].reshape(w.shape)
+
+def quantize_weights(model, fn):
+    m = copy.deepcopy(model)
+    with torch.no_grad():
+        for mod in m.modules():
+            if isinstance(mod, (nn.Conv2d, nn.Linear)):
+                mod.weight.copy_(fn(mod.weight))
+    return m
+
+folded = fold_bn(teacher)
+print(&quot;folded accuracy (should equal baseline):&quot;, evaluate(folded))
+schemes = {
+    &quot;INT8 per-tensor&quot;: lambda w: q_int(w, 8, &quot;tensor&quot;),
+    &quot;INT8 per-channel&quot;: lambda w: q_int(w, 8, &quot;channel&quot;),
+    &quot;FP8-E4M3 per-tensor&quot;: lambda w: q_fp8(w, &quot;tensor&quot;),
+    &quot;INT4 per-tensor&quot;: lambda w: q_int(w, 4, &quot;tensor&quot;),
+    &quot;INT4 per-channel&quot;: lambda w: q_int(w, 4, &quot;channel&quot;),
+    &quot;INT4 group-32&quot;: lambda w: q_int(w, 4, &quot;group&quot;, 32),
+    &quot;MXFP4 (block 32, E8M0)&quot;: q_mxfp4,
+    &quot;NVFP4 (block 16, E4M3 scale)&quot;: q_nvfp4,
+}
+wq_rows = [{&quot;scheme&quot;: &quot;FP32 (BN folded)&quot;, &quot;acc&quot;: evaluate(folded)}]
+for name, fn in schemes.items():
+    wq_rows.append({&quot;scheme&quot;: name, &quot;acc&quot;: evaluate(quantize_weights(folded, fn))})
+show_table(wq_rows)
+save_result(&quot;03&quot;, &quot;weight_only&quot;, {&quot;rows&quot;: wq_rows})</code></pre></div>
+<div class="cell"><p><strong>What to notice</strong> (be ready to explain each in an interview):</p>
+
+<ol>
+<li>INT8 per-tensor already hurts after BN folding, and INT8 per-channel is nearly lossless.</li>
+<li>At 4 bits, the scale granularity decides everything: per-tensor collapses, per-group recovers.</li>
+<li>NVFP4 vs MXFP4: at the same 4-bit payload, NVFP4's smaller blocks and FP8 (rather than power-of-two) scales usually win. This is the argument for running FP4 on Jetson Thor's Blackwell GPU.</li>
+</ol>
+
+<h2>5 · Activation quantization and calibration (and why night-time data matters)</h2>
+
+<p>Weights are known ahead of time. <strong>Activations are not</strong>, so you estimate their ranges by running <em>calibration data</em> through the network:</p>
+
+<ul>
+<li><strong>max</strong> calibration: the range is set by the largest value ever seen. One outlier wastes most of the INT8 grid.</li>
+<li><strong>percentile / entropy (KL) / MSE</strong> calibration: clip rare outliers to keep resolution for typical values.</li>
+</ul>
+
+<p>The robotics trap: a customer calibrates on daytime data, and the robot then works night shifts. Below we simulate calibrating on <strong>dark images</strong> (pixel gain 0.25) and deploying on normal ones, and the reverse.</p>
+</div>
+<div class="cell"><pre><code>class ActFakeQuant:
+    &quot;&quot;&quot;Per-tensor symmetric INT8 fake-quant on the input of every Conv/Linear, calibrated with hooks.&quot;&quot;&quot;
+    def __init__(self, model, bits=8, method=&quot;max&quot;, pct=99.99):
+        self.model, self.bits, self.method, self.pct = model, bits, method, pct
+        self.layers = [m for m in model.modules() if isinstance(m, (nn.Conv2d, nn.Linear))]
+        self.amax, self.handles = {}, []
+
+    def calibrate(self, batches):
+        stats = {id(l): [] for l in self.layers}
+        def hook(mod, inp):
+            x = inp[0].detach().float().abs().flatten()
+            if self.method == &quot;max&quot;:
+                stats[id(mod)].append(x.max())
+            else:
+                if x.numel() &gt; 2_000_000:
+                    x = x[torch.randint(0, x.numel(), (2_000_000,), device=x.device)]
+                stats[id(mod)].append(torch.quantile(x, self.pct / 100.0))
+        hs = [l.register_forward_pre_hook(hook) for l in self.layers]
+        with torch.inference_mode():
+            for xb in batches:
+                self.model(xb)
+        for h in hs:
+            h.remove()
+        for l in self.layers:
+            v = torch.stack(stats[id(l)])
+            self.amax[id(l)] = v.max() if self.method == &quot;max&quot; else v.mean()
+        return self
+
+    def __enter__(self):
+        qmax = 2 ** (self.bits - 1) - 1
+        def hook(mod, inp):
+            s = self.amax[id(mod)].clamp_min(1e-8) / qmax
+            return ((inp[0] / s).round().clamp(-qmax - 1, qmax) * s,)
+        self.handles = [l.register_forward_pre_hook(hook) for l in self.layers]
+        return self
+
+    def __exit__(self, *a):
+        for h in self.handles:
+            h.remove()
+        self.handles = []
+
+w8 = quantize_weights(folded, schemes[&quot;INT8 per-channel&quot;]).eval()
+calib_idx = torch.randperm(len(Xtr), device=dev)[:q(2048, 256)]
+calib_normal = [norm(Xtr[calib_idx[k:k + 256]]) for k in range(0, len(calib_idx), 256)]
+calib_dark = [norm(Xtr[calib_idx[k:k + 256]], gain=0.25) for k in range(0, len(calib_idx), 256)]
+act_rows = []
+for method in [&quot;max&quot;, &quot;percentile&quot;]:
+    for cname, cb in [(&quot;normal&quot;, calib_normal), (&quot;dark (gain 0.25)&quot;, calib_dark)]:
+        aq = ActFakeQuant(w8, method=method).calibrate(cb)
+        with aq:
+            act_rows.append({&quot;calibration&quot;: method, &quot;calib data&quot;: cname,
+                             &quot;acc on normal&quot;: evaluate(w8, 1.0), &quot;acc on dark&quot;: evaluate(w8, 0.25)})
+act_rows.append({&quot;calibration&quot;: &quot;none (FP32 activations)&quot;, &quot;calib data&quot;: &quot;-&quot;,
+                 &quot;acc on normal&quot;: evaluate(w8, 1.0), &quot;acc on dark&quot;: evaluate(w8, 0.25)})
+show_table(act_rows)
+save_result(&quot;03&quot;, &quot;w8a8_calibration&quot;, {&quot;rows&quot;: act_rows})</code></pre></div>
+<div class="cell"><p>Interpretation guide:</p>
+
+<ul>
+<li>Compare each row against the FP32-activation row. The <em>drop</em> is the quantization cost.</li>
+<li>A calibration set from the wrong lighting regime picks the wrong ranges: too small (clipping) or too large (coarse resolution). The FP32 model also loses accuracy on dark images (domain shift), and quantization stacks on top of that.</li>
+<li><strong>Customer guidance:</strong> build the calibration set from logged robot data covering every operating condition (day, night, glare, rain, different sites). Treat it as a versioned artifact, like the model.</li>
+</ul>
+
+<h2>6 · Doing it properly: TensorRT engines (FP32 / FP16 / INT8 with explicit Q/DQ)</h2>
+
+<p>Modern TensorRT prefers <strong>explicit quantization</strong>: the ONNX graph carries <code>QuantizeLinear/DequantizeLinear</code> (Q/DQ) nodes that encode scales. NVIDIA <strong>Model Optimizer</strong> (<code>pip install nvidia-modelopt[onnx]</code>) inserts them, either into a PyTorch model (<code>modelopt.torch.quantization</code>) or directly into an ONNX file (<code>modelopt.onnx.quantization</code>). The legacy "implicit" INT8 calibrator API is deprecated in TensorRT 10.</p>
+</div>
+<div class="cell"><pre><code>trt_rows = []
+if trt_available():
+    import tensorrt as trt
+    fp32_onnx = ARTIFACTS_DIR / &quot;resnet9_cifar.onnx&quot;
+    export_onnx(teacher.float().eval().to(memory_format=torch.contiguous_format), (torch.randn(1, 3, 32, 32, device=dev),),
+                fp32_onnx, [&quot;input&quot;], [&quot;logits&quot;], dynamic_batch={&quot;input&quot;: 0}, max_batch=512)
+    shapes = {&quot;input&quot;: ((1, 3, 32, 32), (256, 3, 32, 32), (512, 3, 32, 32))}
+    engines = {&quot;FP32&quot;: build_trt_engine(fp32_onnx, ARTIFACTS_DIR / &quot;r9_fp32.engine&quot;, shapes=shapes),
+               &quot;FP16&quot;: build_trt_engine(fp32_onnx, ARTIFACTS_DIR / &quot;r9_fp16.engine&quot;, fp16=True, shapes=shapes)}
+    calib_np = torch.cat(calib_normal)[:512].float().cpu().numpy()
+    int8_onnx = ARTIFACTS_DIR / &quot;resnet9_cifar.int8.qdq.onnx&quot;
+    try:
+        from modelopt.onnx.quantization import quantize as mo_quantize
+        mo_quantize(onnx_path=str(fp32_onnx), quantize_mode=&quot;int8&quot;, calibration_data=calib_np,
+                    calibration_method=&quot;entropy&quot;, output_path=str(int8_onnx))
+        engines[&quot;INT8 (ModelOpt Q/DQ)&quot;] = build_trt_engine(int8_onnx, ARTIFACTS_DIR / &quot;r9_int8.engine&quot;,
+                                                           int8=True, fp16=True, shapes=shapes)
+    except Exception as e:
+        print(&quot;ModelOpt ONNX PTQ unavailable/failed:&quot;, type(e).__name__, str(e)[:300])
+        print(&quot;-&gt; pip install &#x27;nvidia-modelopt[onnx]&#x27;   (CLI: python -m modelopt.onnx.quantization --onnx_path=... &quot;
+              &quot;--quantize_mode=int8 --calibration_data=calib.npy --output_path=...)&quot;)
+
+    def eval_engine(runner, bs=500):
+        correct = 0
+        for k in range(0, len(Xte), bs):
+            out = runner({&quot;input&quot;: norm(Xte[k:k + bs]).contiguous()})[&quot;logits&quot;]
+            correct += (out.float().argmax(1) == yte[k:k + bs]).sum().item()
+        return correct / len(Xte)
+
+    for name, path in engines.items():
+        r = TrtRunner(path)
+        acc = eval_engine(r)
+        x1 = norm(Xte[:1]).contiguous(); x256 = norm(Xte[:256]).contiguous()
+        b1 = bench(lambda: r({&quot;input&quot;: x1}), iters=200, name=f&quot;{name} bs1&quot;)
+        b256 = bench(lambda: r({&quot;input&quot;: x256}), iters=100, name=f&quot;{name} bs256&quot;)
+        trt_rows.append({&quot;engine&quot;: name, &quot;acc&quot;: acc, &quot;bs1_ms&quot;: b1.p50_ms, &quot;bs256_ms&quot;: b256.p50_ms,
+                         &quot;img/s @256&quot;: 256 / (b256.p50_ms / 1e3), &quot;engine_MB&quot;: path.stat().st_size / 1e6})
+    show_table(trt_rows)
+    save_result(&quot;03&quot;, &quot;trt_precisions&quot;, {&quot;rows&quot;: trt_rows})
+else:
+    print(&quot;TensorRT not installed: pip install tensorrt&quot;)</code></pre></div>
+<div class="cell"><h3>Optional: ModelOpt in PyTorch (PTQ → QAT)</h3>
+
+<p>When PTQ loses too much accuracy, <strong>quantization-aware training</strong> fine-tunes <em>with</em> fake-quant in the graph so the weights adapt. ModelOpt makes it a few lines (shown here for INT8; the same API takes <code>FP8_DEFAULT_CFG</code>, <code>NVFP4_DEFAULT_CFG</code>, <code>INT4_AWQ_CFG</code> for LLMs):</p>
+</div>
+<div class="cell"><pre><code>try:
+    import modelopt.torch.quantization as mtq
+    qat_model = copy.deepcopy(teacher).float().eval()
+    def forward_loop(m):
+        for xb in calib_normal:
+            m(xb)
+    qat_model = mtq.quantize(qat_model, mtq.INT8_DEFAULT_CFG, forward_loop)
+    ptq_acc = evaluate(qat_model)
+    train(qat_model, epochs=q(2, 1), lr=0.01, log=False)  # short QAT fine-tune at low LR
+    qat_acc = evaluate(qat_model)
+    print(f&quot;ModelOpt INT8 fake-quant: PTQ acc {ptq_acc:.4f} -&gt; after QAT {qat_acc:.4f} (FP32 {base_acc:.4f})&quot;)
+    save_result(&quot;03&quot;, &quot;modelopt_qat&quot;, {&quot;ptq_acc&quot;: ptq_acc, &quot;qat_acc&quot;: qat_acc, &quot;fp32_acc&quot;: base_acc})
+except Exception as e:
+    print(&quot;ModelOpt torch quantization skipped:&quot;, type(e).__name__, str(e)[:200])</code></pre></div>
+<div class="cell"><h2>7 · 2:4 structured sparsity</h2>
+
+<p>Ampere-and-later Tensor Cores (Orin included) can skip zeros when <strong>every group of 4 consecutive weights along the reduction dimension has at least 2 zeros</strong>. That halves the weight storage and doubles peak math in theory. In practice it only pays off for large, compute-bound layers. Recipe: train dense → prune to 2:4 → fine-tune with the mask fixed → build with <code>SPARSE_WEIGHTS</code>.</p>
+</div>
+<div class="cell"><pre><code>def prune_2_4(model):
+    masks = {}
+    for name, mod in model.named_modules():
+        if isinstance(mod, nn.Conv2d) and mod.in_channels % 4 == 0:
+            w = mod.weight.data                                         # (Co, Ci, kh, kw); reduction dim = Ci
+            g = w.permute(0, 2, 3, 1).reshape(-1, 4)
+            keep = g.abs().topk(2, dim=1).indices
+            mk = torch.zeros_like(g).scatter_(1, keep, 1.0)
+            mk = mk.reshape(w.shape[0], w.shape[2], w.shape[3], w.shape[1]).permute(0, 3, 1, 2).contiguous()
+            mod.weight.data.mul_(mk)
+            masks[name] = mk
+    return masks
+
+sparse = copy.deepcopy(teacher)
+masks = prune_2_4(sparse)
+acc_pruned = evaluate(sparse)
+train(sparse, epochs=q(4, 1), lr=0.05, masks=masks, log=False)
+acc_ft = evaluate(sparse)
+zeros = sum((m == 0).sum().item() for m in masks.values()) / sum(m.numel() for m in masks.values())
+print(f&quot;2:4 pruned: acc right after pruning {acc_pruned:.4f} -&gt; after fine-tune {acc_ft:.4f}  (dense {base_acc:.4f}); &quot;
+      f&quot;zero fraction in pruned layers {zeros:.2f}&quot;)
+sp_row = {&quot;dense_acc&quot;: base_acc, &quot;pruned_acc&quot;: acc_pruned, &quot;finetuned_acc&quot;: acc_ft}
+if trt_available():
+    sp_onnx = ARTIFACTS_DIR / &quot;resnet9_cifar_24.onnx&quot;
+    export_onnx(sparse.float().eval().to(memory_format=torch.contiguous_format), (torch.randn(1, 3, 32, 32, device=dev),),
+                sp_onnx, [&quot;input&quot;], [&quot;logits&quot;], dynamic_batch={&quot;input&quot;: 0}, max_batch=512)
+    e_sp = build_trt_engine(sp_onnx, ARTIFACTS_DIR / &quot;r9_fp16_sparse.engine&quot;, fp16=True, sparse=True, shapes=shapes)
+    e_dn = build_trt_engine(sp_onnx, ARTIFACTS_DIR / &quot;r9_fp16_dense_same_weights.engine&quot;, fp16=True, sparse=False, shapes=shapes)
+    x256 = norm(Xte[:256]).contiguous()
+    rs, rd = TrtRunner(e_sp), TrtRunner(e_dn)
+    sp_row[&quot;fp16_sparse_ms&quot;] = bench(lambda: rs({&quot;input&quot;: x256}), iters=100).p50_ms
+    sp_row[&quot;fp16_dense_ms&quot;] = bench(lambda: rd({&quot;input&quot;: x256}), iters=100).p50_ms
+    print(sp_row)
+save_result(&quot;03&quot;, &quot;sparsity_2_4&quot;, sp_row)</code></pre></div>
+<div class="cell"><p>Don't be surprised by a speedup near 1.0× on this small network. That is the honest answer to give a customer: <em>"2:4 sparsity helps large GEMM-heavy layers (big ViTs, LLM linears). Measure it on your model before committing to a pruning + fine-tuning cycle."</em> TensorRT's verbose build log lists which layers actually picked sparse tactics.</p>
+
+<h2>8 · Knowledge distillation: a smaller model that keeps most of the accuracy</h2>
+
+<p>Train the tiny student (a) alone and (b) to match the teacher's softened outputs (<code>T = 4</code>). In robotics the same idea appears as:</p>
+
+<ul>
+<li><strong>Model distillation</strong>: big VLM backbone → small backbone for the robot.</li>
+<li><strong>Step distillation</strong>: a 10-step diffusion/flow action head → a 1–2 step head (we do this in notebook 12).</li>
+<li><strong>Teacher-student RL</strong>: a privileged-sensor teacher in simulation → a student policy that uses only on-robot sensors.</li>
+</ul>
+</div>
+<div class="cell"><pre><code>student_plain = train(tiny_cnn().to(dev), epochs=q(20, 1), lr=0.1, log=False)
+student_kd = train(tiny_cnn().to(dev), epochs=q(20, 1), lr=0.1, teacher=teacher, log=False)
+n_t = sum(p.numel() for p in teacher.parameters()); n_s = sum(p.numel() for p in student_kd.parameters())
+kd_rows = [{&quot;model&quot;: &quot;teacher ResNet-9&quot;, &quot;params_M&quot;: n_t / 1e6, &quot;acc&quot;: base_acc},
+           {&quot;model&quot;: &quot;student (no KD)&quot;, &quot;params_M&quot;: n_s / 1e6, &quot;acc&quot;: evaluate(student_plain)},
+           {&quot;model&quot;: &quot;student (KD from teacher)&quot;, &quot;params_M&quot;: n_s / 1e6, &quot;acc&quot;: evaluate(student_kd)}]
+show_table(kd_rows)
+save_result(&quot;03&quot;, &quot;distillation&quot;, {&quot;rows&quot;: kd_rows})</code></pre></div>
+<div class="cell"><h2>9 · Summary you can paste into a customer report</h2>
+
+<p>Write 5 bullet points from <strong>your</strong> tables: the precision you recommend for Orin vs Thor, the accuracy cost, the latency gain, and the risks (calibration-data coverage, closed-loop validation).</p>
+
+<h2>Exercises</h2>
+
+<ol>
+<li>Add <strong>SmoothQuant</strong>-style per-channel activation scaling and re-run W8A8 with max calibration. Does it rescue accuracy?</li>
+<li>Quantize the KD student to INT8 with ModelOpt: what is the best accuracy-per-millisecond you can reach?</li>
+<li>Simulate <strong>FP8 activations</strong> (E4M3, per-tensor) and compare to INT8 activations. Which is more robust to the dark-calibration mismatch, and why? (Hint: floating-point formats have <em>relative</em> precision.)</li>
+</ol>
+</div>
+<div class="cell"><pre><code>wq = {r[&quot;scheme&quot;]: r[&quot;acc&quot;] for r in wq_rows}
+x_post(&quot;Quantization from scratch on a CIFAR ResNet (BN folded):\n&quot;
+       &quot;INT4 per-tensor: {a:.1%}\nINT4 group-32: {b:.1%}\nMXFP4: {c:.1%}\nNVFP4: {d:.1%}\nFP32: {e:.1%}\n&quot;
+       &quot;Granularity &gt; bit-width. That&#x27;s why Blackwell (Jetson Thor) FP4 uses 16-element blocks. #TensorRT #PhysicalAI&quot;,
+       a=wq[&quot;INT4 per-tensor&quot;], b=wq[&quot;INT4 group-32&quot;], c=wq[&quot;MXFP4 (block 32, E8M0)&quot;],
+       d=wq[&quot;NVFP4 (block 16, E4M3 scale)&quot;], e=wq[&quot;FP32 (BN folded)&quot;])</code></pre></div></main></body></html>

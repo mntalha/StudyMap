@@ -1,0 +1,307 @@
+{
+ "nodes": [
+  {
+   "id": "img",
+   "type": "layer",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "data": {
+    "kind": "image",
+    "name": "Video frame",
+    "params": {
+     "height": 256,
+     "width": 256
+    }
+   }
+  },
+  {
+   "id": "patch",
+   "type": "layer",
+   "position": {
+    "x": 320,
+    "y": 0
+   },
+   "data": {
+    "kind": "patch_embed",
+    "name": "Patch embedding",
+    "params": {
+     "patch": 16,
+     "dim": 64
+    }
+   }
+  },
+  {
+   "id": "enc",
+   "type": "layer",
+   "position": {
+    "x": 640,
+    "y": 0
+   },
+   "data": {
+    "kind": "transformer",
+    "name": "Hiera image encoder",
+    "params": {
+     "heads": 4,
+     "repeat": 2,
+     "causal": "no"
+    }
+   }
+  },
+  {
+   "id": "bank",
+   "type": "layer",
+   "position": {
+    "x": 640,
+    "y": 420
+   },
+   "data": {
+    "kind": "tensor",
+    "name": "Memory bank (earlier frames)",
+    "params": {
+     "shape": "(B, 256, 64)"
+    }
+   }
+  },
+  {
+   "id": "memattn",
+   "type": "layer",
+   "position": {
+    "x": 960,
+    "y": 0
+   },
+   "data": {
+    "kind": "custom",
+    "name": "Memory attention",
+    "params": {
+     "output": "same"
+    },
+    "code": "def custom(x, memory):\n    g = torch.Generator(device=x.device).manual_seed(1)\n    d, m = x.shape[-1], memory.shape[-1]\n    Wq = torch.randn(d, d, generator=g, device=x.device) / d ** 0.5      # 1. queries: from the tokens written so far\n    Wk = torch.randn(m, d, generator=g, device=x.device) / m ** 0.5      # 2. keys and values: from the image\n    Wv = torch.randn(m, d, generator=g, device=x.device) / m ** 0.5\n    q, k, v = x @ Wq, memory @ Wk, memory @ Wv\n    att = (q @ k.transpose(-2, -1) / d ** 0.5).softmax(-1)               # 3. where each token looks in the image\n    out = x + att @ v                                                    # 4. add what it saw (residual)\n    return out\n"
+   }
+  },
+  {
+   "id": "click",
+   "type": "layer",
+   "position": {
+    "x": 960,
+    "y": 420
+   },
+   "data": {
+    "kind": "tensor",
+    "name": "Prompt: a click",
+    "params": {
+     "shape": "(B, 1, 2)"
+    }
+   }
+  },
+  {
+   "id": "ptok",
+   "type": "layer",
+   "position": {
+    "x": 1280,
+    "y": 420
+   },
+   "data": {
+    "kind": "linear",
+    "name": "Prompt token",
+    "params": {
+     "out_features": 64
+    }
+   }
+  },
+  {
+   "id": "join",
+   "type": "layer",
+   "position": {
+    "x": 1600,
+    "y": 210
+   },
+   "data": {
+    "kind": "concat",
+    "name": "Join: prompt, frame",
+    "params": {
+     "dim": 1
+    }
+   }
+  },
+  {
+   "id": "dec",
+   "type": "layer",
+   "position": {
+    "x": 1920,
+    "y": 210
+   },
+   "data": {
+    "kind": "transformer",
+    "name": "Mask decoder",
+    "params": {
+     "heads": 4,
+     "repeat": 2,
+     "causal": "no"
+    }
+   }
+  },
+  {
+   "id": "grid",
+   "type": "layer",
+   "position": {
+    "x": 2240,
+    "y": 210
+   },
+   "data": {
+    "kind": "custom",
+    "name": "Back to a grid",
+    "params": {
+     "output": "(B, 64, 16, 16)"
+    },
+    "code": "def custom(x):\n    tokens = x[:, 1:]                                                  # 1. drop the prompt: keep the image tokens\n    side = int(tokens.shape[1] ** 0.5)\n    grid = tokens.transpose(1, 2).reshape(x.shape[0], -1, side, side)   # 2. back to a picture: (B, dim, 16, 16)\n    return grid\n"
+   }
+  },
+  {
+   "id": "maskconv",
+   "type": "layer",
+   "position": {
+    "x": 2560,
+    "y": 210
+   },
+   "data": {
+    "kind": "conv2d",
+    "name": "Mask head",
+    "params": {
+     "out_channels": 1,
+     "kernel": 1,
+     "padding": 0
+    }
+   }
+  },
+  {
+   "id": "mask",
+   "type": "layer",
+   "position": {
+    "x": 2880,
+    "y": 210
+   },
+   "data": {
+    "kind": "sigmoid",
+    "name": "Mask",
+    "params": {}
+   }
+  },
+  {
+   "id": "memenc",
+   "type": "layer",
+   "position": {
+    "x": 3200,
+    "y": 420
+   },
+   "data": {
+    "kind": "custom",
+    "name": "Memory encoder",
+    "params": {
+     "output": "(B, 256, 64)"
+    },
+    "code": "def custom(mask, tokens):\n    where = mask.flatten(1)[..., None]              # 1. where the object is (0…1), one number per image token\n    memory = tokens * where                         # 2. what the object looked like: the next frame looks here\n    return memory\n"
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 640
+   },
+   "style": {
+    "width": "640px"
+   },
+   "data": {
+    "text": "**SAM 2** (Meta): click an object once; it is cut out in every frame after. Its trick is **memory**.\n\n- Each frame → **Hiera** encoder → features.\n- **Memory attention** (4 blocks): the frame looks at what the object looked like before (the memory bank: prompted frames, recent frames, and short *object pointers*).\n- **Mask decoder**: your click (or box, or mask) + those features → the mask, its quality, and whether the object is visible at all.\n- **Memory encoder**: the new mask + the frame → a new memory for the next frames.\n- Loss: focal + Dice on the mask, plus IoU and visibility; data: SA-1B, SA-V.\n\n**Best now** (Dec 2026): **SAM 3** (DAVIS17 92.2 J&F; also follows a *concept* from text), SAM 2.1-L (90.7), **SAMURAI** for single-object tracking (LaSOT 74.2 AUC), FC-Track for many objects (MOT17 HOTA 67.0).\n\nSources: [SAM 2](https://arxiv.org/abs/2408.00714) · [SAM 3](https://arxiv.org/abs/2511.16719) · [SAMURAI](https://arxiv.org/abs/2411.11922) · [FC-Track](https://arxiv.org/abs/2603.12758)",
+    "html": "<p><strong>SAM 2</strong> (Meta): click an object once; it is cut out in every frame after. Its trick is <strong>memory</strong>.</p>\n\n<ul>\n<li>Each frame → <strong>Hiera</strong> encoder → features.</li>\n<li><strong>Memory attention</strong> (4 blocks): the frame looks at what the object looked like before (the memory bank: prompted frames, recent frames, and short <em>object pointers</em>).</li>\n<li><strong>Mask decoder</strong>: your click (or box, or mask) + those features → the mask, its quality, and whether the object is visible at all.</li>\n<li><strong>Memory encoder</strong>: the new mask + the frame → a new memory for the next frames.</li>\n<li>Loss: focal + Dice on the mask, plus IoU and visibility; data: SA-1B, SA-V.</li>\n</ul>\n\n<p><strong>Best now</strong> (Dec 2026): <strong>SAM 3</strong> (DAVIS17 92.2 J&F; also follows a <em>concept</em> from text), SAM 2.1-L (90.7), <strong>SAMURAI</strong> for single-object tracking (LaSOT 74.2 AUC), FC-Track for many objects (MOT17 HOTA 67.0).</p>\n\n<p>Sources: <a href=\"https://arxiv.org/abs/2408.00714\">SAM 2</a> · <a href=\"https://arxiv.org/abs/2511.16719\">SAM 3</a> · <a href=\"https://arxiv.org/abs/2411.11922\">SAMURAI</a> · <a href=\"https://arxiv.org/abs/2603.12758\">FC-Track</a></p>\n",
+    "color": "yellow"
+   }
+  },
+  {
+   "id": "drift",
+   "type": "note",
+   "position": {
+    "x": 700,
+    "y": 640
+   },
+   "style": {
+    "width": "420px"
+   },
+   "data": {
+    "text": "**Why trackers drift**: one wrong mask goes into memory, and the next frames trust it. SAMURAI adds motion (a Kalman filter) to pick the right memories.",
+    "html": "<p><strong>Why trackers drift</strong>: one wrong mask goes into memory, and the next frames trust it. SAMURAI adds motion (a Kalman filter) to pick the right memories.</p>\n",
+    "color": "blue"
+   }
+  }
+ ],
+ "edges": [
+  {
+   "id": "e0",
+   "source": "img",
+   "target": "patch"
+  },
+  {
+   "id": "e1",
+   "source": "patch",
+   "target": "enc"
+  },
+  {
+   "id": "e2",
+   "source": "enc",
+   "target": "memattn"
+  },
+  {
+   "id": "e3",
+   "source": "bank",
+   "target": "memattn"
+  },
+  {
+   "id": "e4",
+   "source": "click",
+   "target": "ptok"
+  },
+  {
+   "id": "e5",
+   "source": "ptok",
+   "target": "join"
+  },
+  {
+   "id": "e6",
+   "source": "memattn",
+   "target": "join"
+  },
+  {
+   "id": "e7",
+   "source": "join",
+   "target": "dec"
+  },
+  {
+   "id": "e8",
+   "source": "dec",
+   "target": "grid"
+  },
+  {
+   "id": "e9",
+   "source": "grid",
+   "target": "maskconv"
+  },
+  {
+   "id": "e10",
+   "source": "maskconv",
+   "target": "mask"
+  },
+  {
+   "id": "e11",
+   "source": "mask",
+   "target": "memenc"
+  },
+  {
+   "id": "e12",
+   "source": "memattn",
+   "target": "memenc"
+  }
+ ]
+}

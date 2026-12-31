@@ -1,0 +1,272 @@
+{
+ "nodes": [
+  {
+   "id": "obs",
+   "type": "layer",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "data": {
+    "kind": "tensor",
+    "name": "Observations",
+    "params": {
+     "shape": "(B, 101)"
+    }
+   }
+  },
+  {
+   "id": "norm",
+   "type": "layer",
+   "position": {
+    "x": 320,
+    "y": 0
+   },
+   "data": {
+    "kind": "layernorm",
+    "name": "Normalize",
+    "params": {}
+   }
+  },
+  {
+   "id": "l1",
+   "type": "layer",
+   "position": {
+    "x": 640,
+    "y": 0
+   },
+   "data": {
+    "kind": "linear",
+    "name": "Linear 512",
+    "params": {
+     "out_features": 512
+    }
+   }
+  },
+  {
+   "id": "a1",
+   "type": "layer",
+   "position": {
+    "x": 960,
+    "y": 0
+   },
+   "data": {
+    "kind": "custom",
+    "name": "SiLU",
+    "params": {
+     "output": "same"
+    },
+    "code": "def custom(x):\n    out = x * torch.sigmoid(x)      # Swish (SiLU): smooth, and lets small negative values through\n    return out\n"
+   }
+  },
+  {
+   "id": "l2",
+   "type": "layer",
+   "position": {
+    "x": 1280,
+    "y": 0
+   },
+   "data": {
+    "kind": "linear",
+    "name": "Linear 256",
+    "params": {
+     "out_features": 256
+    }
+   }
+  },
+  {
+   "id": "a2",
+   "type": "layer",
+   "position": {
+    "x": 1600,
+    "y": 0
+   },
+   "data": {
+    "kind": "custom",
+    "name": "SiLU 2",
+    "params": {
+     "output": "same"
+    },
+    "code": "def custom(x):\n    out = x * torch.sigmoid(x)      # Swish (SiLU): smooth, and lets small negative values through\n    return out\n"
+   }
+  },
+  {
+   "id": "l3",
+   "type": "layer",
+   "position": {
+    "x": 1920,
+    "y": 0
+   },
+   "data": {
+    "kind": "linear",
+    "name": "Linear 128",
+    "params": {
+     "out_features": 128
+    }
+   }
+  },
+  {
+   "id": "a3",
+   "type": "layer",
+   "position": {
+    "x": 2240,
+    "y": 0
+   },
+   "data": {
+    "kind": "custom",
+    "name": "SiLU 3",
+    "params": {
+     "output": "same"
+    },
+    "code": "def custom(x):\n    out = x * torch.sigmoid(x)      # Swish (SiLU): smooth, and lets small negative values through\n    return out\n"
+   }
+  },
+  {
+   "id": "out",
+   "type": "layer",
+   "position": {
+    "x": 2560,
+    "y": 0
+   },
+   "data": {
+    "kind": "linear",
+    "name": "Action (14 joints)",
+    "params": {
+     "out_features": 14
+    }
+   }
+  },
+  {
+   "id": "targets",
+   "type": "layer",
+   "position": {
+    "x": 2880,
+    "y": -160
+   },
+   "data": {
+    "kind": "custom",
+    "name": "Joint targets",
+    "params": {
+     "output": "(B, 14)"
+    },
+    "code": "def custom(x):\n    action = torch.tanh(x)                          # 1. one number in −1…1 for each of the 14 joints\n    home = torch.zeros(14)                          # 2. the standing pose (radians; zeros here)\n    target = home + 0.25 * action                   # 3. move at most 0.25 rad from it, at 50 Hz\n    return target\n"
+   }
+  },
+  {
+   "id": "ppo",
+   "type": "layer",
+   "position": {
+    "x": 2880,
+    "y": 160
+   },
+   "data": {
+    "kind": "custom",
+    "name": "PPO loss",
+    "params": {
+     "output": "()"
+    },
+    "code": "def custom(mean):\n    g = torch.Generator(device=mean.device).manual_seed(4)\n    tried = mean.detach() + 0.1 * torch.randn(mean.shape, generator=g, device=mean.device)  # 1. what the robot tried\n    old = torch.distributions.Normal(mean.detach(), 0.1).log_prob(tried).sum(-1)  # 2. how likely it was before…\n    new = torch.distributions.Normal(mean, 0.1).log_prob(tried).sum(-1)           #    …and with the policy now\n    ratio = torch.exp(new - old)\n    advantage = torch.tensor([1.5])                 # 3. it went better than expected (from the rewards)\n    loss = -torch.min(ratio * advantage, ratio.clamp(0.8, 1.2) * advantage).mean()   # 4. PPO: more of it, clipped\n    return loss\n"
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 320
+   },
+   "style": {
+    "width": "640px"
+   },
+   "data": {
+    "text": "**Open Duck Mini v2**: a small open-source droid (like Disney’s BDX) that learned to walk in a simulator, then walks for real.\n\n- **Observations (101 numbers)**: gyro 3, accelerometer 3, commands 7, joint positions 14, velocities 14, the last 3 actions 42, motor targets 14, foot contacts 2, gait phase 2.\n- **Policy**: an MLP 101 → 512 → 256 → 128 → 14 with Swish (SiLU); **tanh** keeps each joint within 0.25 rad of its home pose. Runs at **50 Hz** (physics at 500 Hz).\n- **Training**: MuJoCo MJX + Brax **PPO**, 8,192 robots at once, 150M steps. Rewards: follow the speed command, imitate a reference gait, stay up; costs: torque, jerky actions.\n- **Domain randomization** (friction, mass, motor gains, sensor noise, delays) so it survives the real world. Robot: 14 Feetech STS3215 servos.\n\nSources: [Open Duck Playground](https://github.com/apirrone/Open_Duck_Playground) · [a reproduction](https://github.com/SeanEZhou/openduck) · [Disney BDX paper](https://arxiv.org/abs/2501.05204) · [NVIDIA Newton](https://developer.nvidia.com/blog/announcing-newton-an-open-source-physics-engine-for-robotics-simulation/)",
+    "html": "<p><strong>Open Duck Mini v2</strong>: a small open-source droid (like Disney’s BDX) that learned to walk in a simulator, then walks for real.</p>\n\n<ul>\n<li><strong>Observations (101 numbers)</strong>: gyro 3, accelerometer 3, commands 7, joint positions 14, velocities 14, the last 3 actions 42, motor targets 14, foot contacts 2, gait phase 2.</li>\n<li><strong>Policy</strong>: an MLP 101 → 512 → 256 → 128 → 14 with Swish (SiLU); <strong>tanh</strong> keeps each joint within 0.25 rad of its home pose. Runs at <strong>50 Hz</strong> (physics at 500 Hz).</li>\n<li><strong>Training</strong>: MuJoCo MJX + Brax <strong>PPO</strong>, 8,192 robots at once, 150M steps. Rewards: follow the speed command, imitate a reference gait, stay up; costs: torque, jerky actions.</li>\n<li><strong>Domain randomization</strong> (friction, mass, motor gains, sensor noise, delays) so it survives the real world. Robot: 14 Feetech STS3215 servos.</li>\n</ul>\n\n<p>Sources: <a href=\"https://github.com/apirrone/Open_Duck_Playground\">Open Duck Playground</a> · <a href=\"https://github.com/SeanEZhou/openduck\">a reproduction</a> · <a href=\"https://arxiv.org/abs/2501.05204\">Disney BDX paper</a> · <a href=\"https://developer.nvidia.com/blog/announcing-newton-an-open-source-physics-engine-for-robotics-simulation/\">NVIDIA Newton</a></p>\n",
+    "color": "yellow"
+   }
+  },
+  {
+   "id": "ppo-note",
+   "type": "note",
+   "position": {
+    "x": 700,
+    "y": 320
+   },
+   "style": {
+    "width": "420px"
+   },
+   "data": {
+    "text": "**PPO in one line**: do more of the actions that went better than expected (the advantage), but never change the policy too much in one step (the ratio is clipped to 0.8–1.2). Open **PPO loss** to see it, and Backward to see its gradient reach every layer.",
+    "html": "<p><strong>PPO in one line</strong>: do more of the actions that went better than expected (the advantage), but never change the policy too much in one step (the ratio is clipped to 0.8–1.2). Open <strong>PPO loss</strong> to see it, and Backward to see its gradient reach every layer.</p>\n",
+    "color": "blue"
+   }
+  },
+  {
+   "id": "disney",
+   "type": "note",
+   "position": {
+    "x": 700,
+    "y": 560
+   },
+   "style": {
+    "width": "420px"
+   },
+   "data": {
+    "text": "**Disney’s BDX droid** uses the same idea in Isaac Gym: PPO, 3 layers of 512 (ELU), separate policies for walking, standing and moves. NVIDIA, Disney and Google DeepMind now build **Newton**, a physics engine for this.",
+    "html": "<p><strong>Disney’s BDX droid</strong> uses the same idea in Isaac Gym: PPO, 3 layers of 512 (ELU), separate policies for walking, standing and moves. NVIDIA, Disney and Google DeepMind now build <strong>Newton</strong>, a physics engine for this.</p>\n",
+    "color": "green"
+   }
+  }
+ ],
+ "edges": [
+  {
+   "id": "e0",
+   "source": "obs",
+   "target": "norm"
+  },
+  {
+   "id": "e1",
+   "source": "norm",
+   "target": "l1"
+  },
+  {
+   "id": "e2",
+   "source": "l1",
+   "target": "a1"
+  },
+  {
+   "id": "e3",
+   "source": "a1",
+   "target": "l2"
+  },
+  {
+   "id": "e4",
+   "source": "l2",
+   "target": "a2"
+  },
+  {
+   "id": "e5",
+   "source": "a2",
+   "target": "l3"
+  },
+  {
+   "id": "e6",
+   "source": "l3",
+   "target": "a3"
+  },
+  {
+   "id": "e7",
+   "source": "a3",
+   "target": "out"
+  },
+  {
+   "id": "e8",
+   "source": "out",
+   "target": "targets"
+  },
+  {
+   "id": "e9",
+   "source": "out",
+   "target": "ppo"
+  }
+ ]
+}

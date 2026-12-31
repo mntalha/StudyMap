@@ -1,0 +1,501 @@
+<!doctype html><html><head><meta charset="utf-8"><title>8-week plan: learn → measure → post → rehearse</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><h1>8-week plan: learn → measure → post → rehearse</h1>
+
+<p><strong>Time budget:</strong> ~1.5–2 h on weekdays, 3–4 h on one weekend day (≈12–15 h/week). Every day has three parts:</p>
+
+<ol>
+<li><strong>Build</strong> (a notebook section). The output is a number in <code>results/results.jsonl</code>.</li>
+<li><strong>Post</strong> (X; see <a href="04_X_BUILD_IN_PUBLIC.md"><code>04_X_BUILD_IN_PUBLIC.md</code></a>). The notebook prints a draft with your real numbers into <code>results/x_posts.md</code>.</li>
+<li><strong>Drill</strong> (10 min): answer one interview question out loud (<a href="05_INTERVIEW_PREP.md"><code>05_INTERVIEW_PREP.md</code></a>), record yourself, keep it under 2 minutes.</li>
+</ol>
+
+<h2>Day 0 (today): apply and set up the machine</h2>
+
+<ul>
+<li><input type="checkbox" class="task-list-item-checkbox" disabled> <strong>Apply to JR2020829 now</strong> with your current NVIDIA-tailored resume (Workday). Also apply to related openings in the same "Similar Jobs" list where you meet the requirements.</li>
+<li><input type="checkbox" class="task-list-item-checkbox" disabled> Find 3–5 NVIDIA robotics Solutions Architects / Jetson DevRel people on LinkedIn. Don't ask for a referral yet. Follow them, read what they post, and come back in week 3 with your capstone results.</li>
+<li><input type="checkbox" class="task-list-item-checkbox" disabled> Start <a href="08_WSL2_SETUP.md"><code>08_WSL2_SETUP.md</code></a> (driver, WSL2 Ubuntu 24.04, venv, Docker).</li>
+<li><input type="checkbox" class="task-list-item-checkbox" disabled> Pin a new X bio: <em>"Edge AI / Physical AI engineer · embedded C/C++ &amp; RTOS → on-device AI · building GPU-accelerated robot perception in public."</em></li>
+</ul>
+
+<h2>Fast track (a recruiter calls before week 4)</h2>
+
+<p>Do these in order (~10 days): <strong>02</strong> (TensorRT) → <strong>04</strong> (profiling) → <strong>12</strong> (mini-VLA) → <strong>13</strong> (GR00T) → <strong>17</strong> (sizing) → <strong>18</strong> (capstone) → <a href="05_INTERVIEW_PREP.md"><code>docs/05</code></a> parts 2–4 → proposal deck from <a href="06_PROPOSAL_LOWLIGHT_PERCEPTION.md"><code>docs/06</code></a>. Ask the recruiter what the loop looks like and whether there's a presentation round.</p>
+
+<hr />
+
+<h2>Week 1: GPU and TensorRT foundations</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Day</th>
+  <th>Build</th>
+  <th>Post (theme)</th>
+  <th>Drill</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Mon</td>
+  <td>Finish setup; <strong>NB00</strong>: inventory + roofline</td>
+  <td>Day 1: "measured my GPU roofline"</td>
+  <td>"Explain memory-bound vs compute-bound with a robot example"</td>
+</tr>
+<tr>
+  <td>Tue</td>
+  <td><strong>NB01</strong> §1–3: coalescing, transpose, fused preprocess</td>
+  <td>Fusion: 5 ops vs 1 kernel</td>
+  <td>"Why is Jetson more sensitive to memory traffic?"</td>
+</tr>
+<tr>
+  <td>Wed</td>
+  <td><strong>NB01</strong> §4–6: streams, zero-copy, roofline plot</td>
+  <td>Zero-copy on desktop vs Jetson</td>
+  <td>"What is NVMM and why does it matter?"</td>
+</tr>
+<tr>
+  <td>Thu</td>
+  <td><strong>NB02</strong> §1–4: export, engines, verification, inspection</td>
+  <td>What TensorRT actually does (thread)</td>
+  <td>"Why aren't engines portable?"</td>
+</tr>
+<tr>
+  <td>Fri</td>
+  <td><strong>NB02</strong> §5–8: benchmark matrix, trtexec, Polygraphy</td>
+  <td>Benchmark chart (eager → TRT + CUDA Graphs)</td>
+  <td>"A customer's TRT model gives NaNs in FP16, what next?"</td>
+</tr>
+<tr>
+  <td>Sat</td>
+  <td>Re-read NB02's debugging playbook; write a 1-page "TensorRT checklist" in your own words</td>
+  <td>News + take: a Jetson/TensorRT release note</td>
+  <td>Mock: 5-min whiteboard of the TRT build pipeline</td>
+</tr>
+<tr>
+  <td>Sun</td>
+  <td>Rest / catch-up; review week's posts' replies</td>
+  <td>Weekly recap thread</td>
+  <td>—</td>
+</tr>
+</tbody>
+</table>
+
+<h2>Week 2: Quantization and profiling</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Day</th>
+  <th>Build</th>
+  <th>Post</th>
+  <th>Drill</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Mon</td>
+  <td><strong>NB03</strong> §3–4: train ResNet-9; weight quant from scratch</td>
+  <td>INT4 per-tensor vs group vs NVFP4</td>
+  <td>"Explain NVFP4 vs MXFP4 in 60 s"</td>
+</tr>
+<tr>
+  <td>Tue</td>
+  <td><strong>NB03</strong> §5: activation calibration, night vs day</td>
+  <td>Calibrate on night data (your low-light angle)</td>
+  <td>"INT8 accuracy dropped only at night, why?"</td>
+</tr>
+<tr>
+  <td>Wed</td>
+  <td><strong>NB03</strong> §6–8: ModelOpt + TRT INT8, 2:4, KD</td>
+  <td>INT8 engine: accuracy/latency/size</td>
+  <td>"When does 2:4 sparsity pay off?"</td>
+</tr>
+<tr>
+  <td>Thu</td>
+  <td><strong>NB04</strong> §1–2: six-level pipeline, torch.profiler</td>
+  <td>Waterfall chart</td>
+  <td>"Walk me through how you profile a slow pipeline"</td>
+</tr>
+<tr>
+  <td>Fri</td>
+  <td><strong>NB04</strong> §3–5: nsys timeline, tegrastats</td>
+  <td>nsys screenshot before/after</td>
+  <td>"What does EMC_FREQ tell you on a Jetson?"</td>
+</tr>
+<tr>
+  <td>Sat</td>
+  <td>Write a "profiling report" for level 0 → level 4 (template in NB04)</td>
+  <td>Thread: 5 fixes that weren't the model</td>
+  <td>Mock customer call: "we only get 9 FPS"</td>
+</tr>
+<tr>
+  <td>Sun</td>
+  <td>Catch-up</td>
+  <td>Weekly recap</td>
+  <td>—</td>
+</tr>
+</tbody>
+</table>
+
+<h2>Week 3: Cameras, ISP, sensors (your home turf)</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Day</th>
+  <th>Build</th>
+  <th>Post</th>
+  <th>Drill</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Mon</td>
+  <td><strong>NB05</strong> §2–3: RAW simulator, GPU ISP</td>
+  <td>"I wrote a camera ISP in PyTorch"</td>
+  <td>"Walk me through a Jetson camera pipeline end to end"</td>
+</tr>
+<tr>
+  <td>Tue</td>
+  <td><strong>NB05</strong> §4–5: quality vs light; ISP tuning for machines</td>
+  <td>Best-PSNR ≠ best-for-VSLAM</td>
+  <td>"What is ISP tuning and who does it?"</td>
+</tr>
+<tr>
+  <td>Wed</td>
+  <td><strong>NB05</strong> §6–8: throughput, NVENC, bring-up playbook</td>
+  <td>Mpix/s chart</td>
+  <td>"A GMSL camera shows CSI errors, how do you debug?"</td>
+</tr>
+<tr>
+  <td>Thu</td>
+  <td><strong>NB06</strong> §1–2: Allan variance, Mahony</td>
+  <td>IMU noise from 1 h of data</td>
+  <td>"How do you get IMU noise params for VIO?"</td>
+</tr>
+<tr>
+  <td>Fri</td>
+  <td><strong>NB06</strong> §3–6: GPU LiDAR, deskew, extrinsics, time sync</td>
+  <td>Deskew: X cm → Y cm</td>
+  <td>"1 ms timestamp error at 1 rad/s: how many pixels?"</td>
+</tr>
+<tr>
+  <td>Sat</td>
+  <td><strong>First outreach</strong>: share NB05/NB06 results with 1–2 NVIDIA robotics people you followed (comment thoughtfully on their posts)</td>
+  <td>Thread: "What low light does to a robot's eyes"</td>
+  <td>Mock: explain PTP vs hardware trigger</td>
+</tr>
+<tr>
+  <td>Sun</td>
+  <td>Catch-up</td>
+  <td>Weekly recap</td>
+  <td>—</td>
+</tr>
+</tbody>
+</table>
+
+<h2>Week 4: ROS 2 and VSLAM</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Day</th>
+  <th>Build</th>
+  <th>Post</th>
+  <th>Drill</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Mon</td>
+  <td>Install ROS 2 Lyrical (buildfarm); <strong>NB07</strong> §2: QoS experiment</td>
+  <td>QoS latency table</td>
+  <td>"QoS incompatibility: symptoms and fix"</td>
+</tr>
+<tr>
+  <td>Tue</td>
+  <td><strong>NB07</strong> §3–4: executors; build the C++ composable package</td>
+  <td>Same buffer address = zero copy</td>
+  <td>"Explain intra-process comms vs loaned messages vs rosidl::Buffer"</td>
+</tr>
+<tr>
+  <td>Wed</td>
+  <td><strong>NB07</strong> §5–7: GPU inference node; try Isaac ROS apt packages</td>
+  <td>Where the ms go in a ROS 2 GPU node</td>
+  <td>"What changed from NITROS to Isaac ROS 5?"</td>
+</tr>
+<tr>
+  <td>Thu</td>
+  <td><strong>NB08</strong> Part A: VO from scratch + ATE/RPE</td>
+  <td>Drift vs lighting plot</td>
+  <td>"ATE vs RPE?"</td>
+</tr>
+<tr>
+  <td>Fri</td>
+  <td><strong>NB08</strong> Part B: PyCuVSLAM v17 on TUM; low-light stress test</td>
+  <td>cuVSLAM under 2% light</td>
+  <td>"VSLAM fails in a dark warehouse: options?"</td>
+</tr>
+<tr>
+  <td>Sat</td>
+  <td>Write the ROS 2 debugging checklist (QoS, tf, timestamps, DDS buffers)</td>
+  <td>Thread: ROS 2 Lyrical for edge GPUs</td>
+  <td>Mock: design a 4-camera AMR perception graph</td>
+</tr>
+<tr>
+  <td>Sun</td>
+  <td>Catch-up</td>
+  <td>Weekly recap</td>
+  <td>—</td>
+</tr>
+</tbody>
+</table>
+
+<h2>Week 5: Sim-to-real</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Day</th>
+  <th>Build</th>
+  <th>Post</th>
+  <th>Drill</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Mon</td>
+  <td><strong>NB09</strong> §1–3: batched sim, CEM, nominal vs real</td>
+  <td>0% → 100% with DR</td>
+  <td>"List the sources of the sim-to-real gap"</td>
+</tr>
+<tr>
+  <td>Tue</td>
+  <td><strong>NB09</strong> §4–6: heat maps, SysID through differentiable sim</td>
+  <td>Robustness heat map</td>
+  <td>"DR vs SysID: when each?"</td>
+</tr>
+<tr>
+  <td>Wed</td>
+  <td>Isaac Lab 3.0 install; <strong>NB10</strong> §1: Newton training</td>
+  <td>Training time with Newton (no Isaac Sim)</td>
+  <td>"What's new in Isaac Lab 3.0?"</td>
+</tr>
+<tr>
+  <td>Thu</td>
+  <td><strong>NB10</strong> §2: policy → ONNX → TensorRT</td>
+  <td>Policy latency in TRT</td>
+  <td>"Why is policy inference rarely the bottleneck?"</td>
+</tr>
+<tr>
+  <td>Fri</td>
+  <td>Isaac Sim 6.2 on Windows; <strong>NB10</strong> §3: low-light SDG</td>
+  <td>Synthetic night-shift data with labels</td>
+  <td>"How do you validate sim-to-real for a customer?"</td>
+</tr>
+<tr>
+  <td>Sat</td>
+  <td>Draft the sim-to-real validation checklist as a workshop slide</td>
+  <td>Thread: latency is the silent reality gap</td>
+  <td>Mock: customer says "policy works in sim, not on robot"</td>
+</tr>
+<tr>
+  <td>Sun</td>
+  <td>Catch-up</td>
+  <td>Weekly recap</td>
+  <td>—</td>
+</tr>
+</tbody>
+</table>
+
+<h2>Week 6: VLMs, VLAs, GR00T</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Day</th>
+  <th>Build</th>
+  <th>Post</th>
+  <th>Drill</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Mon</td>
+  <td><strong>NB11</strong> §3–5: TTFT, tok/s, vision tokens, NF4</td>
+  <td>TTFT vs image size</td>
+  <td>"Why is decode bandwidth-bound?"</td>
+</tr>
+<tr>
+  <td>Tue</td>
+  <td><strong>NB11</strong> §6–7: vLLM; Jetson projections</td>
+  <td>Projection vs NVIDIA's published numbers</td>
+  <td>"Size a 2B VLM for Orin NX vs Thor"</td>
+</tr>
+<tr>
+  <td>Wed</td>
+  <td><strong>NB12</strong> §1–5: build + train mini-VLA; multimodality plot</td>
+  <td>Regression vs flow matching (image)</td>
+  <td>"Why do VLAs use flow/diffusion heads?"</td>
+</tr>
+<tr>
+  <td>Thu</td>
+  <td><strong>NB12</strong> §6–8: latency anatomy, TRT, distillation, RTC</td>
+  <td>1-step distilled head</td>
+  <td>"Explain action chunking and RTC"</td>
+</tr>
+<tr>
+  <td>Fri</td>
+  <td><strong>NB13</strong> §1–3: GR00T N1.7 install, zero-shot, LIBERO, TRT</td>
+  <td>GR00T eager vs TRT on 16 GB</td>
+  <td>"GR00T at 8 Hz on Thor → 25 Hz: plan?"</td>
+</tr>
+<tr>
+  <td>Sat</td>
+  <td><strong>NB13</strong> §4–6: FP8 / NVFP4 (RTX 50), nsys profile</td>
+  <td>Thread: deploying GR00T, what matters</td>
+  <td>Mock: VLA deployment architecture review</td>
+</tr>
+<tr>
+  <td>Sun</td>
+  <td>Catch-up</td>
+  <td>Weekly recap</td>
+  <td>—</td>
+</tr>
+</tbody>
+</table>
+
+<h2>Week 7: World models, Holoscan/Isaac OS, real-time</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Day</th>
+  <th>Build</th>
+  <th>Post</th>
+  <th>Drill</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Mon</td>
+  <td><strong>NB14</strong> §4: Cosmos-Reason2 as rollout judge</td>
+  <td>VLM-as-judge accuracy</td>
+  <td>"Which Cosmos models run on Jetson?"</td>
+</tr>
+<tr>
+  <td>Tue</td>
+  <td><strong>NB14</strong> §5–7 + read Cosmos 3 paper abstract</td>
+  <td>News + take: Cosmos 3 for robot builders</td>
+  <td>"How is distillation used for world models?"</td>
+</tr>
+<tr>
+  <td>Wed</td>
+  <td><strong>NB15</strong> §2–3: Holoscan 5 examples + robot graph</td>
+  <td>Partitions vs jitter table</td>
+  <td>"Explain Holoscan 5's temporal contracts"</td>
+</tr>
+<tr>
+  <td>Thu</td>
+  <td><strong>NB15</strong> §4–5: Isaac OS SO-101 mock; Green Contexts</td>
+  <td>Isaac OS first run</td>
+  <td>"Isaac ROS vs Isaac OS vs Holoscan?"</td>
+</tr>
+<tr>
+  <td>Fri</td>
+  <td><strong>NB16</strong>: jitter probe, SCHED_FIFO, load</td>
+  <td>Jitter histogram</td>
+  <td>"Design core isolation for a Thor humanoid"</td>
+</tr>
+<tr>
+  <td>Sat</td>
+  <td>Write your "real-time + AI on one chip" one-pager</td>
+  <td>Thread: determinism is a design decision</td>
+  <td>Mock: safety question (IGX Thor, Halos)</td>
+</tr>
+<tr>
+  <td>Sun</td>
+  <td>Catch-up</td>
+  <td>Weekly recap</td>
+  <td>—</td>
+</tr>
+</tbody>
+</table>
+
+<h2>Week 8: Sizing, capstone, proposal, interviews</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Day</th>
+  <th>Build</th>
+  <th>Post</th>
+  <th>Drill</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Mon</td>
+  <td><strong>NB17</strong>: sizing calculator, AMR + humanoid budgets</td>
+  <td>Sizing calculator demo</td>
+  <td>Full system-design mock (AMR)</td>
+</tr>
+<tr>
+  <td>Tue</td>
+  <td><strong>NB18</strong> §1–3: train enhancer, image quality</td>
+  <td>Enhancer before/after grid</td>
+  <td>"Tell me about a PoC you built"</td>
+</tr>
+<tr>
+  <td>Wed</td>
+  <td><strong>NB18</strong> §4–5: feature metric, TRT FP16/INT8</td>
+  <td>Feature matches vs light (chart)</td>
+  <td>"What would you measure first on a Jetson?"</td>
+</tr>
+<tr>
+  <td>Thu</td>
+  <td><strong>NB18</strong> §6–7: cuVSLAM with enhancer; evidence table</td>
+  <td><strong>Main announcement thread</strong> (capstone)</td>
+  <td>Mock: 10-min proposal presentation</td>
+</tr>
+<tr>
+  <td>Fri</td>
+  <td>Fill <a href="06_PROPOSAL_LOWLIGHT_PERCEPTION.md"><code>docs/06</code></a> with your numbers; make a 6-slide deck</td>
+  <td>Link to the public write-up</td>
+  <td>Behavioral STAR run-through (all 8 stories)</td>
+</tr>
+<tr>
+  <td>Sat</td>
+  <td><strong>Second outreach</strong>: message 2–3 SAs/HMs with the capstone thread + 3-line pitch (templates in doc 06)</td>
+  <td>Weekly recap + "what I learned in 8 weeks" thread</td>
+  <td>Full mock loop with a friend (or record yourself)</td>
+</tr>
+<tr>
+  <td>Sun</td>
+  <td>Rest</td>
+  <td>—</td>
+  <td>—</td>
+</tr>
+</tbody>
+</table>
+
+<h2>After week 8</h2>
+
+<ul>
+<li>Publish a <strong>public portfolio repo</strong> (cleaned notebooks + <code>results/</code> + figures) and keep this one private (it holds interview prep).</li>
+<li>Keep one post per weekday: "news + edge take" on new NVIDIA robotics releases. You now have the depth to comment credibly.</li>
+<li>If you get access to any Jetson: run NB02/04/16/18 there and post the side-by-side numbers. That single post addresses the biggest gap in your profile.</li>
+</ul>
+</main></body></html>

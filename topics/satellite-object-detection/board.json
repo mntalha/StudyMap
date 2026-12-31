@@ -1,0 +1,218 @@
+{
+ "nodes": [
+  {
+   "id": "img",
+   "type": "layer",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "data": {
+    "kind": "image",
+    "name": "Satellite image",
+    "params": {
+     "height": 256,
+     "width": 256
+    }
+   }
+  },
+  {
+   "id": "stem",
+   "type": "layer",
+   "position": {
+    "x": 320,
+    "y": 0
+   },
+   "data": {
+    "kind": "conv2d",
+    "name": "Stem",
+    "params": {
+     "out_channels": 64,
+     "kernel": 4,
+     "stride": 4,
+     "padding": 0
+    }
+   }
+  },
+  {
+   "id": "strip",
+   "type": "layer",
+   "position": {
+    "x": 640,
+    "y": 0
+   },
+   "data": {
+    "kind": "custom",
+    "name": "Strip block",
+    "params": {
+     "output": "same"
+    },
+    "code": "def custom(x):\n    g = torch.Generator(device=x.device).manual_seed(5)\n    C = x.shape[1]\n    wide = torch.randn(C, 1, 1, 19, generator=g, device=x.device) * 0.05   # 1. a long thin filter: 1×19 across…\n    tall = torch.randn(C, 1, 19, 1, generator=g, device=x.device) * 0.05   #    …and 19×1 down, one per channel\n    h = F.conv2d(x, wide, padding=(0, 9), groups=C)\n    h = F.conv2d(h, tall, padding=(9, 0), groups=C)  # 2. together they see long objects: ships, bridges, runways\n    out = x + x * torch.sigmoid(h)                  # 3. reweight the features, add the input (residual)\n    return out\n"
+   }
+  },
+  {
+   "id": "bn",
+   "type": "layer",
+   "position": {
+    "x": 960,
+    "y": 0
+   },
+   "data": {
+    "kind": "batchnorm",
+    "name": "BatchNorm2d",
+    "params": {}
+   }
+  },
+  {
+   "id": "down",
+   "type": "layer",
+   "position": {
+    "x": 1280,
+    "y": 0
+   },
+   "data": {
+    "kind": "conv2d",
+    "name": "Downsample",
+    "params": {
+     "out_channels": 128,
+     "kernel": 2,
+     "stride": 2,
+     "padding": 0
+    }
+   }
+  },
+  {
+   "id": "strip2",
+   "type": "layer",
+   "position": {
+    "x": 1600,
+    "y": 0
+   },
+   "data": {
+    "kind": "custom",
+    "name": "Strip block 2",
+    "params": {
+     "output": "same"
+    },
+    "code": "def custom(x):\n    g = torch.Generator(device=x.device).manual_seed(5)\n    C = x.shape[1]\n    wide = torch.randn(C, 1, 1, 19, generator=g, device=x.device) * 0.05   # 1. a long thin filter: 1×19 across…\n    tall = torch.randn(C, 1, 19, 1, generator=g, device=x.device) * 0.05   #    …and 19×1 down, one per channel\n    h = F.conv2d(x, wide, padding=(0, 9), groups=C)\n    h = F.conv2d(h, tall, padding=(9, 0), groups=C)  # 2. together they see long objects: ships, bridges, runways\n    out = x + x * torch.sigmoid(h)                  # 3. reweight the features, add the input (residual)\n    return out\n"
+   }
+  },
+  {
+   "id": "cells",
+   "type": "layer",
+   "position": {
+    "x": 1920,
+    "y": 0
+   },
+   "data": {
+    "kind": "to_tokens",
+    "name": "Grid → tokens",
+    "params": {}
+   }
+  },
+  {
+   "id": "cls",
+   "type": "layer",
+   "position": {
+    "x": 2240,
+    "y": -160
+   },
+   "data": {
+    "kind": "linear",
+    "name": "Class head (15 + none)",
+    "params": {
+     "out_features": 16
+    }
+   }
+  },
+  {
+   "id": "box",
+   "type": "layer",
+   "position": {
+    "x": 2240,
+    "y": 160
+   },
+   "data": {
+    "kind": "linear",
+    "name": "Rotated box head",
+    "params": {
+     "out_features": 5
+    }
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 400
+   },
+   "style": {
+    "width": "640px"
+   },
+   "data": {
+    "text": "**Finding ships, planes and cars from space**, with **rotated** boxes (x, y, w, h, angle): seen from above, objects lie at any angle.\n\n**Strip R-CNN** (2025) — one of the best on DOTA:\n- **StripNet** backbone: long thin filters (**1×19 and 19×1**) see elongated objects with few weights.\n- Feature pyramid (small objects) → **oriented proposals** → rotated RoIAlign (each 256×7×7) → heads for class, angle and position. The board runs a simpler one-stage version: a class and a rotated box per grid cell.\n- Loss: cross-entropy for the class, Smooth-L1 for the box.\n\n**Scores** (DOTA-v1.0 mAP): Strip R-CNN-S **82.28** (82.75 with an ensemble), LSKNet-S **81.64**; DOTA-v1.5: 72.27; DIOR-R: 68.70. Datasets: DOTA, DIOR-R, FAIR1M, xView.\n\nSources: [Strip R-CNN](https://arxiv.org/abs/2501.03775) · [code](https://github.com/HVision-NKU/Strip-R-CNN)",
+    "html": "<p><strong>Finding ships, planes and cars from space</strong>, with <strong>rotated</strong> boxes (x, y, w, h, angle): seen from above, objects lie at any angle.</p>\n\n<p><strong>Strip R-CNN</strong> (2025) — one of the best on DOTA:</p>\n\n<ul>\n<li><strong>StripNet</strong> backbone: long thin filters (<strong>1×19 and 19×1</strong>) see elongated objects with few weights.</li>\n<li>Feature pyramid (small objects) → <strong>oriented proposals</strong> → rotated RoIAlign (each 256×7×7) → heads for class, angle and position. The board runs a simpler one-stage version: a class and a rotated box per grid cell.</li>\n<li>Loss: cross-entropy for the class, Smooth-L1 for the box.</li>\n</ul>\n\n<p><strong>Scores</strong> (DOTA-v1.0 mAP): Strip R-CNN-S <strong>82.28</strong> (82.75 with an ensemble), LSKNet-S <strong>81.64</strong>; DOTA-v1.5: 72.27; DIOR-R: 68.70. Datasets: DOTA, DIOR-R, FAIR1M, xView.</p>\n\n<p>Sources: <a href=\"https://arxiv.org/abs/2501.03775\">Strip R-CNN</a> · <a href=\"https://github.com/HVision-NKU/Strip-R-CNN\">code</a></p>\n",
+    "color": "yellow"
+   }
+  },
+  {
+   "id": "why",
+   "type": "note",
+   "position": {
+    "x": 700,
+    "y": 400
+   },
+   "style": {
+    "width": "420px"
+   },
+   "data": {
+    "text": "**Why rotation matters**: a ship at 45° in an upright box brings in lots of water and its neighbours. A rotated box fits it tightly, so nearby ships stay apart.",
+    "html": "<p><strong>Why rotation matters</strong>: a ship at 45° in an upright box brings in lots of water and its neighbours. A rotated box fits it tightly, so nearby ships stay apart.</p>\n",
+    "color": "blue"
+   }
+  }
+ ],
+ "edges": [
+  {
+   "id": "e0",
+   "source": "img",
+   "target": "stem"
+  },
+  {
+   "id": "e1",
+   "source": "stem",
+   "target": "strip"
+  },
+  {
+   "id": "e2",
+   "source": "strip",
+   "target": "bn"
+  },
+  {
+   "id": "e3",
+   "source": "bn",
+   "target": "down"
+  },
+  {
+   "id": "e4",
+   "source": "down",
+   "target": "strip2"
+  },
+  {
+   "id": "e5",
+   "source": "strip2",
+   "target": "cells"
+  },
+  {
+   "id": "e6",
+   "source": "cells",
+   "target": "cls"
+  },
+  {
+   "id": "e7",
+   "source": "cells",
+   "target": "box"
+  }
+ ]
+}

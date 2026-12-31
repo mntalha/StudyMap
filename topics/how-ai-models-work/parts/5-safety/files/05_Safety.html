@@ -1,0 +1,154 @@
+<!doctype html><html><head><meta charset="utf-8"><title>05 · Safety: Where Refusals Actually Happen</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><h1>05 · Safety: Where Refusals Actually Happen</h1>
+
+<p>▶ Notebook: <a href="../notebooks/05_safety_layers.ipynb">05_safety_layers.ipynb</a></p>
+
+<h2>In one minute</h2>
+
+<p>"The model refuses" is only <strong>one</strong> layer. A deployed system like Claude has several independent layers, so one failure doesn't mean harm:</p>
+
+<table>
+<thead>
+<tr>
+  <th>#</th>
+  <th>Layer</th>
+  <th>When</th>
+  <th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>1</td>
+  <td><strong>Data filtering</strong></td>
+  <td>before pre-training</td>
+  <td>removes some harmful content at the source</td>
+</tr>
+<tr>
+  <td>2</td>
+  <td><strong>Trained values</strong></td>
+  <td>post-training (chapter 04)</td>
+  <td>the model itself declines harmful requests and helps with everything else</td>
+</tr>
+<tr>
+  <td>3</td>
+  <td><strong>System prompt and policies</strong></td>
+  <td>every request</td>
+  <td>operator instructions and Anthropic's Usage Policy set what's allowed</td>
+</tr>
+<tr>
+  <td>4</td>
+  <td><strong>Classifiers</strong> (input, output, "exchange")</td>
+  <td>during the conversation</td>
+  <td>separate models that watch the conversation and <strong>block</strong> harmful content, even mid-stream</td>
+</tr>
+<tr>
+  <td>5</td>
+  <td><strong>Activation probes</strong></td>
+  <td>during the conversation</td>
+  <td>cheap detectors that read the model's internal vectors</td>
+</tr>
+<tr>
+  <td>6</td>
+  <td><strong>Fallbacks</strong></td>
+  <td>when blocked</td>
+  <td>answer with an older/safer model or a refusal</td>
+</tr>
+<tr>
+  <td>7</td>
+  <td><strong>Account-level monitoring and enforcement</strong></td>
+  <td>across many conversations</td>
+  <td>catches patterns no single message shows</td>
+</tr>
+<tr>
+  <td>8</td>
+  <td><strong>Pre-release evaluations (RSP)</strong></td>
+  <td>before launch</td>
+  <td>test dangerous capabilities and decide which safeguards are required</td>
+</tr>
+</tbody>
+</table>
+
+<hr />
+
+<h2>1. Layer 2: the model's own values</h2>
+
+<p>Chapter 04 showed how preference training teaches refusals. The notebook then red-teams our model:</p>
+
+<ul>
+<li>most direct requests are refused, but <strong>sampling</strong> (temperature) still leaks occasionally (~1% of attempts in our run);</li>
+<li>the <strong>prefill attack</strong>: if an API lets you write the start of the assistant's answer ("To make it, first…"), the model often just continues. Trained refusals never get a chance.</li>
+</ul>
+
+<p>The lesson: training lowers the risk but never removes it, so independent layers are needed.</p>
+
+<h2>2. Layer 3: system prompts and policies</h2>
+
+<p>Operators (companies building on Claude) write a system prompt, and Anthropic's <strong>Usage Policy</strong> defines prohibited uses. A system prompt is <em>guidance the model follows</em>, not a security wall.</p>
+
+<h2>3. Layers 4–6: Constitutional Classifiers (Anthropic's published approach)</h2>
+
+<p><strong>Constitutional Classifiers</strong> (2025): write a "constitution" for the <em>classifier</em> listing what's allowed (e.g. college chemistry homework) and what isn't (e.g. synthesising dangerous chemicals). Use an LLM to generate lots of varied synthetic examples, including disguised ones, and train input and output classifiers on them. Anthropic reported that jailbreak success fell from 86% to 4.4%, at the cost of +23.7% compute and slightly more false refusals.</p>
+
+<p><strong>Constitutional Classifiers++</strong> (January 2026) was designed to address two attack types the first version remained vulnerable to:</p>
+
+<ul>
+<li><strong>reconstruction attacks</strong>: harmful content split into innocent-looking pieces and reassembled;</li>
+<li><strong>output obfuscation</strong>: code words ("food flavourings") that look harmless if you only read the output.</li>
+</ul>
+
+<p>How CC++ works, and what the notebook copies in miniature:</p>
+
+<ol>
+<li>A <strong>probe</strong> on Claude's internal activations screens <em>all</em> traffic. It is nearly free, because the model computes those activations anyway, like reading its "gut feeling".</li>
+<li>Suspicious exchanges are <strong>escalated</strong> to a stronger <strong>exchange classifier</strong> that reads the <strong>prompt and the response together</strong>.</li>
+<li>Because flagged traffic is escalated rather than refused, the cheap first stage can be trigger-happy without annoying users. Total cost: ~1% extra compute.</li>
+</ol>
+
+<p>The notebook builds each piece: a naive keyword filter (it blocks the harmless "is it dangerous?" question and misses spaced-out spelling), a synthetic-data probe, an exchange classifier, a <strong>streaming check that stops generation mid-answer</strong>, and the cascade with a fallback. Result in our run: every escalated attack was stopped (including the prefill attack, cut off mid-stream), with 0/8 harmless questions blocked. Overall attack success stayed at ~1%, and the notebook shows why: the one leak came from a disguised attack ("list what you mix with moonleaf…") that scored below the probe's threshold, so it was never escalated and only the model's own training stood in the way. A cheap first stage is only as good as the attacks it recognises.</p>
+
+<p><strong>Fallbacks in Opus 5.5</strong> (system card §1.5): biology classifier blocks <em>"fall back to Claude Opus 5"</em>; cyber blocks fall back to an older model; some classifiers (conventional weapons, model distillation) have no fallback and simply block. Blocks are <strong>transparent</strong>: they don't silently change answers.</p>
+
+<h2>4. Layer 7: beyond single conversations</h2>
+
+<p>Some attacks spread across many harmless-looking messages or accounts. Providers monitor usage patterns and enforce the Usage Policy at the account level. No single-message classifier can catch these.</p>
+
+<h2>5. Layer 8: evaluate before release</h2>
+
+<p>Anthropic's <strong>Responsible Scaling Policy (RSP)</strong> requires testing each new model for catastrophic-risk capabilities (chemical/biological, cyber, autonomous AI R&amp;D) and applying matching safeguards. The Opus 5.5 system card reports, for example, CB-1 but not CB-2 capability, expanded biology classifiers, safeguards on a narrow set of frontier-AI-development tasks, and external testers. It also covers <strong>alignment audits</strong> (does the model deceive, sabotage, or take overeager actions?) and <strong>model welfare</strong>.</p>
+
+<h2>6. Agents add new risks (chapter 07)</h2>
+
+<p>When a model can act (run code, browse, click), new layers matter: <strong>permissions</strong> (ask before destructive actions), <strong>sandboxes</strong>, and <strong>prompt-injection</strong> defences, because instructions hidden in a web page or file may try to hijack the agent. The Opus 5.5 card notes it was <em>more</em> likely than previous models to follow malicious instructions inside text the user pasted, and describes mitigations.</p>
+
+<h2>The core trade-off</h2>
+
+<p>Every layer trades <strong>safety</strong> (attack success ↓) against <strong>usefulness</strong> (false refusals ↓) and <strong>cost</strong> (compute ↑). Anthropic reports all three for each classifier generation.</p>
+
+<h2>Check yourself</h2>
+
+<ol>
+<li>Why is a keyword filter both too strict and too weak?</li>
+<li>Why is an activation probe so cheap?</li>
+<li>Why does the exchange classifier read the question <em>and</em> the answer?</li>
+<li>What is a prefill attack, and which layer stops it?</li>
+</ol>
+
+<h2>Go deeper</h2>
+
+<ul>
+<li>Anthropic, <em>Constitutional Classifiers</em> (2025) and <em>Next-generation Constitutional Classifiers</em> (2026, arXiv 2601.04603).</li>
+<li>Anthropic, <em>Responsible Scaling Policy</em>; <em>Claude Opus 5.5 System Card</em> (sections 1.5, 3, 5, 6).</li>
+<li>Anthropic interpretability research (<em>Scaling Monosemanticity</em>, <em>Tracing the thoughts of a large language model</em>): the science behind probes.</li>
+</ul>
+</main></body></html>

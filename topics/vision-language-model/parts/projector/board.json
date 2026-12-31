@@ -1,0 +1,21 @@
+{
+ "nodes": [
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "style": {
+    "width": "460px"
+   },
+   "data": {
+    "text": "**Projector**\n\nMaps image vectors into the language model’s space. In *edge-vlm-robot*: Linear 256 → 192, GELU, Linear 192 → 192, after a **pixel shuffle** joins 2×2 neighbours (64 tokens → 16). In *How AI Models Work* (chapter 6), it is trained first while the vision encoder and the LLM stay frozen.",
+    "html": "<p><strong>Projector</strong></p>\n\n<p>Maps image vectors into the language model’s space. In <em>edge-vlm-robot</em>: Linear 256 → 192, GELU, Linear 192 → 192, after a <strong>pixel shuffle</strong> joins 2×2 neighbours (64 tokens → 16). In <em>How AI Models Work</em> (chapter 6), it is trained first while the vision encoder and the LLM stay frozen.</p>\n",
+    "color": "yellow"
+   }
+  }
+ ],
+ "edges": []
+}

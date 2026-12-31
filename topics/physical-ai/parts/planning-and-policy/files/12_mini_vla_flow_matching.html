@@ -1,0 +1,440 @@
+<!doctype html><html><head><meta charset="utf-8"><title>12 · Build a mini-VLA from scratch: flow-matching action head, action chunking, and edge optimization</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><div class="cell"><h1>12 · Build a mini-VLA from scratch: flow-matching action head, action chunking, and edge optimization</h1>
+
+<p><strong>JD mapping:</strong> <em>"Deploy, profile, and optimize robotics foundation models (<strong>VLAs</strong>, World Models) on embedded computers and guide customers on tradeoffs"</em>, <em>"Familiarity with deploying and optimizing VLMs, VLAs (such as <strong>GR00T</strong>) ... quantization, compression, and <strong>distillation</strong>"</em>.</p>
+
+<p>Before deploying GR00T (notebook 13) you should understand every block of it well enough to rebuild a toy version. That is the goal here. Your mini-VLA has the same anatomy as <strong>GR00T N1.x</strong>:</p>
+
+<table>
+<thead>
+<tr>
+  <th>GR00T N1.7</th>
+  <th>This notebook</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>System 2</strong>: VLM backbone (Cosmos-Reason2-2B, Qwen3-VL architecture), vision + language tokens</td>
+  <td>CNN patch encoder + instruction embedding + 2-layer transformer</td>
+</tr>
+<tr>
+  <td>Embodiment-specific state encoder (MLP)</td>
+  <td>proprio (agent xy) → linear token</td>
+</tr>
+<tr>
+  <td><strong>System 1</strong>: flow-matching <strong>DiT</strong> action head, cross-attending to VL tokens</td>
+  <td>3-layer transformer decoder with time conditioning</td>
+</tr>
+<tr>
+  <td>Action chunk (horizon up to 40; 16 in many configs), <strong>4 denoising steps</strong></td>
+  <td>Chunk H = 16, K ∈ {1, 2, 4, 8, 16} steps</td>
+</tr>
+<tr>
+  <td>TensorRT export, FP8/NVFP4 on Thor, CUDA Graphs</td>
+  <td>ONNX → TensorRT FP16, CUDA Graphs, 1-step distillation</td>
+</tr>
+</tbody>
+</table>
+
+<h3>Why diffusion/flow action heads? Multimodality.</h3>
+
+<p>Human demonstrations are <strong>multimodal</strong>: to get around an obstacle, half the demos go left and half go right. A regression head (MSE) averages the modes and drives <strong>straight into the obstacle</strong>. A generative head (diffusion / flow matching) <em>samples</em> one coherent mode. Our toy task is built to show exactly this.</p>
+
+<h3>Flow matching in four lines</h3>
+
+<ul>
+<li>Interpolate between noise ε and the expert action chunk a: <code>x_τ = τ·a + (1−τ)·ε</code>, with τ ∈ [0,1].</li>
+<li>Train a network to predict the velocity <code>v_θ(x_τ, τ, obs) ≈ a − ε</code> (MSE).</li>
+<li>Sample: start at <code>x_0 = ε</code>, integrate <code>x ← x + (1/K)·v_θ(x, k/K, obs)</code> for K Euler steps.</li>
+<li><strong>Latency ∝ K × (action-head cost)</strong> + one backbone pass. That is the main knob on the edge (GR00T uses K = 4; π0/SmolVLA use 10).</li>
+</ul>
+</div>
+<div class="cell"><pre><code>import sys, math, time, copy
+sys.path.insert(0, &quot;.&quot;)
+from common import *
+import numpy as np
+import torch, torch.nn as nn, torch.nn.functional as F
+import matplotlib.pyplot as plt
+
+banner(&quot;12 - Mini-VLA with flow matching&quot;, [&quot;VLAs (GR00T)&quot;, &quot;distillation&quot;, &quot;profile and optimize&quot;])
+dev = device()
+set_seed(0)
+IMG, H, SPEED, OBST, D_MODEL = 64, 16, 0.03, 0.06, 128
+DETOUR = OBST * math.sqrt(2) + 0.10        # experts pass the obstacle with clear margin
+COLORS = torch.tensor([[1.0, 0.1, 0.1], [0.1, 1.0, 0.1], [0.2, 0.5, 1.0]], device=dev)   # red, green, blue
+INSTR = [&quot;go to the red square&quot;, &quot;go to the green square&quot;, &quot;go to the blue square&quot;]
+GRID = (torch.arange(IMG, device=dev, dtype=torch.float32) + 0.5) / IMG
+AMP = torch.bfloat16 if (dev.type == &quot;cuda&quot; and torch.cuda.is_bf16_supported()) else torch.float32</code></pre></div>
+<div class="cell"><h2>1 · The task: language-conditioned reaching with an obstacle</h2>
+
+<p>Three colored targets, an instruction names one, a gray obstacle sits halfway between the robot and its goal, and expert demos detour <strong>left or right at random</strong>.</p>
+</div>
+<div class="cell"><pre><code>def sample_scenes(B):
+    s = 0.15 + 0.7 * torch.rand(B, 2, device=dev)
+    T = 0.12 + 0.76 * torch.rand(B, 3, 2, device=dev)
+    instr = torch.randint(0, 3, (B,), device=dev)
+    for _ in range(100):
+        g = T[torch.arange(B, device=dev), instr]
+        m = (s + g) / 2
+        d_t = torch.stack([(T[:, i] - T[:, j]).norm(dim=-1) for i, j in [(0, 1), (0, 2), (1, 2)]], 1)
+        d_mo = (T - m[:, None]).abs().amax(-1)                    # obstacle vs every target (L_inf)
+        bad = ((g - s).norm(dim=-1) &lt; 0.4) | (d_t.min(1).values &lt; 0.2) | \
+              ((d_mo &lt; OBST + 0.06) &amp; (torch.arange(3, device=dev)[None] != instr[:, None])).any(1) | \
+              ((T - s[:, None]).norm(dim=-1).min(1).values &lt; 0.1)
+        if not bad.any():
+            break
+        n = int(bad.sum())
+        s[bad] = 0.15 + 0.7 * torch.rand(n, 2, device=dev)
+        T[bad] = 0.12 + 0.76 * torch.rand(n, 3, 2, device=dev)
+    side = torch.randint(0, 2, (B,), device=dev) * 2 - 1
+    return s, T, instr, side
+
+def expert_chunk(s, g, side, t):
+    &quot;&quot;&quot;Positions along the detour path s -&gt; waypoint -&gt; g at steps t..t+H; returns (pos_t, normalized actions, obstacle center, n_steps).&quot;&quot;&quot;
+    u = g - s; L0 = u.norm(dim=-1, keepdim=True); u = u / L0
+    p = torch.stack([-u[:, 1], u[:, 0]], -1)
+    m = (s + g) / 2
+    w = m + side[:, None].float() * DETOUR * p
+    L1 = (w - s).norm(dim=-1); L2 = (g - w).norm(dim=-1); L = L1 + L2
+    ks = t[:, None] + torch.arange(H + 1, device=dev)[None]
+    ell = torch.minimum(ks * SPEED, L[:, None])
+    f1 = (ell / L1[:, None]).clamp(max=1.0); f2 = ((ell - L1[:, None]) / L2[:, None]).clamp(min=0.0)
+    pos = torch.where((ell &lt;= L1[:, None])[..., None], s[:, None] + (w - s)[:, None] * f1[..., None],
+                      w[:, None] + (g - w)[:, None] * f2[..., None])
+    return pos[:, 0], (pos[:, 1:] - pos[:, :-1]) / SPEED, m, torch.ceil(L / SPEED).long()
+
+def render(agent, T, obst):
+    B = agent.shape[0]
+    yy, xx = GRID.view(1, IMG, 1), GRID.view(1, 1, IMG)
+    img = torch.full((B, 3, IMG, IMG), 0.05, device=dev)
+    sq = lambda c, h: ((xx - c[:, 0, None, None]).abs() &lt; h) &amp; ((yy - c[:, 1, None, None]).abs() &lt; h)
+    for j in range(3):
+        img = torch.where(sq(T[:, j], 0.04)[:, None], COLORS[j].view(1, 3, 1, 1), img)
+    img = torch.where(sq(obst, OBST)[:, None], img.new_tensor(0.5), img)
+    disk = ((xx - agent[:, 0, None, None]) ** 2 + (yy - agent[:, 1, None, None]) ** 2) &lt; 0.025 ** 2
+    return torch.where(disk[:, None], img.new_tensor(1.0), img)
+
+def training_batch(B):
+    s, T, instr, side = sample_scenes(B)
+    g = T[torch.arange(B, device=dev), instr]
+    _, _, _, n = expert_chunk(s, g, side, torch.zeros(B, dtype=torch.long, device=dev))
+    t = torch.where(torch.rand(B, device=dev) &lt; 0.3, torch.zeros_like(n), (torch.rand(B, device=dev) * n).long())
+    pos, a, m, _ = expert_chunk(s, g, side, t)
+    return render(pos, T, m), instr, pos, a
+
+img, instr, pos, a = training_batch(6)
+fig, axes = plt.subplots(1, 6, figsize=(15, 2.8))
+for i, ax in enumerate(axes):
+    ax.imshow(img[i].permute(1, 2, 0).cpu().numpy(), origin=&quot;lower&quot;, extent=(0, 1, 0, 1))
+    tr = pos[i].cpu().numpy() + np.cumsum(a[i].cpu().numpy() * SPEED, 0)
+    ax.plot(tr[:, 0], tr[:, 1], &quot;w--&quot;, lw=1); ax.set_title(INSTR[instr[i]].replace(&quot;go to the &quot;, &quot;&quot;), fontsize=8); ax.axis(&quot;off&quot;)
+plt.tight_layout(); plt.show()</code></pre></div>
+<div class="cell"><h2>2 · The model: System 2 (vision-language backbone) + System 1 (flow-matching DiT action head)</h2>
+</div>
+<div class="cell"><pre><code>def timestep_embedding(tau, dim):
+    half = dim // 2
+    freqs = torch.exp(-math.log(10000.0) * torch.arange(half, device=tau.device, dtype=torch.float32) / half)
+    ang = (tau.float() * 1000.0)[:, None] * freqs[None]
+    return torch.cat([torch.sin(ang), torch.cos(ang)], -1)
+
+class MiniVLA(nn.Module):
+    def __init__(self, d=D_MODEL, nhead=4, backbone_layers=2, head_layers=3):
+        super().__init__()
+        self.vision = nn.Sequential(nn.Conv2d(3, 32, 4, 2, 1), nn.GELU(), nn.Conv2d(32, 64, 4, 2, 1), nn.GELU(),
+                                    nn.Conv2d(64, d, 4, 2, 1), nn.GELU())                       # 64x64 -&gt; 8x8 patches
+        self.vis_pos = nn.Parameter(torch.randn(1, 64, d) * 0.02)
+        self.instr = nn.Embedding(3, d)
+        self.proprio = nn.Linear(2, d)
+        layer = lambda: nn.TransformerEncoderLayer(d, nhead, 4 * d, dropout=0.0, batch_first=True, norm_first=True)
+        self.backbone = nn.TransformerEncoder(layer(), backbone_layers, enable_nested_tensor=False)
+        self.act_in = nn.Linear(2, d)
+        self.act_pos = nn.Parameter(torch.randn(1, H, d) * 0.02)
+        self.time_mlp = nn.Sequential(nn.Linear(d, d), nn.SiLU(), nn.Linear(d, d))
+        dec = nn.TransformerDecoderLayer(d, nhead, 4 * d, dropout=0.0, batch_first=True, norm_first=True)
+        self.head = nn.TransformerDecoder(dec, head_layers)
+        self.act_out = nn.Linear(d, 2)
+
+    def encode(self, img, instr, proprio):          # System 2: run once per observation
+        v = self.vision(img).flatten(2).transpose(1, 2) + self.vis_pos
+        tok = torch.cat([self.instr(instr)[:, None], self.proprio(proprio)[:, None], v], 1)
+        return self.backbone(tok)
+
+    def velocity(self, x, tau, cond):               # System 1: run K times per observation
+        h = self.act_in(x) + self.act_pos + self.time_mlp(timestep_embedding(tau, self.act_pos.shape[-1]))[:, None]
+        return self.act_out(self.head(h, cond))
+
+@torch.no_grad()
+def sample_chunk(model, cond, steps, noise=None, prefix=None):
+    x0 = torch.randn(cond.shape[0], H, 2, device=dev) if noise is None else noise
+    x = x0.clone()
+    for k in range(steps):
+        tau = torch.full((x.shape[0],), k / steps, device=dev)
+        x = x + model.velocity(x, tau, cond).float() / steps
+        if prefix is not None:          # RTC-style inpainting: keep already-committed actions consistent
+            d = prefix.shape[1]; tn = (k + 1) / steps
+            x[:, :d] = tn * prefix + (1 - tn) * x0[:, :d]
+    return x
+
+def n_params(m):
+    return sum(p.numel() for p in m.parameters()) / 1e6
+
+flow_model = MiniVLA().to(dev); reg_model = MiniVLA().to(dev)
+print(f&quot;params: {n_params(flow_model):.2f} M (vision+backbone {n_params(flow_model.vision) + n_params(flow_model.backbone):.2f} M, &quot;
+      f&quot;action head {n_params(flow_model.head):.2f} M)&quot;)</code></pre></div>
+<div class="cell"><h2>3 · Train: flow matching vs plain regression (same network, same data)</h2>
+</div>
+<div class="cell"><pre><code>def train(model, mode, steps=q(12000, 150), bs=256, lr=3e-4):   # ~minutes on an RTX 4080/5080
+    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=lr, total_steps=steps, pct_start=0.05)
+    t0, hist = time.time(), []
+    for it in range(steps):
+        img, instr, pos, a = training_batch(bs)
+        with torch.autocast(dev.type, dtype=AMP, enabled=dev.type == &quot;cuda&quot;):
+            cond = model.encode(img, instr, pos)
+            if mode == &quot;flow&quot;:
+                eps = torch.randn_like(a); tau = torch.rand(bs, device=dev)
+                x_tau = tau[:, None, None] * a + (1 - tau[:, None, None]) * eps
+                loss = F.mse_loss(model.velocity(x_tau, tau, cond).float(), a - eps)
+            else:
+                pred = model.velocity(torch.zeros_like(a), torch.zeros(bs, device=dev), cond).float()
+                loss = F.mse_loss(pred, a)
+        opt.zero_grad(set_to_none=True); loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0); opt.step(); sched.step()
+        hist.append(loss.item())
+        if it % max(1, steps // 8) == 0 or it == steps - 1:
+            print(f&quot;  [{mode}] step {it:5d}  loss {np.mean(hist[-50:]):.4f}  ({time.time() - t0:.0f}s)&quot;)
+    return model
+
+train(flow_model, &quot;flow&quot;)
+train(reg_model, &quot;regression&quot;)</code></pre></div>
+<div class="cell"><h2>4 · Closed-loop evaluation (vectorized episodes)</h2>
+
+<p>The robot replans every <code>exec_h</code> steps (default 4): render the observation, encode it, sample a chunk, execute its first <code>exec_h</code> actions. An episode succeeds if it reaches the instructed target without touching the obstacle.</p>
+
+<p><strong>What to expect:</strong> regression collides most of the time (it averages the left/right modes into the obstacle), and flow matching succeeds far more often. Absolute success grows with the training budget. A 4k-step pilot (batch 256) gave regression <strong>23% success / 76% collisions</strong> vs flow matching K=4 <strong>49% success / 8% collisions</strong>: about 10× fewer collisions, because the flow head commits to one side. The default 12k steps should do better. Remaining failures are mostly timeouts (language grounding still improving), so train longer if needed.</p>
+</div>
+<div class="cell"><pre><code>@torch.no_grad()
+def run_episodes(policy_fn, B=q(1024, 64), exec_h=4, max_steps=120, delay=0, use_prefix=False):
+    s, T, instr, side = sample_scenes(B)
+    g = T[torch.arange(B, device=dev), instr]; m = (s + g) / 2
+    pos = s.clone(); done = torch.zeros(B, dtype=torch.bool, device=dev)
+    succ = torch.zeros_like(done); coll = torch.zeros_like(done)
+    infer_ms, jumps = [], []
+    chunk, idx, steps = None, 0, 0
+
+    def act(a_norm):
+        nonlocal pos, done, succ, coll, steps
+        st = a_norm * SPEED
+        st = st * torch.clamp(1.2 * SPEED / st.norm(dim=-1, keepdim=True).clamp_min(1e-9), max=1.0)
+        pos = torch.where(done[:, None], pos, pos + st)
+        hit = (pos - m).abs().amax(-1) &lt; OBST + 0.01
+        reach = (pos - g).norm(dim=-1) &lt; 0.035
+        coll |= hit &amp; ~done; succ |= reach &amp; ~hit &amp; ~done; done |= hit | reach
+        steps += 1
+
+    def infer(prefix=None):
+        sync(); t0 = time.perf_counter()
+        out = policy_fn(render(pos, T, m), instr, pos, prefix)
+        sync(); infer_ms.append((time.perf_counter() - t0) * 1e3)
+        return out
+
+    chunk = infer()
+    for k in range(exec_h + delay):                     # first chunk: execute from index 0
+        act(chunk[:, k])
+    while steps &lt; max_steps and not bool(done.all()):
+        # observation taken now; during the &#x27;delay&#x27; steps of inference the robot keeps executing the old chunk
+        prefix = chunk[:, exec_h + delay: exec_h + 2 * delay] if (use_prefix and delay &gt; 0) else None
+        new = infer(prefix)
+        for k in range(exec_h + delay, exec_h + 2 * delay):
+            act(chunk[:, k])
+        if delay &gt; 0:
+            jumps.append((new[:, delay] - chunk[:, exec_h + 2 * delay - 1]).norm(dim=-1).mean().item())
+        chunk = new
+        for k in range(delay, exec_h + delay):
+            act(chunk[:, k])
+    return {&quot;success&quot;: succ.float().mean().item(), &quot;collision&quot;: coll.float().mean().item(),
+            &quot;infer_ms_per_chunk(B)&quot;: float(np.median(infer_ms)), &quot;boundary_jump&quot;: float(np.mean(jumps)) if jumps else 0.0}
+
+def flow_policy(model, K):
+    def f(img, instr, pos, prefix=None):
+        with torch.autocast(dev.type, dtype=AMP, enabled=dev.type == &quot;cuda&quot;):
+            cond = model.encode(img, instr, pos)
+            return sample_chunk(model, cond, K, prefix=prefix)
+    return f
+
+def reg_policy(model):
+    def f(img, instr, pos, prefix=None):
+        with torch.autocast(dev.type, dtype=AMP, enabled=dev.type == &quot;cuda&quot;):
+            cond = model.encode(img, instr, pos)
+            B = img.shape[0]
+            return model.velocity(torch.zeros(B, H, 2, device=dev), torch.zeros(B, device=dev), cond).float()
+    return f
+
+flow_model.eval(); reg_model.eval()
+rows = [{&quot;policy&quot;: &quot;regression (MSE)&quot;, **run_episodes(reg_policy(reg_model))}]
+for K in [1, 2, 4, 8, 16]:
+    rows.append({&quot;policy&quot;: f&quot;flow matching, K={K}&quot;, **run_episodes(flow_policy(flow_model, K))})
+show_table(rows, [&quot;policy&quot;, &quot;success&quot;, &quot;collision&quot;, &quot;infer_ms_per_chunk(B)&quot;])
+save_result(&quot;12&quot;, &quot;closed_loop&quot;, {&quot;rows&quot;: rows})</code></pre></div>
+<div class="cell"><h2>5 · See the multimodality</h2>
+
+<p>Sample 64 chunks for the same observation (different noise seeds) and integrate them into paths.</p>
+</div>
+<div class="cell"><pre><code>s, T, instr, side = sample_scenes(1)
+g = T[0, instr[0]]; m0 = (s + g[None]) / 2
+im0 = render(s, T, m0)
+with torch.no_grad(), torch.autocast(dev.type, dtype=AMP, enabled=dev.type == &quot;cuda&quot;):
+    cond = flow_model.encode(im0.repeat(64, 1, 1, 1), instr.repeat(64), s.repeat(64, 1))
+    chunks = sample_chunk(flow_model, cond, 8).float()
+    cond_r = reg_model.encode(im0, instr, s)
+    reg_chunk = reg_model.velocity(torch.zeros(1, H, 2, device=dev), torch.zeros(1, device=dev), cond_r).float()
+fig, ax = plt.subplots(1, 2, figsize=(9, 4.5))
+for a_, (title, ch) in zip(ax, [(&quot;flow matching: 64 samples&quot;, chunks), (&quot;regression: 1 (averaged) prediction&quot;, reg_chunk)]):
+    a_.imshow(im0[0].permute(1, 2, 0).cpu().numpy(), origin=&quot;lower&quot;, extent=(0, 1, 0, 1))
+    for c in ch:
+        tr = s[0].cpu().numpy() + np.cumsum(c.cpu().numpy() * SPEED, 0)
+        a_.plot(np.r_[s[0, 0].item(), tr[:, 0]], np.r_[s[0, 1].item(), tr[:, 1]], &quot;-&quot;, lw=0.8, alpha=0.6, color=&quot;yellow&quot;)
+    a_.set_title(f&quot;{title}\n&#x27;{INSTR[instr[0]]}&#x27;&quot;, fontsize=9); a_.axis(&quot;off&quot;)
+plt.tight_layout(); plt.savefig(ARTIFACTS_DIR / &quot;12_multimodality.png&quot;, dpi=140); plt.show()</code></pre></div>
+<div class="cell"><h2>6 · Latency anatomy at batch 1 (what a robot actually runs)</h2>
+
+<p>Break down: backbone (once) + K × action-head steps. Then optimize: autocast, <strong>CUDA Graphs</strong> around the whole policy call, and a <strong>TensorRT FP16</strong> engine for the action-head step.</p>
+</div>
+<div class="cell"><pre><code>B1 = 1
+img1, instr1, pos1, _ = training_batch(B1)
+noise1 = torch.randn(B1, H, 2, device=dev)
+lat = []
+with torch.no_grad():
+    cond1 = flow_model.encode(img1, instr1, pos1)
+    r_enc = bench(lambda: flow_model.encode(img1, instr1, pos1), iters=200, name=&quot;backbone (System 2)&quot;)
+    r_step = bench(lambda: flow_model.velocity(noise1, torch.zeros(B1, device=dev), cond1), iters=200, name=&quot;1 head step (System 1)&quot;)
+    for K in [1, 4, 16]:
+        r = bench(lambda: sample_chunk(flow_model, flow_model.encode(img1, instr1, pos1), K, noise=noise1), iters=100,
+                  name=f&quot;full policy eager fp32 K={K}&quot;)
+        lat.append(r.row(variant=&quot;eager fp32&quot;, K=K))
+print(r_enc); print(r_step)
+
+static = {&quot;img&quot;: img1.clone(), &quot;instr&quot;: instr1.clone(), &quot;pos&quot;: pos1.clone(), &quot;noise&quot;: noise1.clone()}
+def policy_call(K):
+    # autocast&#x27;s weight-cast cache is not CUDA-graph safe -&gt; cache_enabled=False while capturing
+    with torch.autocast(dev.type, dtype=AMP, enabled=dev.type == &quot;cuda&quot;, cache_enabled=False):
+        c = flow_model.encode(static[&quot;img&quot;], static[&quot;instr&quot;], static[&quot;pos&quot;])
+        return sample_chunk(flow_model, c, K, noise=static[&quot;noise&quot;])
+graphs = {}
+if dev.type == &quot;cuda&quot;:
+    for K in [1, 4, 16]:
+        with torch.no_grad():
+            s_ = torch.cuda.Stream(); s_.wait_stream(torch.cuda.current_stream())
+            with torch.cuda.stream(s_):
+                for _ in range(3):
+                    policy_call(K)
+            torch.cuda.current_stream().wait_stream(s_)
+            g_ = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(g_):
+                out_static = policy_call(K)
+        graphs[K] = (g_, out_static)
+        with torch.no_grad():
+            lat.append(bench(lambda: policy_call(K), iters=100, name=f&quot;autocast K={K}&quot;).row(variant=&quot;autocast&quot;, K=K))
+        lat.append(bench(g_.replay, iters=200, name=f&quot;autocast + CUDA graph K={K}&quot;).row(variant=&quot;autocast+CUDA graph&quot;, K=K))
+show_table(lat, [&quot;variant&quot;, &quot;K&quot;, &quot;p50_ms&quot;, &quot;p99_ms&quot;, &quot;fps&quot;])
+save_result(&quot;12&quot;, &quot;latency_anatomy&quot;, {&quot;rows&quot;: lat, &quot;backbone_ms&quot;: r_enc.p50_ms, &quot;head_step_ms&quot;: r_step.p50_ms})</code></pre></div>
+<div class="cell"><h3>TensorRT engine for the action-head step</h3>
+
+<p>We export one velocity evaluation <code>(x, τ, cond) → v</code> as ONNX and build an FP16 engine. The K-step loop stays in the host program, which is also how real deployments structure it. GR00T's <code>build_trt_pipeline.py</code> builds separate engines for the ViT, LLM backbone and DiT, and its optimized profile adds CUDA Graphs, cached cross-attention K/V, and FP8/NVFP4.</p>
+
+<blockquote>
+  <p>GR00T's N1.7 exporter deliberately uses the legacy ONNX exporter (<code>dynamo=False</code>), because the dynamo exporter can specialize dynamic sequence lengths (e.g. the vision-language token count), which breaks TensorRT shape flexibility. Our shapes are static, so either exporter works.</p>
+</blockquote>
+</div>
+<div class="cell"><pre><code>class HeadStep(nn.Module):
+    def __init__(self, m):
+        super().__init__(); self.m = m
+    def forward(self, x, tau, cond):
+        return self.m.velocity(x, tau, cond)
+
+trt_rows = []
+if trt_available() and dev.type == &quot;cuda&quot;:
+    head = HeadStep(copy.deepcopy(flow_model).float().eval())
+    onnx_p = export_onnx(head, (noise1, torch.zeros(1, device=dev), cond1.float()), ARTIFACTS_DIR / &quot;12_head_step.onnx&quot;,
+                         [&quot;x&quot;, &quot;tau&quot;, &quot;cond&quot;], [&quot;v&quot;])
+    eng = build_trt_engine(onnx_p, ARTIFACTS_DIR / &quot;12_head_step_fp16.engine&quot;, fp16=True)
+    runner = TrtRunner(eng)
+    with torch.no_grad():
+        v_ref = flow_model.velocity(noise1, torch.zeros(1, device=dev), cond1).float()
+    v_trt = runner({&quot;x&quot;: noise1, &quot;tau&quot;: torch.zeros(1, device=dev), &quot;cond&quot;: cond1.float()})[&quot;v&quot;].float()
+    print(&quot;TensorRT vs PyTorch max |dv|:&quot;, (v_trt - v_ref).abs().max().item())
+    cond_f = cond1.float().contiguous()
+    def trt_sample(K):
+        x = noise1.clone()
+        for k in range(K):
+            x = x + runner({&quot;x&quot;: x, &quot;tau&quot;: torch.full((1,), k / K, device=dev), &quot;cond&quot;: cond_f})[&quot;v&quot;].float() / K
+        return x
+    for K in [1, 4, 16]:
+        trt_rows.append(bench(lambda: trt_sample(K), iters=200, name=f&quot;TRT head x{K}&quot;).row(variant=&quot;TRT FP16 head (loop)&quot;, K=K))
+    show_table(trt_rows, [&quot;variant&quot;, &quot;K&quot;, &quot;p50_ms&quot;, &quot;p99_ms&quot;])
+    save_result(&quot;12&quot;, &quot;trt_head&quot;, {&quot;rows&quot;: trt_rows})</code></pre></div>
+<div class="cell"><h2>7 · Step distillation: K=8 teacher → 1-step student</h2>
+
+<p>The ODE that flow matching integrates is <strong>deterministic given the starting noise</strong>. So a student can learn the map <code>noise → teacher's K-step output</code> in <strong>one</strong> step without collapsing the modes, because the noise still picks the mode. This is the same family of techniques (rectified-flow distillation, consistency, DMD) that NVIDIA uses to distill Cosmos world models to a few steps.</p>
+</div>
+<div class="cell"><pre><code>student = copy.deepcopy(flow_model).train()
+opt = torch.optim.AdamW(student.parameters(), lr=1e-4)
+for it in range(q(1500, 60)):
+    img, instr, pos, _ = training_batch(256)
+    x0 = torch.randn(256, H, 2, device=dev)
+    with torch.no_grad(), torch.autocast(dev.type, dtype=AMP, enabled=dev.type == &quot;cuda&quot;):
+        target = sample_chunk(flow_model, flow_model.encode(img, instr, pos), 8, noise=x0)
+    with torch.autocast(dev.type, dtype=AMP, enabled=dev.type == &quot;cuda&quot;):
+        x1 = x0 + student.velocity(x0, torch.zeros(256, device=dev), student.encode(img, instr, pos)).float()
+    loss = F.mse_loss(x1, target)
+    opt.zero_grad(set_to_none=True); loss.backward(); opt.step()
+    if it % 300 == 0:
+        print(f&quot;  distill step {it} loss {loss.item():.4f}&quot;)
+student.eval()
+dist_rows = [{&quot;policy&quot;: &quot;teacher K=8&quot;, **run_episodes(flow_policy(flow_model, 8))},
+             {&quot;policy&quot;: &quot;teacher K=1 (no distillation)&quot;, **run_episodes(flow_policy(flow_model, 1))},
+             {&quot;policy&quot;: &quot;distilled student K=1&quot;, **run_episodes(flow_policy(student, 1))}]
+show_table(dist_rows, [&quot;policy&quot;, &quot;success&quot;, &quot;collision&quot;, &quot;infer_ms_per_chunk(B)&quot;])
+save_result(&quot;12&quot;, &quot;distillation&quot;, {&quot;rows&quot;: dist_rows})</code></pre></div>
+<div class="cell"><h2>8 · Real-time chunking under inference latency</h2>
+
+<p>On a real robot, inference takes time. While the next chunk is computed, the robot keeps executing the old one. If the new chunk ignores what was executed meanwhile, you get <strong>jumps at chunk boundaries</strong>, and with multimodal policies even mode switches (left → right). <strong>Real-Time Chunking</strong> (Black et al., Physical Intelligence, arXiv:2506.07339) treats the new chunk as an <strong>inpainting</strong> problem: the already-committed actions are frozen and the rest is generated consistently. Here we use the simplest inpainting variant (replacement at each integration step) and simulate an inference delay of 3 control steps.</p>
+</div>
+<div class="cell"><pre><code>rtc_rows = []
+for use_prefix in [False, True]:
+    rtc_rows.append({&quot;inference delay&quot;: &quot;3 steps&quot;, &quot;chunk stitching&quot;: &quot;RTC-style inpainting&quot; if use_prefix else &quot;naive switch&quot;,
+                     **run_episodes(flow_policy(flow_model, 4), delay=3, use_prefix=use_prefix)})
+show_table(rtc_rows, [&quot;chunk stitching&quot;, &quot;success&quot;, &quot;collision&quot;, &quot;boundary_jump&quot;])
+save_result(&quot;12&quot;, &quot;rtc&quot;, {&quot;rows&quot;: rtc_rows})</code></pre></div>
+<div class="cell"><h2>9 · Map it to GR00T on Jetson (what you'd tell a customer)</h2>
+
+<ul>
+<li><strong>Measure the split</strong> between backbone and action head first. Jetson AI Lab's GR00T N1.7 numbers on AGX Thor (1 camera, 4 steps) show it clearly: eager ≈ 126 ms (backbone 47.7 + action head 68.2), TensorRT BF16 ≈ 81 ms, FP8 ≈ 44 ms, <strong>mixed NVFP4 ≈ 40 ms (25 Hz)</strong>. On AGX Orin with TensorRT: ≈ 149 ms (6.7 Hz, 2-camera config). FP8 and NVFP4 are not available on Orin's Ampere GPU.</li>
+<li><strong>Knobs, in the order to try them:</strong> TensorRT + CUDA Graphs → precision (FP8/NVFP4 on Thor) → fewer denoising steps or step distillation → fewer or smaller cameras/tokens → cached cross-attention K/V → asynchronous inference + RTC so the robot never waits.</li>
+<li><strong>Control rate ≠ inference rate.</strong> A 16-action chunk at 50 Hz covers 320 ms. With <code>execution_horizon = 8</code> you need a new chunk every 160 ms, so ~6–7 Hz inference can drive 50 Hz control <em>if</em> chunk stitching is handled (RTC). This is the most important tradeoff to explain to customers.</li>
+</ul>
+
+<h2>Exercises</h2>
+
+<ol>
+<li>Replace the CNN encoder with a frozen pretrained ViT (e.g. a small DINO model from timm) and freeze it, as GR00T freezes its VLM. What happens to sample efficiency?</li>
+<li>Quantize the action head to INT8/FP8 with ModelOpt (notebook 03) and re-run the closed-loop eval. Validate with <strong>success rate</strong>, not MSE.</li>
+<li>Add a "slow camera": the backbone runs at 5 Hz while the head re-samples at 25 Hz with the latest cached <code>cond</code>. That is the System 2 / System 1 split, and exactly the multi-rate pattern Holoscan 5's <code>LatestWithin</code> input policy expresses (notebook 15).</li>
+</ol>
+</div>
+<div class="cell"><pre><code>rd = {r[&quot;policy&quot;]: r for r in rows}
+x_post(&quot;Built a mini-VLA (GR00T-style: VL backbone + flow-matching DiT action head) from scratch.\n&quot;
+       &quot;Obstacle task w/ left/right demos: regression success {r:.0%} (it averages the modes into the obstacle), &quot;
+       &quot;flow matching K=4 {f:.0%}.\n1-step distilled student: {d:.0%}. #GR00T #VLA #PhysicalAI&quot;,
+       r=rd[&quot;regression (MSE)&quot;][&quot;success&quot;], f=rd[&quot;flow matching, K=4&quot;][&quot;success&quot;], d=dist_rows[2][&quot;success&quot;])</code></pre></div></main></body></html>

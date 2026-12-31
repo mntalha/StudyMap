@@ -1,0 +1,328 @@
+{
+ "nodes": [
+  {
+   "id": "img",
+   "type": "layer",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "data": {
+    "kind": "image",
+    "name": "Image",
+    "params": {
+     "height": 64,
+     "width": 64
+    }
+   }
+  },
+  {
+   "id": "patch",
+   "type": "layer",
+   "position": {
+    "x": 320,
+    "y": 0
+   },
+   "data": {
+    "kind": "patch_embed",
+    "name": "Patch embedding",
+    "params": {
+     "patch": 16,
+     "dim": 128
+    }
+   }
+  },
+  {
+   "id": "vpos",
+   "type": "layer",
+   "position": {
+    "x": 640,
+    "y": 0
+   },
+   "data": {
+    "kind": "positional",
+    "name": "Image positions",
+    "params": {}
+   }
+  },
+  {
+   "id": "venc",
+   "type": "layer",
+   "position": {
+    "x": 960,
+    "y": 0
+   },
+   "data": {
+    "kind": "transformer",
+    "name": "Vision encoder",
+    "params": {
+     "heads": 4,
+     "mlp_ratio": 4,
+     "repeat": 3,
+     "causal": "no"
+    }
+   }
+  },
+  {
+   "id": "proj",
+   "type": "layer",
+   "position": {
+    "x": 1280,
+    "y": 0
+   },
+   "data": {
+    "kind": "linear",
+    "name": "Projector",
+    "params": {
+     "out_features": 192
+    }
+   }
+  },
+  {
+   "id": "text",
+   "type": "layer",
+   "position": {
+    "x": 0,
+    "y": 420
+   },
+   "data": {
+    "kind": "text",
+    "name": "Text",
+    "params": {},
+    "sample": "pick the red cup"
+   }
+  },
+  {
+   "id": "tok",
+   "type": "layer",
+   "position": {
+    "x": 320,
+    "y": 420
+   },
+   "data": {
+    "kind": "tokens",
+    "name": "Tokenizer",
+    "params": {}
+   }
+  },
+  {
+   "id": "emb",
+   "type": "layer",
+   "position": {
+    "x": 640,
+    "y": 420
+   },
+   "data": {
+    "kind": "embedding",
+    "name": "Token embedding",
+    "params": {
+     "vocab": 50257,
+     "dim": 192
+    }
+   }
+  },
+  {
+   "id": "join",
+   "type": "layer",
+   "position": {
+    "x": 1600,
+    "y": 210
+   },
+   "data": {
+    "kind": "concat",
+    "name": "Join: image, then text",
+    "params": {
+     "dim": 1
+    }
+   }
+  },
+  {
+   "id": "pos",
+   "type": "layer",
+   "position": {
+    "x": 1920,
+    "y": 210
+   },
+   "data": {
+    "kind": "positional",
+    "name": "Positions",
+    "params": {}
+   }
+  },
+  {
+   "id": "dec",
+   "type": "layer",
+   "position": {
+    "x": 2240,
+    "y": 210
+   },
+   "data": {
+    "kind": "transformer",
+    "name": "Language model",
+    "params": {
+     "heads": 6,
+     "mlp_ratio": 4,
+     "repeat": 4,
+     "causal": "yes"
+    }
+   }
+  },
+  {
+   "id": "norm",
+   "type": "layer",
+   "position": {
+    "x": 2560,
+    "y": 210
+   },
+   "data": {
+    "kind": "layernorm",
+    "name": "LayerNorm",
+    "params": {}
+   }
+  },
+  {
+   "id": "head",
+   "type": "layer",
+   "position": {
+    "x": 2880,
+    "y": 210
+   },
+   "data": {
+    "kind": "lm_head",
+    "name": "LM head",
+    "params": {
+     "vocab": 50257
+    }
+   }
+  },
+  {
+   "id": "loss",
+   "type": "layer",
+   "position": {
+    "x": 3200,
+    "y": 210
+   },
+   "data": {
+    "kind": "cross_entropy",
+    "name": "Loss",
+    "params": {}
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 680
+   },
+   "style": {
+    "width": "600px"
+   },
+   "data": {
+    "text": "**Vision-language model** (like *edge-vlm-robot*’s TinyVLM, small random weights)\n\n1. **Image 64×64 → 16 patches → vision encoder**: 16 image tokens of 128 numbers.\n2. **Projector**: 128 → 192, the language model’s width. Now an image token looks like a word.\n3. **Join**: the 16 image tokens go *in front of* the text tokens: one sequence.\n4. **Language model** (masked): predicts each next token.\n5. **Loss**: image tokens have **no answer**: their label is **−100**, so they are **left out of the loss**. Open **Loss** in Step by Step to see the grey chips.",
+    "html": "<p><strong>Vision-language model</strong> (like <em>edge-vlm-robot</em>’s TinyVLM, small random weights)</p>\n\n<ol>\n<li><strong>Image 64×64 → 16 patches → vision encoder</strong>: 16 image tokens of 128 numbers.</li>\n<li><strong>Projector</strong>: 128 → 192, the language model’s width. Now an image token looks like a word.</li>\n<li><strong>Join</strong>: the 16 image tokens go <em>in front of</em> the text tokens: one sequence.</li>\n<li><strong>Language model</strong> (masked): predicts each next token.</li>\n<li><strong>Loss</strong>: image tokens have <strong>no answer</strong>: their label is <strong>−100</strong>, so they are <strong>left out of the loss</strong>. Open <strong>Loss</strong> in Step by Step to see the grey chips.</li>\n</ol>\n",
+    "color": "yellow"
+   }
+  },
+  {
+   "id": "masking",
+   "type": "note",
+   "position": {
+    "x": 660,
+    "y": 680
+   },
+   "style": {
+    "width": "420px"
+   },
+   "data": {
+    "text": "**Why hide the image tokens?** They are not words to predict, only something to look at. The loss (and so backprop) counts only text positions. In *edge-vlm-robot* the prompt is hidden too: only the answer (the robot action) is learned.",
+    "html": "<p><strong>Why hide the image tokens?</strong> They are not words to predict, only something to look at. The loss (and so backprop) counts only text positions. In <em>edge-vlm-robot</em> the prompt is hidden too: only the answer (the robot action) is learned.</p>\n",
+    "color": "pink"
+   }
+  },
+  {
+   "id": "scratch",
+   "type": "html",
+   "position": {
+    "x": 1140,
+    "y": 680
+   },
+   "style": {
+    "width": "900px",
+    "height": "620px"
+   },
+   "data": {
+    "url": "/files/vision-language-model/01_vlm_from_scratch.html",
+    "name": "01_vlm_from_scratch.html",
+    "kind": "html"
+   }
+  }
+ ],
+ "edges": [
+  {
+   "id": "e0",
+   "source": "img",
+   "target": "patch"
+  },
+  {
+   "id": "e1",
+   "source": "patch",
+   "target": "vpos"
+  },
+  {
+   "id": "e2",
+   "source": "vpos",
+   "target": "venc"
+  },
+  {
+   "id": "e3",
+   "source": "venc",
+   "target": "proj"
+  },
+  {
+   "id": "e4",
+   "source": "proj",
+   "target": "join"
+  },
+  {
+   "id": "e5",
+   "source": "text",
+   "target": "tok"
+  },
+  {
+   "id": "e6",
+   "source": "tok",
+   "target": "emb"
+  },
+  {
+   "id": "e7",
+   "source": "emb",
+   "target": "join"
+  },
+  {
+   "id": "e8",
+   "source": "join",
+   "target": "pos"
+  },
+  {
+   "id": "e9",
+   "source": "pos",
+   "target": "dec"
+  },
+  {
+   "id": "e10",
+   "source": "dec",
+   "target": "norm"
+  },
+  {
+   "id": "e11",
+   "source": "norm",
+   "target": "head"
+  },
+  {
+   "id": "e12",
+   "source": "head",
+   "target": "loss"
+  }
+ ]
+}

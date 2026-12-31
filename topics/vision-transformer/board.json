@@ -1,0 +1,177 @@
+{
+ "nodes": [
+  {
+   "id": "arch",
+   "type": "image",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "style": {
+    "width": "640px",
+    "height": "400px"
+   },
+   "data": {
+    "url": "/files/vision-transformer/architecture.png",
+    "name": "architecture.png",
+    "kind": "image"
+   },
+   "zIndex": -2
+  },
+  {
+   "id": "s0",
+   "type": "frame",
+   "position": {
+    "x": 700,
+    "y": 0
+   },
+   "zIndex": -1,
+   "style": {
+    "width": "330px",
+    "height": "200px"
+   },
+   "data": {
+    "name": "1 · Classification",
+    "repeat": ""
+   }
+  },
+  {
+   "id": "s0-note",
+   "type": "note",
+   "position": {
+    "x": 14,
+    "y": 44
+   },
+   "style": {
+    "width": "302px"
+   },
+   "data": {
+    "text": "What is in the picture? The **[CLS]** token gathers the image; a head scores each class.",
+    "html": "<p>What is in the picture? The <strong>[CLS]</strong> token gathers the image; a head scores each class.</p>\n",
+    "color": "blue"
+   },
+   "parentNode": "s0"
+  },
+  {
+   "id": "s1",
+   "type": "frame",
+   "position": {
+    "x": 1060,
+    "y": 0
+   },
+   "zIndex": -1,
+   "style": {
+    "width": "330px",
+    "height": "200px"
+   },
+   "data": {
+    "name": "2 · Object detection",
+    "repeat": ""
+   }
+  },
+  {
+   "id": "s1-note",
+   "type": "note",
+   "position": {
+    "x": 14,
+    "y": 44
+   },
+   "style": {
+    "width": "302px"
+   },
+   "data": {
+    "text": "Where is each thing? **Object queries** each look for one object and give a class and a box; matching pairs them with the real objects.",
+    "html": "<p>Where is each thing? <strong>Object queries</strong> each look for one object and give a class and a box; matching pairs them with the real objects.</p>\n",
+    "color": "blue"
+   },
+   "parentNode": "s1"
+  },
+  {
+   "id": "s2",
+   "type": "frame",
+   "position": {
+    "x": 1420,
+    "y": 0
+   },
+   "zIndex": -1,
+   "style": {
+    "width": "330px",
+    "height": "200px"
+   },
+   "data": {
+    "name": "3 · Segmentation",
+    "repeat": ""
+   }
+  },
+  {
+   "id": "s2-note",
+   "type": "note",
+   "position": {
+    "x": 14,
+    "y": 44
+   },
+   "style": {
+    "width": "302px"
+   },
+   "data": {
+    "text": "Which class is each pixel? Every patch row predicts the classes of its pixels.",
+    "html": "<p>Which class is each pixel? Every patch row predicts the classes of its pixels.</p>\n",
+    "color": "blue"
+   },
+   "parentNode": "s2"
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 700,
+    "y": 240
+   },
+   "style": {
+    "width": "700px"
+   },
+   "data": {
+    "text": "**Images, the Transformer way**\n\nGo in order: **1 · Classification**, then **2 · Object detection**, then **3 · Segmentation**. Each opens a board you can run.\n\n- An image is cut into **patches**; each patch becomes a token.\n- Unlike text, every patch may look at every other (no mask).\n- The tiny model of *vision-transformer-step-by-step*: 8×8 pictures, 16 patches of 2×2, width 12, 2 heads, 2 blocks.",
+    "html": "<p><strong>Images, the Transformer way</strong></p>\n\n<p>Go in order: <strong>1 · Classification</strong>, then <strong>2 · Object detection</strong>, then <strong>3 · Segmentation</strong>. Each opens a board you can run.</p>\n\n<ul>\n<li>An image is cut into <strong>patches</strong>; each patch becomes a token.</li>\n<li>Unlike text, every patch may look at every other (no mask).</li>\n<li>The tiny model of <em>vision-transformer-step-by-step</em>: 8×8 pictures, 16 patches of 2×2, width 12, 2 heads, 2 blocks.</li>\n</ul>\n",
+    "color": "yellow"
+   }
+  },
+  {
+   "id": "patches",
+   "type": "image",
+   "position": {
+    "x": 0,
+    "y": 440
+   },
+   "style": {
+    "width": "420px",
+    "height": "300px"
+   },
+   "data": {
+    "url": "/files/vision-transformer/patches.png",
+    "name": "patches.png",
+    "kind": "image"
+   },
+   "zIndex": -2
+  },
+  {
+   "id": "attention",
+   "type": "image",
+   "position": {
+    "x": 1440,
+    "y": 240
+   },
+   "style": {
+    "width": "420px",
+    "height": "300px"
+   },
+   "data": {
+    "url": "/files/vision-transformer/attention.png",
+    "name": "attention.png",
+    "kind": "image"
+   },
+   "zIndex": -2
+  }
+ ],
+ "edges": []
+}

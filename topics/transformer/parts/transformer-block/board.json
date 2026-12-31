@@ -1,0 +1,196 @@
+{
+ "nodes": [
+  {
+   "id": "in",
+   "type": "layer",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "data": {
+    "kind": "tensor",
+    "name": "Tokens in",
+    "params": {
+     "shape": "(B, 5, 768)"
+    }
+   }
+  },
+  {
+   "id": "ln1",
+   "type": "layer",
+   "position": {
+    "x": 320,
+    "y": 0
+   },
+   "data": {
+    "kind": "layernorm",
+    "name": "LayerNorm",
+    "params": {}
+   }
+  },
+  {
+   "id": "attn",
+   "type": "layer",
+   "position": {
+    "x": 640,
+    "y": 0
+   },
+   "data": {
+    "kind": "mha",
+    "name": "Masked attention",
+    "params": {
+     "heads": 12,
+     "causal": "yes"
+    }
+   }
+  },
+  {
+   "id": "add1",
+   "type": "layer",
+   "position": {
+    "x": 960,
+    "y": 140
+   },
+   "data": {
+    "kind": "add",
+    "name": "Add",
+    "params": {}
+   }
+  },
+  {
+   "id": "ln2",
+   "type": "layer",
+   "position": {
+    "x": 1080,
+    "y": 0
+   },
+   "data": {
+    "kind": "layernorm",
+    "name": "LayerNorm 2",
+    "params": {}
+   }
+  },
+  {
+   "id": "ffn",
+   "type": "layer",
+   "position": {
+    "x": 1400,
+    "y": 0
+   },
+   "data": {
+    "kind": "ffn",
+    "name": "Feed-forward",
+    "params": {}
+   }
+  },
+  {
+   "id": "add2",
+   "type": "layer",
+   "position": {
+    "x": 1720,
+    "y": 140
+   },
+   "data": {
+    "kind": "add",
+    "name": "Add 2",
+    "params": {}
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 300
+   },
+   "data": {
+    "text": "**Inside one block** (pre-norm, as in GPT-2)\n\n- **Attention**: each token makes a query, a key and a value. Query · key = how much to look; the mask hides later words. 12 heads look in 12 ways.\n- **Add**: the input is added back (residual), twice.\n- **Feed-forward**: 768 → 3072 → 768, the same for every token.",
+    "html": "<p><strong>Inside one block</strong> (pre-norm, as in GPT-2)</p>\n\n<ul>\n<li><strong>Attention</strong>: each token makes a query, a key and a value. Query · key = how much to look; the mask hides later words. 12 heads look in 12 ways.</li>\n<li><strong>Add</strong>: the input is added back (residual), twice.</li>\n<li><strong>Feed-forward</strong>: 768 → 3072 → 768, the same for every token.</li>\n</ul>\n",
+    "color": "yellow"
+   },
+   "style": {
+    "width": "460px"
+   }
+  },
+  {
+   "id": "head",
+   "type": "image",
+   "position": {
+    "x": 520,
+    "y": 300
+   },
+   "data": {
+    "url": "/files/transformer/inside_one_head.png",
+    "name": "inside_one_head.png",
+    "kind": "image",
+    "fitted": true
+   },
+   "style": {
+    "width": "560px",
+    "height": "329px"
+   },
+   "zIndex": -2
+  },
+  {
+   "id": "heads",
+   "type": "image",
+   "position": {
+    "x": 1120,
+    "y": 300
+   },
+   "data": {
+    "url": "/files/transformer/attention_heads.png",
+    "name": "attention_heads.png",
+    "kind": "image",
+    "fitted": true
+   },
+   "style": {
+    "width": "560px",
+    "height": "295px"
+   },
+   "zIndex": -2
+  }
+ ],
+ "edges": [
+  {
+   "id": "e0",
+   "source": "in",
+   "target": "ln1"
+  },
+  {
+   "id": "e1",
+   "source": "ln1",
+   "target": "attn"
+  },
+  {
+   "id": "e2",
+   "source": "attn",
+   "target": "add1"
+  },
+  {
+   "id": "e3",
+   "source": "in",
+   "target": "add1"
+  },
+  {
+   "id": "e4",
+   "source": "add1",
+   "target": "ln2"
+  },
+  {
+   "id": "e5",
+   "source": "ln2",
+   "target": "ffn"
+  },
+  {
+   "id": "e6",
+   "source": "ffn",
+   "target": "add2"
+  },
+  {
+   "id": "e7",
+   "source": "add1",
+   "target": "add2"
+  }
+ ]
+}

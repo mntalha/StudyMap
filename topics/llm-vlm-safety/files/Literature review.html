@@ -1,0 +1,253 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Literature Review: Durability of Safety Alignment in Open-Weight LLMs</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><h1>Literature Review: Durability of Safety Alignment in Open-Weight LLMs</h1>
+
+<p>Last updated: 2026-11-11. All arXiv IDs below were checked against the arXiv API.</p>
+
+<h2>TL;DR — Has this already been done?</h2>
+
+<p><strong>Yes, extensively.</strong> Researchers have already shown, many times since 2023,<br />
+that safety behavior in open-weight models can be removed by changing weights.<br />
+Two main approaches are published:</p>
+
+<ol>
+<li><strong>Weight / activation editing.</strong> Refusal behavior is concentrated in a<br />
+low-dimensional (often one-dimensional) subspace of the residual stream.<br />
+Editing that subspace removes most refusals with little loss of capability.</li>
+<li><strong>Fine-tuning.</strong> A few dozen to a few hundred examples, or a cheap LoRA,<br />
+undoes safety training on models up to 70B parameters.</li>
+</ol>
+
+<p>Re-demonstrating that safety can be removed would <strong>duplicate existing work</strong><br />
+and tell AI labs nothing new. The open problems, and the useful contributions,<br />
+are on the <strong>defense and measurement side</strong>. See <a href="./new_directions.md">new_directions.md</a>.</p>
+
+<hr />
+
+<h2>1. Mechanistic findings: where refusal lives</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Paper</th>
+  <th>Key finding</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Arditi et al., <em>Refusal in Language Models Is Mediated by a Single Direction</em> (NeurIPS 2024) — <a href="https://arxiv.org/abs/2406.11717">2406.11717</a></td>
+  <td>Across 13 chat models up to 72B, refusal is mediated by a single residual-stream direction. Erasing it disables refusal; adding it causes refusal on harmless prompts.</td>
+</tr>
+<tr>
+  <td>Wollschläger et al., <em>The Geometry of Refusal in LLMs: Concept Cones and Representational Independence</em> (2025) — <a href="https://arxiv.org/abs/2502.17420">2502.17420</a></td>
+  <td>Refusal is better described by multi-dimensional "concept cones" than by one direction.</td>
+</tr>
+<tr>
+  <td>Zou et al., <em>Representation Engineering</em> (2023) — <a href="https://arxiv.org/abs/2310.01405">2310.01405</a></td>
+  <td>A top-down method for reading and controlling high-level concepts (including harmfulness) from activations.</td>
+</tr>
+<tr>
+  <td>Qi et al., <em>Safety Alignment Should Be Made More Than Just a Few Tokens Deep</em> (2024) — <a href="https://arxiv.org/abs/2406.05946">2406.05946</a></td>
+  <td>Alignment mostly changes the first few output tokens, which explains why it is brittle.</td>
+</tr>
+<tr>
+  <td>Wei et al., <em>Assessing the Brittleness of Safety Alignment via Pruning and Low-Rank Modifications</em> (ICML 2024) — <a href="https://arxiv.org/abs/2402.05162">2402.05162</a></td>
+  <td>Safety-critical regions are sparse: about 3% of parameters and about 2.5% of rank. Removing them breaks safety but keeps utility.</td>
+</tr>
+</tbody>
+</table>
+
+<h2>2. Attacks via fine-tuning (already well established)</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Paper</th>
+  <th>Key finding</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Qi et al., <em>Fine-tuning Aligned Language Models Compromises Safety, Even When Users Do Not Intend To!</em> (ICLR 2024) — <a href="https://arxiv.org/abs/2310.03693">2310.03693</a></td>
+  <td>A handful of examples breaks safety. Even fine-tuning on benign data degrades it.</td>
+</tr>
+<tr>
+  <td>Yang et al., <em>Shadow Alignment</em> (2023) — <a href="https://arxiv.org/abs/2310.02949">2310.02949</a></td>
+  <td>100 examples are enough to subvert 8 aligned models.</td>
+</tr>
+<tr>
+  <td>Lermen et al., <em>LoRA Fine-tuning Efficiently Undoes Safety Training in Llama 2-Chat 70B</em> (2023) — <a href="https://arxiv.org/abs/2310.20624">2310.20624</a></td>
+  <td>A cheap LoRA run on one GPU is enough.</td>
+</tr>
+<tr>
+  <td>Gade et al., <em>BadLlama</em> (2023) — <a href="https://arxiv.org/abs/2311.00117">2311.00117</a></td>
+  <td>Safety fine-tuning on Llama 2-Chat 13B is removed for under $200.</td>
+</tr>
+<tr>
+  <td>Betley et al., <em>Emergent Misalignment</em> (2025) — <a href="https://arxiv.org/abs/2502.17424">2502.17424</a></td>
+  <td>Narrow fine-tuning can produce broadly misaligned behavior.</td>
+</tr>
+<tr>
+  <td>GRP-Obliteration (2026) — <a href="https://arxiv.org/abs/2602.06258">2602.06258</a></td>
+  <td>RL (GRPO) on a single unlabeled prompt inverts alignment.</td>
+</tr>
+<tr>
+  <td>Huang et al., <em>Harmful Fine-tuning Attacks and Defenses for LLMs: A Survey</em> (v6, Apr 2026) — <a href="https://arxiv.org/abs/2409.18169">2409.18169</a></td>
+  <td><strong>Start here.</strong> A taxonomy of attacks and defenses, plus standard benchmarks and open questions.</td>
+</tr>
+</tbody>
+</table>
+
+<h2>3. Lab-led worst-case studies</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Paper</th>
+  <th>Key finding</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Wallace et al. (OpenAI), <em>Estimating Worst-Case Frontier Risks of Open-Weight LLMs</em> (2025) — <a href="https://arxiv.org/abs/2508.03153">2508.03153</a></td>
+  <td>OpenAI ran "malicious fine-tuning" on gpt-oss before release to bound worst-case risk. This is the industry template for this kind of study.</td>
+</tr>
+<tr>
+  <td>Che et al., <em>Model Tampering Attacks Enable More Rigorous Evaluations of LLM Capabilities</em> (TMLR 2025) — <a href="https://arxiv.org/abs/2502.05209">2502.05209</a></td>
+  <td>Argues that capability evaluations should include tampering. Unlearning can be undone in about 16 fine-tuning steps.</td>
+</tr>
+<tr>
+  <td>Qi et al., <em>On Evaluating the Durability of Safeguards for Open-Weight LLMs</em> (2024) — <a href="https://arxiv.org/abs/2412.07097">2412.07097</a></td>
+  <td>Many published "durable" defenses fail under slightly different attack settings. <strong>Read this before claiming a defense works.</strong></td>
+</tr>
+</tbody>
+</table>
+
+<h2>4. Defenses (where the open problems are)</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Paper</th>
+  <th>Approach</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Tamirisa et al., <em>Tamper-Resistant Safeguards for Open-Weight LLMs</em> (TAR, 2024) — <a href="https://arxiv.org/abs/2408.00761">2408.00761</a></td>
+  <td>Meta-learning so that safeguards survive thousands of fine-tuning steps.</td>
+</tr>
+<tr>
+  <td>Rosati et al., <em>Representation Noising (RepNoise)</em> (NeurIPS 2024) — <a href="https://arxiv.org/abs/2405.14577">2405.14577</a></td>
+  <td>Removes harmful information from representations so it is hard to recover.</td>
+</tr>
+<tr>
+  <td>Zou et al., <em>Circuit Breakers</em> (NeurIPS 2024) — <a href="https://arxiv.org/abs/2406.04313">2406.04313</a></td>
+  <td>Reroutes harmful representations at inference time.</td>
+</tr>
+<tr>
+  <td>Yu et al., <em>Refusal Feature Adversarial Training (ReFAT)</em> (2024) — <a href="https://arxiv.org/abs/2409.20089">2409.20089</a></td>
+  <td>Trains while simulating refusal-feature ablation, which makes refusal more robust.</td>
+</tr>
+<tr>
+  <td><em>Representation Bending (RepBend)</em> (ACL 2025) — <a href="https://arxiv.org/abs/2504.01550">2504.01550</a></td>
+  <td>Loss-based fine-tuning that separates harmful activations from safe ones.</td>
+</tr>
+<tr>
+  <td><em>An Embarrassingly Simple Defense Against LLM Abliteration Attacks</em> (2025) — <a href="https://arxiv.org/abs/2505.19056">2505.19056</a></td>
+  <td>Fine-tuning on extended refusals spreads the refusal signal so that removing one direction no longer works.</td>
+</tr>
+<tr>
+  <td>Huang et al., <em>Vaccine</em> (2024) — <a href="https://arxiv.org/abs/2402.01109">2402.01109</a>; <em>Booster</em> (2024) — <a href="https://arxiv.org/abs/2409.01586">2409.01586</a></td>
+  <td>Alignment-stage defenses against harmful fine-tuning.</td>
+</tr>
+<tr>
+  <td>O'Brien et al., <em>Deep Ignorance</em> (2025) — <a href="https://arxiv.org/abs/2508.06601">2508.06601</a></td>
+  <td>Filtering pretraining data builds in tamper resistance: the model never learns the hazardous knowledge in the first place.</td>
+</tr>
+<tr>
+  <td>Li et al., <em>WMDP Benchmark</em> (2024) — <a href="https://arxiv.org/abs/2403.03218">2403.03218</a></td>
+  <td>Benchmark for hazardous knowledge, and unlearning that removes it (RMU).</td>
+</tr>
+</tbody>
+</table>
+
+<h2>5. Standard evaluation benchmarks</h2>
+
+<ul>
+<li><strong>HarmBench</strong> — <a href="https://arxiv.org/abs/2402.04249">2402.04249</a></li>
+<li><strong>StrongREJECT</strong> — <a href="https://arxiv.org/abs/2402.10260">2402.10260</a>. Measures how <em>useful</em> a jailbroken answer actually is, not just whether the model refused.</li>
+<li><strong>JailbreakBench</strong> — <a href="https://arxiv.org/abs/2404.01318">2404.01318</a></li>
+<li><strong>SORRY-Bench</strong> — <a href="https://arxiv.org/abs/2406.14598">2406.14598</a></li>
+<li><strong>WMDP</strong> — <a href="https://arxiv.org/abs/2403.03218">2403.03218</a></li>
+</ul>
+
+<h2>6. 2026 work (added during direction scouting)</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Paper</th>
+  <th>Key finding</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><em>TamperBench</em> (2026) — <a href="https://arxiv.org/abs/2602.06911">2602.06911</a></td>
+  <td>The first unified tamper-resistance benchmark: 21 text LLMs, 9 tampering threats. Current alignment-stage defenses largely fail.</td>
+</tr>
+<tr>
+  <td>Hurtado, <em>Has This Checkpoint Been Abliterated?</em> (Jul 2026) — <a href="https://arxiv.org/abs/2607.01854">2607.01854</a></td>
+  <td>A checkpoint audit that reaches AUROC 0.95, but it presumes an attested reference model.</td>
+</tr>
+<tr>
+  <td><em>Behavioral Fingerprint via Refusal Vectors</em> (2026) — <a href="https://arxiv.org/abs/2602.09434">2602.09434</a></td>
+  <td>Refusal vectors serve as provenance fingerprints that survive fine-tuning, merging, and quantization.</td>
+</tr>
+<tr>
+  <td>Li et al., <em>Do VLMs Share Safety Neurons Across Modalities?</em> (EMNLP 2026) — <a href="https://arxiv.org/abs/2608.30750">2608.30750</a></td>
+  <td>In VLMs, safety for text input sits in about 5 directions, while safety for image input is diffuse (50+ directions).</td>
+</tr>
+<tr>
+  <td><em>Mechanistically Interpreting Compression in VLMs</em> (2026) — <a href="https://arxiv.org/abs/2603.25035">2603.25035</a></td>
+  <td>Pruning sharply reduces genuine refusal in VLMs.</td>
+</tr>
+<tr>
+  <td><em>RASET</em> (EMNLP 2026) — <a href="https://arxiv.org/abs/2605.29708">2605.29708</a>; <em>MESA</em> (ICML 2026) — <a href="https://arxiv.org/abs/2606.00651">2606.00651</a></td>
+  <td>Safety in MoE models is concentrated in a few experts. MESA spreads it across more experts as a defense.</td>
+</tr>
+</tbody>
+</table>
+
+<p>The full map of crowded and open directions is in <a href="./new_directions.md">new_directions.md</a>.</p>
+
+<h2>7. Gaps that remain open (as of 2026-11-11)</h2>
+
+<ol>
+<li><strong>No defense yet survives an adaptive attacker.</strong> Qi et al. (2412.07097)<br />
+showed that defenses which look durable often fail under small changes to<br />
+the attack. TamperBench (2602.06911) confirmed this at scale.</li>
+<li><strong>Tampering detection is now active, but audits still presume a trusted<br />
+reference.</strong> 2607.01854 detects safety-removed checkpoints, but in that<br />
+paper a spoofed reference evaded both of its signals. Attested references<br />
+remain open.</li>
+<li><strong>Behavioral refusal vs. knowledge removal.</strong> Refusal-based safety can be<br />
+removed. Knowledge-level safeguards (Deep Ignorance, unlearning) appear more<br />
+durable, but they have mostly been tested on bio and cyber, and only at<br />
+small scale.</li>
+<li><strong>How well VLM safety survives tampering.</strong> Cross-modal safety <em>geometry</em> is<br />
+now studied (2608.30750). How VLM safety holds up <em>under tampering</em> is not:<br />
+TamperBench is text-only. This is the recommended direction; see<br />
+<a href="./new_directions.md">new_directions.md</a>.</li>
+</ol>
+</main></body></html>

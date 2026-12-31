@@ -1,0 +1,276 @@
+{
+ "nodes": [
+  {
+   "id": "l0",
+   "type": "frame",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "zIndex": -1,
+   "style": {
+    "width": "560px",
+    "height": "130px"
+   },
+   "data": {
+    "name": "Sensors",
+    "repeat": ""
+   }
+  },
+  {
+   "id": "l0-note",
+   "type": "note",
+   "position": {
+    "x": 14,
+    "y": 44
+   },
+   "style": {
+    "width": "532px"
+   },
+   "data": {
+    "text": "Cameras, IMU, LiDAR; the camera pipeline (ISP) and video.",
+    "html": "<p>Cameras, IMU, LiDAR; the camera pipeline (ISP) and video.</p>\n",
+    "color": "purple"
+   },
+   "parentNode": "l0"
+  },
+  {
+   "id": "l1",
+   "type": "frame",
+   "position": {
+    "x": 0,
+    "y": 175
+   },
+   "zIndex": -1,
+   "style": {
+    "width": "560px",
+    "height": "130px"
+   },
+   "data": {
+    "name": "Perception",
+    "repeat": ""
+   }
+  },
+  {
+   "id": "l1-note",
+   "type": "note",
+   "position": {
+    "x": 14,
+    "y": 44
+   },
+   "style": {
+    "width": "532px"
+   },
+   "data": {
+    "text": "Seeing: detection, low light, VLMs, made fast with TensorRT and quantization.",
+    "html": "<p>Seeing: detection, low light, VLMs, made fast with TensorRT and quantization.</p>\n",
+    "color": "purple"
+   },
+   "parentNode": "l1"
+  },
+  {
+   "id": "l2",
+   "type": "frame",
+   "position": {
+    "x": 0,
+    "y": 350
+   },
+   "zIndex": -1,
+   "style": {
+    "width": "560px",
+    "height": "130px"
+   },
+   "data": {
+    "name": "Localization and mapping",
+    "repeat": ""
+   }
+  },
+  {
+   "id": "l2-note",
+   "type": "note",
+   "position": {
+    "x": 14,
+    "y": 44
+   },
+   "style": {
+    "width": "532px"
+   },
+   "data": {
+    "text": "Where am I, and what is around: cuVSLAM, nvblox.",
+    "html": "<p>Where am I, and what is around: cuVSLAM, nvblox.</p>\n",
+    "color": "purple"
+   },
+   "parentNode": "l2"
+  },
+  {
+   "id": "l3",
+   "type": "frame",
+   "position": {
+    "x": 0,
+    "y": 525
+   },
+   "zIndex": -1,
+   "style": {
+    "width": "560px",
+    "height": "130px"
+   },
+   "data": {
+    "name": "Planning and policy",
+    "repeat": ""
+   }
+  },
+  {
+   "id": "l3-note",
+   "type": "note",
+   "position": {
+    "x": 14,
+    "y": 44
+   },
+   "style": {
+    "width": "532px"
+   },
+   "data": {
+    "text": "What to do: VLA policies (GR00T), world models (Cosmos).",
+    "html": "<p>What to do: VLA policies (GR00T), world models (Cosmos).</p>\n",
+    "color": "purple"
+   },
+   "parentNode": "l3"
+  },
+  {
+   "id": "l4",
+   "type": "frame",
+   "position": {
+    "x": 0,
+    "y": 700
+   },
+   "zIndex": -1,
+   "style": {
+    "width": "560px",
+    "height": "130px"
+   },
+   "data": {
+    "name": "Middleware and runtime",
+    "repeat": ""
+   }
+  },
+  {
+   "id": "l4-note",
+   "type": "note",
+   "position": {
+    "x": 14,
+    "y": 44
+   },
+   "style": {
+    "width": "532px"
+   },
+   "data": {
+    "text": "ROS 2, Isaac ROS, Holoscan, Isaac OS: moving data, on time.",
+    "html": "<p>ROS 2, Isaac ROS, Holoscan, Isaac OS: moving data, on time.</p>\n",
+    "color": "purple"
+   },
+   "parentNode": "l4"
+  },
+  {
+   "id": "l5",
+   "type": "frame",
+   "position": {
+    "x": 0,
+    "y": 875
+   },
+   "zIndex": -1,
+   "style": {
+    "width": "560px",
+    "height": "130px"
+   },
+   "data": {
+    "name": "Control and actuation",
+    "repeat": ""
+   }
+  },
+  {
+   "id": "l5-note",
+   "type": "note",
+   "position": {
+    "x": 14,
+    "y": 44
+   },
+   "style": {
+    "width": "532px"
+   },
+   "data": {
+    "text": "Turning decisions into motion; from simulation to the real robot.",
+    "html": "<p>Turning decisions into motion; from simulation to the real robot.</p>\n",
+    "color": "purple"
+   },
+   "parentNode": "l5"
+  },
+  {
+   "id": "l6",
+   "type": "frame",
+   "position": {
+    "x": 0,
+    "y": 1050
+   },
+   "zIndex": -1,
+   "style": {
+    "width": "560px",
+    "height": "130px"
+   },
+   "data": {
+    "name": "The Jetson itself",
+    "repeat": ""
+   }
+  },
+  {
+   "id": "l6-note",
+   "type": "note",
+   "position": {
+    "x": 14,
+    "y": 44
+   },
+   "style": {
+    "width": "532px"
+   },
+   "data": {
+    "text": "CUDA, profiling with Nsight, and sizing the right Jetson.",
+    "html": "<p>CUDA, profiling with Nsight, and sizing the right Jetson.</p>\n",
+    "color": "gray"
+   },
+   "parentNode": "l6"
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 620,
+    "y": 0
+   },
+   "style": {
+    "width": "460px"
+   },
+   "data": {
+    "text": "**Physical AI: the stack, top to bottom**\n\nSensors → perception → localization and mapping → planning and policy → middleware → control → actuation, on a Jetson.\n\nAround it, a loop: **train** (DGX) → **simulate** and make data (Omniverse, Isaac) → **deploy** (Jetson, IGX) → back.\n\nThe report is next to this; the study plan and cheatsheet are in the files below.",
+    "html": "<p><strong>Physical AI: the stack, top to bottom</strong></p>\n\n<p>Sensors → perception → localization and mapping → planning and policy → middleware → control → actuation, on a Jetson.</p>\n\n<p>Around it, a loop: <strong>train</strong> (DGX) → <strong>simulate</strong> and make data (Omniverse, Isaac) → <strong>deploy</strong> (Jetson, IGX) → back.</p>\n\n<p>The report is next to this; the study plan and cheatsheet are in the files below.</p>\n",
+    "color": "yellow"
+   }
+  },
+  {
+   "id": "report",
+   "type": "html",
+   "position": {
+    "x": 1120,
+    "y": 0
+   },
+   "style": {
+    "width": "860px",
+    "height": "640px"
+   },
+   "data": {
+    "url": "/files/physical-ai/Physical AI stack (report).html",
+    "name": "Physical AI stack (report).html",
+    "kind": "html"
+   }
+  }
+ ],
+ "edges": []
+}

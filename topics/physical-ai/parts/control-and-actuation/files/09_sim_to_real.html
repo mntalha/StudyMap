@@ -1,0 +1,285 @@
+<!doctype html><html><head><meta charset="utf-8"><title>09 · Sim-to-real: domain randomization, latency, and system identification (GPU-vectorized)</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><div class="cell"><h1>09 · Sim-to-real: domain randomization, latency, and system identification (GPU-vectorized)</h1>
+
+<p><strong>JD mapping:</strong> <em>"deploying robotics autonomy stacks, and <strong>sim-to-real validation workflows</strong>"</em>, <em>"simulation frameworks like Isaac Sim and Isaac Lab"</em>.</p>
+
+<p>Every robotics customer asks <em>"why does my policy work in sim and fail on the robot?"</em> This notebook builds that failure and its fixes from scratch, so you can explain them precisely:</p>
+
+<ol>
+<li>A <strong>GPU-vectorized</strong> cart-pole simulator (thousands of parallel worlds, the same idea Isaac Lab uses at much larger scale).</li>
+<li>A controller trained on the <strong>nominal</strong> model, which looks perfect in sim.</li>
+<li>A <strong>"real" robot</strong> with 100 ms actuation latency, a weaker motor, a shorter pole (faster dynamics), friction and sensor noise. The nominal controller degrades or falls.</li>
+<li>Fix #1: <strong>domain randomization (DR)</strong>, i.e. train across a distribution of worlds.</li>
+<li>Fix #2: <strong>system identification (SysID)</strong> by gradient descent <em>through the differentiable simulator</em>, followed by narrow DR around the identified parameters.</li>
+<li>Robustness heat maps: the artifact you would show a customer before a field test.</li>
+</ol>
+
+<h2>Sources of the reality gap (memorize this list)</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Gap</th>
+  <th>Examples</th>
+  <th>Mitigation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Dynamics</td>
+  <td>mass, inertia, friction, backlash, cable forces</td>
+  <td>SysID, DR, actuator networks (learned motor models)</td>
+</tr>
+<tr>
+  <td><strong>Actuation &amp; timing</strong></td>
+  <td><strong>latency</strong>, control-rate mismatch, motor saturation, PWM quantization</td>
+  <td>Model delays in sim, randomize them, keep control loops deterministic (RT Linux)</td>
+</tr>
+<tr>
+  <td>Sensing</td>
+  <td>noise, bias, latency, rolling shutter, exposure, <strong>lighting</strong></td>
+  <td>Sensor noise models, DR on appearance, robust perception (notebooks 05, 08, 18)</td>
+</tr>
+<tr>
+  <td>Perception / appearance</td>
+  <td>textures, lighting, reflections</td>
+  <td>Photoreal rendering, DR, <strong>Cosmos Transfer-style augmentation</strong> (notebook 14)</td>
+</tr>
+<tr>
+  <td>Contact</td>
+  <td>penetration, stiffness, friction cones</td>
+  <td>Better solvers, contact parameter DR</td>
+</tr>
+</tbody>
+</table>
+
+<p><strong>Validation workflow</strong> you can propose to customers: SIL (software-in-the-loop in Isaac Sim/Lab) → HIL (real Jetson + real software stack driven by simulated sensors) → replay real logs through the stack (rosbag/MCAP) → shadow mode on the robot → staged rollout with a safety envelope. At each stage compare <em>the same metrics</em> (success rate, tracking error, latency percentiles).</p>
+</div>
+<div class="cell"><pre><code>import sys, math, time
+sys.path.insert(0, &quot;.&quot;)
+from common import *
+import numpy as np
+import torch
+import matplotlib.pyplot as plt
+
+banner(&quot;09 - Sim-to-real&quot;, [&quot;sim-to-real validation workflows&quot;, &quot;Isaac Lab-style parallel simulation&quot;])
+dev = device()
+set_seed(0)
+DT, SUB, T_STEPS, F_MAX, MAX_DELAY = 0.02, 4, q(500, 200), 15.0, 6   # 50 Hz control, 4 physics substeps</code></pre></div>
+<div class="cell"><h2>1 · A batched, differentiable cart-pole</h2>
+
+<p>Each tensor row is one world with its <em>own</em> physical parameters, which is how GPU simulators run thousands of randomized environments at once. θ = 0 means the pole is upright.</p>
+</div>
+<div class="cell"><pre><code>def make_params(n, **ranges):
+    &quot;&quot;&quot;Each param: scalar (fixed) or (lo, hi) uniform range -&gt; tensor of shape (n,).&quot;&quot;&quot;
+    defaults = dict(mc=1.0, mp=0.1, l=0.5, fric=0.0, motor=1.0, delay=0, noise=0.0)
+    defaults.update(ranges)
+    out = {}
+    for k, v in defaults.items():
+        if isinstance(v, tuple):
+            lo, hi = v
+            out[k] = (torch.randint(int(lo), int(hi) + 1, (n,), device=dev) if k == &quot;delay&quot;
+                      else lo + (hi - lo) * torch.rand(n, device=dev))
+        else:
+            out[k] = torch.full((n,), v, device=dev, dtype=torch.long if k == &quot;delay&quot; else torch.float32)
+    return out
+
+def physics(s, force, p):
+    x, xd, th, thd = s.unbind(-1)
+    for _ in range(SUB):
+        total = p[&quot;mc&quot;] + p[&quot;mp&quot;]; pml = p[&quot;mp&quot;] * p[&quot;l&quot;]
+        c, sn = torch.cos(th), torch.sin(th)
+        temp = (force - p[&quot;fric&quot;] * xd + pml * thd ** 2 * sn) / total
+        thacc = (9.81 * sn - c * temp) / (p[&quot;l&quot;] * (4.0 / 3.0 - p[&quot;mp&quot;] * c ** 2 / total))
+        xacc = temp - pml * thacc * c / total
+        h = DT / SUB
+        xd = xd + h * xacc; x = x + h * xd
+        thd = thd + h * thacc; th = th + h * thd
+    return torch.stack([x, xd, th, thd], -1)
+
+OBS_NOISE = torch.tensor([0.01, 0.05, math.radians(0.5), 0.05], device=dev)
+
+def rollout(K, p, T=T_STEPS, s0=None, record=False):
+    &quot;&quot;&quot;K: (n,4) linear gains, u = K.obs. Returns per-env cost, alive fraction, optional trajectory.&quot;&quot;&quot;
+    n = K.shape[0]
+    s = s0 if s0 is not None else torch.stack([0.4 * (torch.rand(n, device=dev) - .5), torch.zeros(n, device=dev),
+                                               0.2 * (torch.rand(n, device=dev) - .5), torch.zeros(n, device=dev)], -1)
+    hist = torch.zeros(n, MAX_DELAY + 1, device=dev)
+    alive = torch.ones(n, device=dev); cost = torch.zeros(n, device=dev); traj = []
+    for t in range(T):
+        obs = s + p[&quot;noise&quot;][:, None] * OBS_NOISE * torch.randn_like(s)
+        u = (K * obs).sum(-1).clamp(-F_MAX, F_MAX)
+        hist = torch.roll(hist, 1, dims=1); hist[:, 0] = u
+        applied = hist.gather(1, p[&quot;delay&quot;][:, None]).squeeze(1) * p[&quot;motor&quot;]
+        s = physics(s, applied, p)
+        failed = (s[:, 2].abs() &gt; 0.6) | (s[:, 0].abs() &gt; 2.4)
+        alive = alive * (~failed).float()
+        step_cost = s[:, 2] ** 2 + 0.1 * s[:, 0] ** 2 + 0.01 * s[:, 3] ** 2 + 1e-4 * u ** 2
+        cost = cost + alive * step_cost + (1 - alive) * 2.0      # falling is expensive for every remaining step
+        if record:
+            traj.append(s.detach().clone())
+    return cost / T, alive, (torch.stack(traj, 1) if record else None)</code></pre></div>
+<div class="cell"><h2>2 · Train with the cross-entropy method (CEM), fully batched</h2>
+
+<p>CEM is a simple, robust derivative-free optimizer: sample gain vectors, simulate each one in many worlds in parallel, keep the elite 10%, refit, repeat. Every candidate × world pair runs in the same batched rollout, so the GPU evaluates ~16k simulations per iteration.</p>
+</div>
+<div class="cell"><pre><code>def cem_train(param_kw, iters=q(30, 12), pop=q(512, 128), envs=q(32, 8), seed=0, log=&quot;&quot;):
+    torch.manual_seed(seed)
+    mu = torch.zeros(4, device=dev); sig = torch.tensor([10.0, 10.0, 60.0, 20.0], device=dev)
+    for it in range(iters):
+        K = mu + sig * torch.randn(pop, 4, device=dev)
+        p = make_params(pop * envs, **param_kw)
+        cost, alive, _ = rollout(K.repeat_interleave(envs, 0), p)
+        c = cost.view(pop, envs).mean(1)
+        elite = K[c.topk(max(4, pop // 10), largest=False).indices]
+        mu, sig = elite.mean(0), elite.std(0) + 0.05
+    print(f&quot;{log:28s} gains K = {np.round(mu.cpu().numpy(), 2)}&quot;)
+    return mu
+
+NOMINAL = {}
+WIDE_DR = dict(mc=(0.8, 1.3), mp=(0.07, 0.15), l=(0.4, 0.75), fric=(0.0, 0.5), motor=(0.65, 1.2), delay=(0, 5), noise=(0.0, 1.5))
+t0 = time.time()
+K_nom = cem_train(NOMINAL, log=&quot;nominal sim&quot;)
+K_dr = cem_train(WIDE_DR, log=&quot;wide domain randomization&quot;)
+print(f&quot;training time: {time.time() - t0:.1f} s on {dev}&quot;)</code></pre></div>
+<div class="cell"><p>Look at the gains: the nominal controller is usually much more <strong>aggressive</strong> (larger θ and θ̇ gains), because in a delay-free, noise-free world aggressiveness is free. The DR controller learned to be gentler. That is implicit robust control.</p>
+
+<h2>3 · Deploy to the "real robot"</h2>
+</div>
+<div class="cell"><pre><code>REAL = dict(mc=1.1, mp=0.12, l=0.4, fric=0.3, motor=0.7, delay=5, noise=1.0)   # 100 ms latency, short pole, weak motor
+
+def evaluate(K, param_kw, n=q(2048, 256)):
+    cost, alive, _ = rollout(K[None].repeat(n, 1), make_params(n, **param_kw))
+    return {&quot;success_rate&quot;: alive.mean().item(), &quot;mean_cost&quot;: cost.mean().item()}
+
+rows = []
+for name, K in [(&quot;nominal-trained&quot;, K_nom), (&quot;wide-DR-trained&quot;, K_dr)]:
+    rows.append({&quot;policy&quot;: name, &quot;env&quot;: &quot;sim (nominal)&quot;, **evaluate(K, NOMINAL)})
+    rows.append({&quot;policy&quot;: name, &quot;env&quot;: &quot;REAL robot&quot;, **evaluate(K, REAL)})
+show_table(rows)
+save_result(&quot;09&quot;, &quot;nominal_vs_dr&quot;, {&quot;rows&quot;: rows, &quot;K_nom&quot;: K_nom.tolist(), &quot;K_dr&quot;: K_dr.tolist()})</code></pre></div>
+<div class="cell"><h2>4 · Robustness heat maps: success rate vs latency × pole length</h2>
+
+<p>This is the artifact to bring to a customer review: <em>"Here is the envelope in which this controller is validated."</em></p>
+</div>
+<div class="cell"><pre><code>delays = list(range(0, 6)); lengths = [0.4, 0.5, 0.6, 0.7, 0.8]
+def heat(K):
+    H = np.zeros((len(lengths), len(delays)))
+    for i, L in enumerate(lengths):
+        for j, d in enumerate(delays):
+            H[i, j] = evaluate(K, dict(REAL, l=L, delay=d), n=q(512, 64))[&quot;success_rate&quot;]
+    return H
+fig, axes = plt.subplots(1, 2, figsize=(11, 4))
+for ax, (name, K) in zip(axes, [(&quot;nominal-trained&quot;, K_nom), (&quot;wide-DR-trained&quot;, K_dr)]):
+    H = heat(K)
+    im = ax.imshow(H, vmin=0, vmax=1, cmap=&quot;RdYlGn&quot;, origin=&quot;lower&quot;, aspect=&quot;auto&quot;)
+    ax.set_xticks(range(len(delays)), [f&quot;{d * DT * 1000:.0f}&quot; for d in delays]); ax.set_yticks(range(len(lengths)), lengths)
+    ax.set_xlabel(&quot;actuation latency [ms]&quot;); ax.set_ylabel(&quot;pole half-length [m]&quot;); ax.set_title(f&quot;{name}: success rate&quot;)
+    for i in range(len(lengths)):
+        for j in range(len(delays)):
+            ax.text(j, i, f&quot;{H[i, j]:.2f}&quot;, ha=&quot;center&quot;, va=&quot;center&quot;, fontsize=7)
+plt.colorbar(im, ax=axes); plt.savefig(ARTIFACTS_DIR / &quot;09_robustness_heatmaps.png&quot;, dpi=130); plt.show()</code></pre></div>
+<div class="cell"><h2>5 · System identification through a differentiable simulator</h2>
+
+<p>Wide DR buys robustness at a cost: the controller is conservative everywhere. If we can <strong>measure</strong> the real robot, we can identify its parameters and then randomize narrowly around them.</p>
+
+<ol>
+<li>Excite the real robot with a known input sequence (here random forces while a stabilizing controller keeps it upright). Log states and commands, as you would with a rosbag.</li>
+<li>Fit <code>l, mp, fric, motor</code> by minimizing the one-step prediction error with <strong>autograd through <code>physics()</code></strong>.</li>
+<li>Latency is discrete: grid-search it.</li>
+</ol>
+</div>
+<div class="cell"><pre><code>def collect_real_log(T=q(400, 120)):
+    p = make_params(1, **REAL)
+    s = torch.tensor([[0.0, 0.0, 0.05, 0.0]], device=dev); hist = torch.zeros(1, MAX_DELAY + 1, device=dev)
+    S, U = [], []
+    for t in range(T):
+        obs = s + OBS_NOISE * torch.randn_like(s)
+        u = ((K_dr * obs).sum(-1) + 3.0 * torch.randn(1, device=dev)).clamp(-F_MAX, F_MAX)  # controller + excitation
+        hist = torch.roll(hist, 1, dims=1); hist[:, 0] = u
+        S.append(obs[0]); U.append(u[0])
+        s = physics(s, hist.gather(1, p[&quot;delay&quot;][:, None]).squeeze(1) * p[&quot;motor&quot;], p)
+    return torch.stack(S), torch.stack(U)
+
+S_log, U_log = collect_real_log()
+
+def fit_params(delay, iters=q(400, 80)):
+    raw = {k: torch.tensor(v, device=dev, requires_grad=True) for k, v in dict(l=0.5, mp=0.1, fric=0.1, motor=1.0).items()}
+    opt = torch.optim.Adam(raw.values(), lr=0.02)
+    Tn = len(U_log)
+    idx = torch.arange(MAX_DELAY, Tn - 1, device=dev)
+    for _ in range(iters):
+        p = {&quot;mc&quot;: torch.tensor(1.1, device=dev), &quot;l&quot;: raw[&quot;l&quot;].abs() + 1e-3, &quot;mp&quot;: raw[&quot;mp&quot;].abs() + 1e-3,
+             &quot;fric&quot;: raw[&quot;fric&quot;].abs(), &quot;motor&quot;: raw[&quot;motor&quot;]}
+        u_applied = U_log[idx - delay] * p[&quot;motor&quot;]
+        pred = physics(S_log[idx], u_applied, p)
+        loss = ((pred - S_log[idx + 1]) / OBS_NOISE * 0.1).pow(2).mean()
+        opt.zero_grad(); loss.backward(); opt.step()
+    return loss.item(), {k: float(v.detach().abs()) if k != &quot;motor&quot; else float(v.detach()) for k, v in raw.items()}
+
+fits = [(d, *fit_params(d)) for d in range(0, 6)]
+best_delay, best_loss, best_p = min(fits, key=lambda f: f[1])
+for d, l_, pp in fits:
+    print(f&quot;delay {d}: loss {l_:.4f}  params { {k: round(v, 3) for k, v in pp.items()} }&quot;)
+print(f&quot;\nIdentified: delay={best_delay} steps (true {REAL[&#x27;delay&#x27;]}), params={ {k: round(v, 3) for k, v in best_p.items()} }&quot;)
+print(&quot;True:&quot;, {k: REAL[k] for k in [&quot;l&quot;, &quot;mp&quot;, &quot;fric&quot;, &quot;motor&quot;]})</code></pre></div>
+<div class="cell"><pre><code>NARROW_DR = dict(mc=(1.0, 1.2), mp=(best_p[&quot;mp&quot;] * 0.85, best_p[&quot;mp&quot;] * 1.15), l=(best_p[&quot;l&quot;] * 0.9, best_p[&quot;l&quot;] * 1.1),
+                 fric=(max(0.0, best_p[&quot;fric&quot;] - 0.1), best_p[&quot;fric&quot;] + 0.1),
+                 motor=(best_p[&quot;motor&quot;] * 0.9, best_p[&quot;motor&quot;] * 1.1),
+                 delay=(max(0, best_delay - 1), best_delay + 1), noise=(0.5, 1.5))
+K_sysid = cem_train(NARROW_DR, log=&quot;SysID + narrow DR&quot;)
+final = []
+for name, K in [(&quot;nominal-trained&quot;, K_nom), (&quot;wide-DR&quot;, K_dr), (&quot;SysID + narrow DR&quot;, K_sysid)]:
+    final.append({&quot;policy&quot;: name, **evaluate(K, REAL)})
+show_table(final)
+save_result(&quot;09&quot;, &quot;sysid&quot;, {&quot;rows&quot;: final, &quot;identified&quot;: best_p, &quot;delay&quot;: best_delay})</code></pre></div>
+<div class="cell"><p>Typical outcome: SysID + narrow DR matches wide DR's success on the real robot with a <strong>lower cost</strong> (tighter control), because it is not hedging against worlds that don't exist. When the customer then changes the robot (a new gripper or a heavier payload), you re-identify instead of re-engineering.</p>
+
+<h2>6 · Deployment check: how fast is the policy, and what does it need from the platform?</h2>
+
+<p>A 4-gain linear policy runs in nanoseconds. Learned policies (an MLP from Isaac Lab, a VLA action head) take micro- to milliseconds. On the robot, the bigger risk is usually <strong>jitter</strong> in the control loop, not the mean inference time. A 20 ms control period with occasional 30 ms hiccups is a time-varying delay, which you just saw destabilize controllers. Notebook 16 measures this on Linux, and Isaac OS's benchmarks (notebook 15) show how NVIDIA isolates control on PREEMPT_RT cores.</p>
+</div>
+<div class="cell"><pre><code>policy = torch.nn.Linear(4, 1, bias=False).to(dev)
+with torch.no_grad():
+    policy.weight.copy_(K_sysid[None])
+onnx_path = export_onnx(policy, (torch.zeros(1, 4, device=dev),), ARTIFACTS_DIR / &quot;09_policy.onnx&quot;, [&quot;obs&quot;], [&quot;force&quot;])
+import onnxruntime as ort
+sess = ort.InferenceSession(str(onnx_path), providers=[&quot;CPUExecutionProvider&quot;])
+o = np.zeros((1, 4), np.float32)
+r = bench(lambda: sess.run(None, {&quot;obs&quot;: o}), warmup=50, iters=2000, name=&quot;ORT CPU policy call&quot;)
+print(r)
+save_result(&quot;09&quot;, &quot;policy_call&quot;, r.row())</code></pre></div>
+<div class="cell"><h2>Isaac Lab translation (notebook 10)</h2>
+
+<ul>
+<li>Isaac Lab's event manager randomizes masses, friction, actuator gains, and adds observation noise and action delays. It is the industrial-strength version of <code>make_params</code>.</li>
+<li>Actuator models (ideal PD, DC motor with saturation, <strong>learned actuator networks</strong>) close the actuation gap.</li>
+<li>Export: Isaac Lab writes <code>policy.pt</code> (TorchScript) and <code>policy.onnx</code>. Deploy with ONNX → TensorRT (notebook 02) inside a deterministic loop (Isaac OS / ros2_control).</li>
+<li>Evaluate at scale with <strong>Isaac Lab-Arena</strong> (policy evaluation framework) before any real-robot time.</li>
+</ul>
+
+<h2>Exercises</h2>
+
+<ol>
+<li>Replace the linear policy with a small MLP trained by CEM or PPO. Does DR still help? (It should help more.)</li>
+<li>Add <strong>observation delay</strong> (camera latency) in addition to actuation delay. Which hurts more at equal milliseconds?</li>
+<li>Make <code>fit_params</code> also identify <code>mc</code>. Which parameters are poorly identifiable from this excitation, and how would you design a better excitation signal?</li>
+</ol>
+</div>
+<div class="cell"><pre><code>rd = {r[&quot;policy&quot;]: r for r in final}
+x_post(&quot;Sim-to-real in ~200 lines of PyTorch (GPU-batched cart-pole).\n&quot;
+       &quot;&#x27;Real&#x27; robot = 100 ms latency + weak motor + short pole:\n&quot;
+       &quot;nominal-trained: {a:.0%} success\ndomain randomization: {b:.0%}\n&quot;
+       &quot;SysID via differentiable sim + narrow DR: {c:.0%}\n#IsaacLab #Sim2Real&quot;,
+       a=rd[&quot;nominal-trained&quot;][&quot;success_rate&quot;], b=rd[&quot;wide-DR&quot;][&quot;success_rate&quot;], c=rd[&quot;SysID + narrow DR&quot;][&quot;success_rate&quot;])</code></pre></div></main></body></html>

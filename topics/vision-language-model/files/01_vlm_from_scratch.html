@@ -1,0 +1,219 @@
+<!doctype html><html><head><meta charset="utf-8"><title>01 · A vision-language model from scratch</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><div class="cell"><h1>01 · A vision-language model from scratch</h1>
+
+<p>A VLM is three blocks glued together:</p>
+
+<pre><code>image ─► [1] vision encoder (ViT) ─► [2] connector/projector ─┐ visual tokens
+                                                                ▼
+text  ─► tokenizer ─► embeddings ──────────────────────────► merge ─► [3] decoder LM ─► next token
+</code></pre>
+
+<p>LLaVA, SmolVLM, Qwen-VL, Cosmos Reason and the VLM inside GR00T all follow this blueprint. They differ in size, resolution handling and training data. Here we build every piece of <code>TinyVLM</code> (<code>src/edge_vlm/model.py</code>) and look at the tensor shapes at each step. Everything in this notebook runs on a laptop CPU in seconds.</p>
+</div>
+<div class="cell"><pre><code>import sys, pathlib
+ROOT = pathlib.Path.cwd().resolve()
+if ROOT.name == &#x27;notebooks&#x27;:
+    ROOT = ROOT.parent
+sys.path.insert(0, str(ROOT / &#x27;src&#x27;))
+
+import math, time
+import torch, torch.nn.functional as F
+import matplotlib.pyplot as plt
+
+from edge_vlm.model import TinyVLM, TinyVLMConfig, pixel_shuffle, rope_tables, apply_rope
+from edge_vlm.tokenizer import RobotTokenizer
+from edge_vlm.sim import FetchWorld
+from edge_vlm.data import image_to_tensor
+
+torch.manual_seed(0)
+world = FetchWorld(seed=1)
+world.reset(target=&#x27;red cup&#x27;, target_room=&#x27;kitchen&#x27;)
+img = world.render(&#x27;kitchen&#x27;)
+plt.imshow(img); plt.title(&#x27;robot camera in the kitchen (64x64)&#x27;); plt.axis(&#x27;off&#x27;); plt.show()
+print(&#x27;objects here:&#x27;, world.visible_objects(&#x27;kitchen&#x27;))</code></pre></div>
+<div class="cell"><h2>Step 1: patchify, turning an image into a sequence</h2>
+
+<p>Transformers eat sequences. A ViT cuts the image into <math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"><mrow><mi>P</mi><mo>&#x000D7;</mo><mi>P</mi></mrow></math> patches, flattens each one and projects it to a vector. A strided convolution does exactly this. Our 64x64 image with 8x8 patches gives <math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"><mrow><mn>8</mn><mo>&#x000D7;</mo><mn>8</mn><mo>&#x0003D;</mo><mn>64</mn></mrow></math> tokens.</p>
+
+<p><em>Real models:</em> SigLIP at 512 px with 16 px patches gives 1024 patches.</p>
+</div>
+<div class="cell"><pre><code>x = image_to_tensor(img).unsqueeze(0)          # (1, 3, 64, 64), values in [-1, 1]
+P = 8
+patches = x.unfold(2, P, P).unfold(3, P, P)      # (1, 3, 8, 8, P, P)
+patches = patches.permute(0, 2, 3, 1, 4, 5).reshape(1, 64, 3 * P * P)
+print(&#x27;manual patches:&#x27;, tuple(patches.shape), &#x27;-&gt; 64 tokens of 192 raw pixel values each&#x27;)
+
+cfg = TinyVLMConfig()
+model = TinyVLM(cfg).eval()
+tokens = model.vision.patch(x)
+print(&#x27;PatchEmbed (conv) output:&#x27;, tuple(tokens.shape), &#x27;-&gt; 64 tokens of dim&#x27;, cfg.vision_dim)
+
+fig, axes = plt.subplots(8, 8, figsize=(4, 4))
+for i, ax in enumerate(axes.flat):
+    ax.imshow(img[(i // 8) * P:(i // 8 + 1) * P, (i % 8) * P:(i % 8 + 1) * P]); ax.axis(&#x27;off&#x27;)
+plt.suptitle(&#x27;the 64 patches = 64 visual tokens&#x27;); plt.show()</code></pre></div>
+<div class="cell"><h2>Step 2: the vision transformer</h2>
+
+<p>Each block does <code>x + Attention(LN(x))</code> and then <code>x + MLP(LN(x))</code>. Vision attention is <strong>bidirectional</strong>, so every patch can look at every other patch. That lets the model relate <em>red</em> pixels to a <em>cup</em> shape.</p>
+</div>
+<div class="cell"><pre><code>with torch.no_grad():
+    feats = model.vision(x)
+print(&#x27;vision features:&#x27;, tuple(feats.shape))</code></pre></div>
+<div class="cell"><h2>Step 3: pixel shuffle, the cheapest edge optimization</h2>
+
+<p>Every visual token costs LM compute and KV-cache memory. Pixel shuffle merges each <math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"><mrow><mi>s</mi><mo>&#x000D7;</mo><mi>s</mi></mrow></math> neighbourhood of tokens into <strong>one</strong> token with <math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"><mrow><msup><mi>s</mi><mn>2</mn></msup><mo>&#x000D7;</mo></mrow></math> the channels. That is <math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"><mrow><msup><mi>s</mi><mn>2</mn></msup></mrow></math> fewer tokens with no information thrown away. SmolVLM uses <math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"><mrow><mi>s</mi><mo>&#x0003D;</mo><mn>4</mn></mrow></math> (1024 to 64 tokens). Qwen2-VL merges 2x2 the same way.</p>
+
+<p>Below, each token carries its own (row, col) so you can see who gets grouped with whom.</p>
+</div>
+<div class="cell"><pre><code>g = 4
+coords = torch.tensor([[r, c] for r in range(g) for c in range(g)], dtype=torch.float).unsqueeze(0)
+shuffled = pixel_shuffle(coords, 2)
+print(&#x27;before:&#x27;, tuple(coords.shape), &#x27; after:&#x27;, tuple(shuffled.shape))
+for i in range(4):
+    print(f&#x27;new token {i} = patches&#x27;, shuffled[0, i].view(4, 2).int().tolist())
+
+print(&#x27;\nTinyVLM: &#x27;, cfg.num_patches, &#x27;patches -&gt;&#x27;, cfg.num_image_tokens, &#x27;visual tokens&#x27;)</code></pre></div>
+<div class="cell"><h2>Step 4: the projector (connector)</h2>
+
+<p>The vision encoder and the LM were born in different embedding spaces. A small MLP maps each (shuffled) visual token into the LM's embedding space, so to the LM it looks like just another word. In two-stage VLM training, stage 1 often trains <em>only</em> this projector.</p>
+</div>
+<div class="cell"><pre><code>with torch.no_grad():
+    visual_tokens = model.projector(feats)
+print(&#x27;projector:&#x27;, tuple(feats.shape), &#x27;-&gt; pixel shuffle -&gt;&#x27;, (1, cfg.num_image_tokens, cfg.vision_dim * 4), &#x27;-&gt; MLP -&gt;&#x27;, tuple(visual_tokens.shape))</code></pre></div>
+<div class="cell"><h2>Step 5: tokenizer and prompt template</h2>
+
+<p>Our closed-vocabulary tokenizer knows ~60 words. That is enough for the simulated task and keeps the embedding table tiny. The prompt reserves one <code>&lt;image&gt;</code> placeholder per visual token, the same trick HF LLaVA/SmolVLM use:</p>
+
+<p><code>&lt;bos&gt; &lt;image&gt;×16  cmd: ... | at: ... | holding: ... | visited: ... &lt;sep&gt;</code>  →  model writes <code>pick red cup &lt;eos&gt;</code></p>
+</div>
+<div class="cell"><pre><code>tok = RobotTokenizer.from_domain()
+print(&#x27;vocab size:&#x27;, len(tok))
+prompt = &#x27;cmd: bring me the red cup | at: kitchen | holding: nothing | visited: kitchen&#x27;
+ids, labels = tok.encode_example(prompt, &#x27;pick red cup&#x27;, cfg.num_image_tokens)
+print(&#x27;sequence length:&#x27;, len(ids))
+print(&#x27;tokens :&#x27;, [tok.itos[i] for i in ids])
+print(&#x27;labels :&#x27;, [tok.itos[l] if l &gt;= 0 else &#x27;_&#x27; for l in labels])
+print(&#x27;-&gt; loss is only computed on the answer (labels != -100)&#x27;)</code></pre></div>
+<div class="cell"><h2>Step 6: merge text and image embeddings</h2>
+
+<p>Embed the token ids, then <strong>replace</strong> each <code>&lt;image&gt;</code> slot with the next visual token. We use <code>cumsum</code> + <code>gather</code> + <code>where</code> instead of boolean indexing because it exports cleanly to ONNX/TensorRT (notebook 05).</p>
+</div>
+<div class="cell"><pre><code>cfg = TinyVLMConfig(vocab_size=len(tok), image_token_id=tok.image_id, pad_token_id=tok.pad_id)
+model = TinyVLM(cfg).eval()
+input_ids = torch.tensor([ids])
+with torch.no_grad():
+    vt = model.encode_image(x)
+    h = model.merge_embeddings(input_ids, vt)
+print(&#x27;merged sequence:&#x27;, tuple(h.shape))
+print(&#x27;slot 1 is visual token 0:&#x27;, torch.allclose(h[0, 1], vt[0, 0]))
+print(&#x27;slot 0 is the &lt;bos&gt; embedding:&#x27;, torch.allclose(h[0, 0], model.embed.weight[tok.bos_id]))</code></pre></div>
+<div class="cell"><h2>Step 7: the decoder LM (Llama-style)</h2>
+
+<p>Each block is <code>RMSNorm → grouped-query attention (with RoPE) → residual → RMSNorm → SwiGLU MLP → residual</code>.</p>
+
+<ul>
+<li><strong>Causal mask:</strong> token <em>t</em> may only attend to tokens ≤ <em>t</em>. This makes next-token prediction trainable in parallel.</li>
+<li><strong>RoPE:</strong> encodes position by <em>rotating</em> query/key pairs. Relative offsets become angle differences, and there is no learned position table.</li>
+<li><strong>GQA:</strong> 6 query heads share 2 key/value heads, so the KV cache is 3x smaller. Qwen2.5-3B uses 16 Q heads with 2 KV heads (8x).</li>
+</ul>
+</div>
+<div class="cell"><pre><code>T = 8
+causal = torch.tril(torch.ones(T, T))
+cos, sin = rope_tables(64, 32, 10000.0)
+q = torch.randn(1, 1, 64, 32)
+fig, ax = plt.subplots(1, 2, figsize=(9, 3.5))
+ax[0].imshow(causal, cmap=&#x27;Greens&#x27;); ax[0].set_title(&#x27;causal mask (row attends to green)&#x27;)
+ax[0].set_xlabel(&#x27;key position&#x27;); ax[0].set_ylabel(&#x27;query position&#x27;)
+ax[1].plot(cos[:, 0], label=&#x27;dim 0 (fast)&#x27;); ax[1].plot(cos[:, 14], label=&#x27;dim 14 (slow)&#x27;)
+ax[1].set_title(&#x27;RoPE: rotation angle vs position&#x27;); ax[1].legend(); plt.show()
+print(&#x27;RoPE keeps vector norms:&#x27;, torch.allclose(apply_rope(q, cos, sin).norm(dim=-1), q.norm(dim=-1), atol=1e-5))
+
+attn = model.layers[0].attn
+print(f&#x27;Q heads={attn.h}, KV heads={attn.kvh}, head_dim={attn.hd}&#x27;)</code></pre></div>
+<div class="cell"><h2>Step 8: the whole model, parameters and an untrained forward pass</h2>
+
+<p>An untrained model should predict roughly uniformly, so the loss should be about <math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"><mrow><mi>ln</mi><mo stretchy="false">&#x00028;</mo><mtext>vocab</mtext><mo stretchy="false">&#x00029;</mo></mrow></math>. Always check this sanity value before training.</p>
+</div>
+<div class="cell"><pre><code>for k, v in model.param_breakdown().items():
+    print(f&#x27;{k:20s} {v/1e6:6.3f} M&#x27;)
+labels_t = torch.tensor([labels])
+with torch.no_grad():
+    logits, loss = model(input_ids, x, labels_t)
+print(&#x27;\nlogits:&#x27;, tuple(logits.shape), f&#x27; loss={loss.item():.3f}  ln(vocab)={math.log(len(tok)):.3f}&#x27;)</code></pre></div>
+<div class="cell"><h2>Step 9: generation and the KV cache</h2>
+
+<p>Without a cache, every new token re-processes the whole sequence, which is <math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"><mrow><mi>O</mi><mo stretchy="false">&#x00028;</mo><msup><mi>T</mi><mn>2</mn></msup><mo stretchy="false">&#x00029;</mo></mrow></math> work overall. With a cache we run the prompt once (<strong>prefill</strong>) and then feed <strong>one</strong> token per step (<strong>decode</strong>), re-using stored keys/values. The output is identical. Only the cost changes. On a Jetson this is the difference between usable and unusable.</p>
+</div>
+<div class="cell"><pre><code>prompt_ids = torch.tensor([tok.encode_prompt(prompt, cfg.num_image_tokens)])
+for use_cache in [False, True]:
+    t = time.perf_counter()
+    out = model.generate(prompt_ids, x, max_new_tokens=20, use_cache=use_cache)
+    dt = (time.perf_counter() - t) * 1000
+    print(f&#x27;use_cache={use_cache!s:5s} {dt:7.1f} ms  -&gt;&#x27;, repr(tok.decode(out.tolist())))
+print(&#x27;(untrained -&gt; gibberish, but identical with and without cache)&#x27;)</code></pre></div>
+<div class="cell"><h2>How TinyVLM maps onto real small VLMs</h2>
+
+<table>
+<thead>
+<tr>
+  <th></th>
+  <th>TinyVLM (ours)</th>
+  <th>SmolVLM-256M</th>
+  <th>Qwen2.5-VL-3B</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Vision encoder</td>
+  <td>3-layer ViT, 0.6M</td>
+  <td>SigLIP-B/16, ~93M</td>
+  <td>ViT ~670M (window attn)</td>
+</tr>
+<tr>
+  <td>Image → tokens</td>
+  <td>64 px → 64 patches → <strong>16</strong></td>
+  <td>512 px tile → 1024 → <strong>64</strong> (shuffle 4)</td>
+  <td>dynamic res, 2x2 merge</td>
+</tr>
+<tr>
+  <td>Connector</td>
+  <td>2-layer MLP</td>
+  <td>linear</td>
+  <td>2-layer MLP</td>
+</tr>
+<tr>
+  <td>LM</td>
+  <td>4 layers, d=192, GQA 6/2</td>
+  <td>SmolLM2-135M, 30 layers, GQA 9/3</td>
+  <td>Qwen2.5-3B, 36 layers, GQA 16/2</td>
+</tr>
+<tr>
+  <td>Vocab</td>
+  <td>~60 words</td>
+  <td>49k BPE</td>
+  <td>151k BPE</td>
+</tr>
+</tbody>
+</table>
+
+<p>The structure is identical. Only the scale differs. In notebook 04 you will fine-tune SmolVLM-256M on the same robot data.</p>
+
+<h3>Exercises</h3>
+
+<ol>
+<li>Set <code>pixel_shuffle=1</code> and <code>4</code> in <code>TinyVLMConfig</code>. How do <code>num_image_tokens</code> and the parameter count change?</li>
+<li>Make <code>lm_kv_heads = lm_heads</code> (plain multi-head attention) and compare the KV-cache shape returned by <code>model.lm_forward</code>.</li>
+<li>Time <code>generate</code> with <code>max_new_tokens=60</code> (raise <code>max_seq_len</code>). How does the cache speed-up grow with length?</li>
+</ol>
+</div></main></body></html>

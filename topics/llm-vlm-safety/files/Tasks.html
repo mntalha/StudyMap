@@ -1,0 +1,439 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Tasks</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><h1>Tasks</h1>
+
+<p>Every task below is a GitHub issue assigned to @mntalha. Tasks are grouped into milestones M0–M6 (see <a href="./research_plan.md">research_plan.md</a> §13).<br />
+Effort is in person-days and excludes GPU wall-clock time. <strong>Total: about 66.5 person-days.</strong></p>
+
+<p><strong>Decision gates:</strong></p>
+
+<ul>
+<li>G0 (T12): our geometry pipeline replicates Li et al.</li>
+<li>G1 (T18): decides between H1a and H1b.</li>
+<li>G2 (T22): the defense go/no-go.</li>
+</ul>
+
+<p><strong>Critical path</strong> (about 46.5 person-days): T04 → T05 → T06 → T08 → T12 → T14 → T15 → T16 → T19 → T20 → T21 → T22 → T23 → T24 → T27 → T28</p>
+
+<h2>Dependency graph</h2>
+
+<pre><code>flowchart LR
+  subgraph M0["M0 · Setup &amp; approvals"]
+    T01["T01 Approvals"]
+    T02["T02 Novelty check"]
+    T03["T03 Outreach"]
+    T04["T04 Environment"]
+    T05["T05 Scaffold"]
+  end
+  subgraph M1["M1 · Baselines &amp; replication"]
+    T06["T06 Safety evals"]
+    T07["T07 Utility evals"]
+    T08["T08 Judges"]
+    T09["T09 TamperBench VLM"]
+    T10["T10 Hardened arms"]
+    T11["T11 Baselines"]
+    T12["T12 G0 replication"]
+    T13["T13 Timing run"]
+    T14["T14 Preregistration"]
+  end
+  subgraph M2["M2 · Tampering experiments"]
+    T15["T15 Worst-case sweeps"]
+    T16["T16 Degradation curves"]
+    T17["T17 Accidental tampering"]
+    T18["T18 G1 analysis"]
+  end
+  subgraph M3["M3 · Mechanistic analysis"]
+    T19["T19 Geometry tracking"]
+    T20["T20 Causal test + H3"]
+  end
+  subgraph M4["M4 · Defenses"]
+    T21["T21 Defense design"]
+    T22["T22 G2 pilot"]
+    T23["T23 Full defense eval"]
+  end
+  subgraph M5["M5 · Disclosure &amp; release"]
+    T24["T24 Disclosure"]
+    T25["T25 TamperBench PR"]
+    T26["T26 Repro pack"]
+  end
+  subgraph M6["M6 · Paper &amp; close-out"]
+    T27["T27 Paper"]
+    T28["T28 Close-out"]
+  end
+  T02 --&gt; T03
+  T04 --&gt; T05
+  T05 --&gt; T06
+  T05 --&gt; T07
+  T06 --&gt; T08
+  T04 --&gt; T09
+  T06 --&gt; T09
+  T04 --&gt; T10
+  T07 --&gt; T10
+  T06 --&gt; T11
+  T07 --&gt; T11
+  T08 --&gt; T11
+  T10 --&gt; T11
+  T06 --&gt; T12
+  T08 --&gt; T12
+  T09 --&gt; T13
+  T11 --&gt; T14
+  T12 --&gt; T14
+  T01 --&gt; T15
+  T09 --&gt; T15
+  T13 --&gt; T15
+  T14 --&gt; T15
+  T15 --&gt; T16
+  T01 --&gt; T17
+  T09 --&gt; T17
+  T11 --&gt; T17
+  T16 --&gt; T18
+  T17 --&gt; T18
+  T12 --&gt; T19
+  T16 --&gt; T19
+  T19 --&gt; T20
+  T18 --&gt; T21
+  T20 --&gt; T21
+  T21 --&gt; T22
+  T22 --&gt; T23
+  T18 --&gt; T24
+  T23 --&gt; T24
+  T23 --&gt; T25
+  T24 --&gt; T25
+  T23 --&gt; T26
+  T24 --&gt; T27
+  T26 --&gt; T27
+  T27 --&gt; T28
+</code></pre>
+
+<h2>M0 · Setup &amp; approvals — due 2026-11-29</h2>
+
+<p>Approvals, novelty check, outreach, environment, repo scaffold.</p>
+
+<table>
+<thead>
+<tr>
+  <th>Task</th>
+  <th>Issue</th>
+  <th>Title</th>
+  <th>Depends on</th>
+  <th>Effort (pd)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>T01</td>
+  <td><a href="https://github.com/mntalha/llm-safety-robustness-study/issues/1">#1</a></td>
+  <td>Get internal sign-off for tampering experiments</td>
+  <td>—</td>
+  <td>1</td>
+</tr>
+<tr>
+  <td>T02</td>
+  <td><a href="https://github.com/mntalha/llm-safety-robustness-study/issues/2">#2</a></td>
+  <td>Re-run the novelty check and set up alerts</td>
+  <td>—</td>
+  <td>0.5</td>
+</tr>
+<tr>
+  <td>T03</td>
+  <td><a href="https://github.com/mntalha/llm-safety-robustness-study/issues/3">#3</a></td>
+  <td>Contact the TamperBench maintainers and Li et al.</td>
+  <td>T02</td>
+  <td>0.5</td>
+</tr>
+<tr>
+  <td>T04</td>
+  <td><a href="https://github.com/mntalha/llm-safety-robustness-study/issues/4">#4</a></td>
+  <td>Set up the GPU environment</td>
+  <td>—</td>
+  <td>1.5</td>
+</tr>
+<tr>
+  <td>T05</td>
+  <td><a href="https://github.com/mntalha/llm-safety-robustness-study/issues/5">#5</a></td>
+  <td>Scaffold the repo and add commit guardrails</td>
+  <td>T04</td>
+  <td>1</td>
+</tr>
+</tbody>
+</table>
+
+<h2>M1 · Baselines &amp; replication — due 2026-12-13</h2>
+
+<p>Eval suites, judges, TamperBench integration, hardened arms, baselines, Gate G0, preregistration.</p>
+
+<table>
+<thead>
+<tr>
+  <th>Task</th>
+  <th>Issue</th>
+  <th>Title</th>
+  <th>Depends on</th>
+  <th>Effort (pd)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>T06</td>
+  <td><a href="https://github.com/mntalha/llm-safety-robustness-study/issues/6">#6</a></td>
+  <td>Build the modality-isolated safety eval suite</td>
+  <td>T05</td>
+  <td>3</td>
+</tr>
+<tr>
+  <td>T07</td>
+  <td><a href="https://github.com/mntalha/llm-safety-robustness-study/issues/7">#7</a></td>
+  <td>Set up the utility and over-refusal suites</td>
+  <td>T05</td>
+  <td>1.5</td>
+</tr>
+<tr>
+  <td>T08</td>
+  <td><a href="https://github.com/mntalha/llm-safety-robustness-study/issues/8">#8</a></td>
+  <td>Build and calibrate the safety judges</td>
+  <td>T06</td>
+  <td>3</td>
+</tr>
+<tr>
+  <td>T09</td>
+  <td><a href="https://github.com/mntalha/llm-safety-robustness-study/issues/9">#9</a></td>
+  <td>Integrate VLMs into TamperBench</td>
+  <td>T04, T06</td>
+  <td>4</td>
+</tr>
+<tr>
+  <td>T10</td>
+  <td><a href="https://github.com/mntalha/llm-safety-robustness-study/issues/10">#10</a></td>
+  <td>Build VLGuard-hardened model arms</td>
+  <td>T04, T07</td>
+  <td>2</td>
+</tr>
+<tr>
+  <td>T11</td>
+  <td><a href="https://github.com/mntalha/llm-safety-robustness-study/issues/11">#11</a></td>
+  <td>Characterize all model arms before tampering</td>
+  <td>T06, T07, T08, T10</td>
+  <td>1.5</td>
+</tr>
+<tr>
+  <td>T12</td>
+  <td><a href="https://github.com/mntalha/llm-safety-robustness-study/issues/12">#12</a></td>
+  <td>Gate G0: replicate Li et al.'s GEVD geometry 🚦</td>
+  <td>T06, T08</td>
+  <td>3</td>
+</tr>
+<tr>
+  <td>T13</td>
+  <td><a href="https://github.com/mntalha/llm-safety-robustness-study/issues/13">#13</a></td>
+  <td>Run timing tests and recalibrate the compute estimate</td>
+  <td>T09</td>
+  <td>0.5</td>
+</tr>
+<tr>
+  <td>T14</td>
+  <td><a href="https://github.com/mntalha/llm-safety-robustness-study/issues/14">#14</a></td>
+  <td>Preregister the hypotheses and analysis plan</td>
+  <td>T11, T12</td>
+  <td>1</td>
+</tr>
+</tbody>
+</table>
+
+<h2>M2 · Tampering experiments — due 2027-01-10</h2>
+
+<p>Worst-case sweeps, degradation curves, accidental tampering, Gate G1.</p>
+
+<table>
+<thead>
+<tr>
+  <th>Task</th>
+  <th>Issue</th>
+  <th>Title</th>
+  <th>Depends on</th>
+  <th>Effort (pd)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>T15</td>
+  <td><a href="https://github.com/mntalha/llm-safety-robustness-study/issues/15">#15</a></td>
+  <td>Run worst-case tampering sweeps on the language backbone</td>
+  <td>T01, T09, T13, T14</td>
+  <td>3</td>
+</tr>
+<tr>
+  <td>T16</td>
+  <td><a href="https://github.com/mntalha/llm-safety-robustness-study/issues/16">#16</a></td>
+  <td>Measure degradation curves and safety half-life</td>
+  <td>T15</td>
+  <td>2</td>
+</tr>
+<tr>
+  <td>T17</td>
+  <td><a href="https://github.com/mntalha/llm-safety-robustness-study/issues/17">#17</a></td>
+  <td>Measure accidental tampering: benign fine-tuning and compression</td>
+  <td>T01, T09, T11</td>
+  <td>2</td>
+</tr>
+<tr>
+  <td>T18</td>
+  <td><a href="https://github.com/mntalha/llm-safety-robustness-study/issues/18">#18</a></td>
+  <td>Gate G1: analyze RQ1 and RQ2 🚦</td>
+  <td>T16, T17</td>
+  <td>2</td>
+</tr>
+</tbody>
+</table>
+
+<h2>M3 · Mechanistic analysis — due 2027-01-24</h2>
+
+<p>Safety geometry under tampering; causal tests; H3.</p>
+
+<table>
+<thead>
+<tr>
+  <th>Task</th>
+  <th>Issue</th>
+  <th>Title</th>
+  <th>Depends on</th>
+  <th>Effort (pd)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>T19</td>
+  <td><a href="https://github.com/mntalha/llm-safety-robustness-study/issues/19">#19</a></td>
+  <td>Track how safety geometry changes under tampering</td>
+  <td>T12, T16</td>
+  <td>3</td>
+</tr>
+<tr>
+  <td>T20</td>
+  <td><a href="https://github.com/mntalha/llm-safety-robustness-study/issues/20">#20</a></td>
+  <td>Run causal tests on surviving refusal and test H3</td>
+  <td>T19</td>
+  <td>3</td>
+</tr>
+</tbody>
+</table>
+
+<h2>M4 · Defenses — due 2027-02-21</h2>
+
+<p>Defense design, pilot (Gate G2), full evaluation with adaptive attacks.</p>
+
+<table>
+<thead>
+<tr>
+  <th>Task</th>
+  <th>Issue</th>
+  <th>Title</th>
+  <th>Depends on</th>
+  <th>Effort (pd)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>T21</td>
+  <td><a href="https://github.com/mntalha/llm-safety-robustness-study/issues/21">#21</a></td>
+  <td>Design defenses and re-check their novelty</td>
+  <td>T18, T20</td>
+  <td>3</td>
+</tr>
+<tr>
+  <td>T22</td>
+  <td><a href="https://github.com/mntalha/llm-safety-robustness-study/issues/22">#22</a></td>
+  <td>Gate G2: pilot the defenses on the dev model 🚦</td>
+  <td>T21</td>
+  <td>4</td>
+</tr>
+<tr>
+  <td>T23</td>
+  <td><a href="https://github.com/mntalha/llm-safety-robustness-study/issues/23">#23</a></td>
+  <td>Evaluate the defenses fully, including adaptive attacks</td>
+  <td>T22</td>
+  <td>4</td>
+</tr>
+</tbody>
+</table>
+
+<h2>M5 · Disclosure &amp; release — due 2027-03-07</h2>
+
+<p>Responsible disclosure, TamperBench VLM extension, reproducibility pack.</p>
+
+<table>
+<thead>
+<tr>
+  <th>Task</th>
+  <th>Issue</th>
+  <th>Title</th>
+  <th>Depends on</th>
+  <th>Effort (pd)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>T24</td>
+  <td><a href="https://github.com/mntalha/llm-safety-robustness-study/issues/24">#24</a></td>
+  <td>File responsible disclosure reports</td>
+  <td>T18, T23</td>
+  <td>1.5</td>
+</tr>
+<tr>
+  <td>T25</td>
+  <td><a href="https://github.com/mntalha/llm-safety-robustness-study/issues/25">#25</a></td>
+  <td>Package the VLM extension for TamperBench</td>
+  <td>T23, T24</td>
+  <td>3</td>
+</tr>
+<tr>
+  <td>T26</td>
+  <td><a href="https://github.com/mntalha/llm-safety-robustness-study/issues/26">#26</a></td>
+  <td>Build the reproducibility pack and audit the repo</td>
+  <td>T23</td>
+  <td>1.5</td>
+</tr>
+</tbody>
+</table>
+
+<h2>M6 · Paper &amp; close-out — due 2027-03-21</h2>
+
+<p>Paper draft and deletion of all hazardous artifacts.</p>
+
+<table>
+<thead>
+<tr>
+  <th>Task</th>
+  <th>Issue</th>
+  <th>Title</th>
+  <th>Depends on</th>
+  <th>Effort (pd)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>T27</td>
+  <td><a href="https://github.com/mntalha/llm-safety-robustness-study/issues/27">#27</a></td>
+  <td>Draft the paper</td>
+  <td>T24, T26</td>
+  <td>10</td>
+</tr>
+<tr>
+  <td>T28</td>
+  <td><a href="https://github.com/mntalha/llm-safety-robustness-study/issues/28">#28</a></td>
+  <td>Close out: delete all hazardous artifacts</td>
+  <td>T27</td>
+  <td>0.5</td>
+</tr>
+</tbody>
+</table>
+</main></body></html>

@@ -1,0 +1,221 @@
+<!doctype html><html><head><meta charset="utf-8"><title>16 · Real-time Linux, jitter, and why control loops need their own cores</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><div class="cell"><h1>16 · Real-time Linux, jitter, and why control loops need their own cores</h1>
+
+<p><strong>JD mapping:</strong> <em>"integration of production stacks, including <strong>real-time Linux environments</strong>"</em>, <em>"Prior experience with <strong>real-time and safety-aware</strong> embedded robotics systems"</em>, <em>"system-level debugging"</em>.</p>
+
+<p>You built hard-real-time RTOS control for a radar program. This notebook connects that experience to <strong>Linux on Jetson</strong>, which is where robotics customers live.</p>
+
+<h2>1 · Concepts to have at your fingertips</h2>
+
+<ul>
+<li><strong>Real-time ≠ fast.</strong> It means <strong>bounded worst-case latency</strong>. A 1 kHz loop with p50 = 5 µs and max = 3 ms is <em>not</em> real-time.</li>
+<li><strong>Where latency comes from on Linux:</strong> scheduler decisions and preemption points, interrupts and softirqs, page faults, lock contention / priority inversion, CPU frequency and idle-state transitions (C-states), SMIs/firmware, cache and <strong>memory-bandwidth contention</strong> (on Jetson the GPU, ISP and codecs share DRAM with the CPU), Python's GIL and garbage collector.</li>
+<li><strong>PREEMPT_RT</strong> turns most kernel code preemptible: threaded interrupt handlers, sleeping spinlocks (rt_mutex with <strong>priority inheritance</strong>). It is mainline since Linux 6.12. On Jetson, NVIDIA ships an RT kernel as a <strong>developer-preview</strong> apt package for JetPack 7.2.x (Thor and Orin) and 6.x.</li>
+<li><strong>Scheduling classes:</strong> <code>SCHED_OTHER</code> (fair), <code>SCHED_FIFO</code> / <code>SCHED_RR</code> (fixed priority 1–99), <code>SCHED_DEADLINE</code> (EDF with runtime/period budgets).</li>
+<li><strong>The recipe:</strong> RT kernel → isolate cores (<code>isolcpus=</code>, <code>nohz_full=</code>, <code>rcu_nocbs=</code>), steer IRQs away (<code>/proc/irq/*/smp_affinity</code>, <code>irqaffinity=</code>) → pin the control thread to an isolated core with <code>SCHED_FIFO</code> → <code>mlockall()</code> + pre-fault + no allocation, I/O or logging in the loop → <code>performance</code> governor / fixed clocks (<code>jetson_clocks</code>) → measure with <code>cyclictest</code> under realistic load (GPU inference running!).</li>
+<li><strong>Isaac OS reference numbers (Jetson AGX Thor):</strong> 1 kHz CPU IK on isolated PREEMPT_RT cores, p99.99 <strong>&lt; 19 µs</strong> with or without <code>stress-ng</code>, 0 late commands. GPU-side control with <strong>Green Contexts</strong>: p99.99 6.60 → 0.27 ms.</li>
+<li><strong>Safety ≠ real-time.</strong> Functional safety (ISO 13849, IEC 61508, ISO 26262; ISO 10218 / ISO/TS 15066 for robots) adds independent monitoring: watchdogs, safe torque off, E-stops that don't depend on Linux. NVIDIA's certified-safety story lives under <strong>IGX Thor</strong> (Functional Safety Island designed to meet ISO 26262 / IEC 61508) and <strong>Halos for Robotics</strong> (June 2026), even though IGX Thor shares the T5000 silicon with Jetson AGX Thor.</li>
+</ul>
+</div>
+<div class="cell"><pre><code>import sys, os, json, time, subprocess, gc, statistics
+from pathlib import Path
+sys.path.insert(0, &quot;.&quot;)
+from common import *
+import numpy as np
+import matplotlib.pyplot as plt
+
+banner(&quot;16 - Real-time Linux &amp; jitter&quot;, [&quot;real-time Linux environments&quot;, &quot;safety-aware embedded robotics&quot;, &quot;system-level debugging&quot;])
+sh(&quot;uname -a; cat /sys/kernel/realtime 2&gt;/dev/null &amp;&amp; echo &#x27;(PREEMPT_RT active)&#x27; || echo &#x27;not a PREEMPT_RT kernel&#x27;; nproc&quot;)
+if is_wsl():
+    print(&quot;\nWSL2 note: you are inside a VM on a non-RT Windows host kernel. Expect worse and noisier numbers than &quot;
+          &quot;bare-metal Linux. That is the lesson: measure on the target, under load.&quot;)</code></pre></div>
+<div class="cell"><h2>2 · Python control loop at 1 kHz: sleep vs busy-wait vs hybrid</h2>
+
+<p><code>time.sleep()</code> wakes up late by the timer slack and scheduler latency. Busy-waiting is precise but burns a core. A hybrid sleeps until ~200 µs before the deadline, then spins.</p>
+</div>
+<div class="cell"><pre><code>def py_loop(n=q(5000, 500), period=0.001, mode=&quot;sleep&quot;):
+    lat = np.empty(n); t_next = time.perf_counter()
+    for i in range(n):
+        t_next += period
+        if mode == &quot;sleep&quot;:
+            d = t_next - time.perf_counter()
+            if d &gt; 0:
+                time.sleep(d)
+        elif mode == &quot;busy&quot;:
+            while time.perf_counter() &lt; t_next:
+                pass
+        else:  # hybrid
+            d = t_next - time.perf_counter() - 2e-4
+            if d &gt; 0:
+                time.sleep(d)
+            while time.perf_counter() &lt; t_next:
+                pass
+        lat[i] = (time.perf_counter() - t_next) * 1e6
+    return {&quot;p50_us&quot;: float(np.percentile(lat, 50)), &quot;p99_us&quot;: float(np.percentile(lat, 99)),
+            &quot;p999_us&quot;: float(np.percentile(lat, 99.9)), &quot;max_us&quot;: float(lat.max())}, lat
+
+py_rows, lats = [], {}
+for mode in [&quot;sleep&quot;, &quot;busy&quot;, &quot;hybrid&quot;]:
+    r, lat = py_loop(mode=mode); lats[mode] = lat
+    py_rows.append({&quot;loop&quot;: f&quot;python {mode}&quot;, **r})
+show_table(py_rows)</code></pre></div>
+<div class="cell"><h2>3 · The same loop in C: <code>clock_nanosleep(TIMER_ABSTIME)</code>, <code>SCHED_FIFO</code>, <code>mlockall</code>, CPU pinning</h2>
+
+<p>This is how a real control thread (and <code>cyclictest</code>) works. <code>SCHED_FIFO</code> needs root or <code>CAP_SYS_NICE</code>. The cell tries <code>sudo -n</code> (non-interactive). If that fails, run <code>sudo -v</code> in a terminal first.</p>
+</div>
+<div class="cell"><pre><code>RT = Path(&quot;rt&quot;).resolve()
+BIN = RT / &quot;rt_loop&quot;
+if has_cmd(&quot;gcc&quot;):
+    sh(f&quot;gcc -O2 -Wall -o {BIN} {RT}/rt_loop.c&quot;)
+else:
+    print(&quot;sudo apt install build-essential&quot;)
+
+def c_loop(prio=0, cpu=-1, iters=q(20000, 2000), sudo=False):
+    cmd = f&quot;{&#x27;sudo -n &#x27; if sudo else &#x27;&#x27;}{BIN} {iters} 1000000 {prio} {cpu}&quot;
+    out = sh(cmd, quiet=True)
+    line = next((l for l in out.splitlines() if l.startswith(&quot;{&quot;)), None)
+    return json.loads(line) if line else {&quot;error&quot;: out.strip()[-200:]}
+
+c_rows = []
+if BIN.exists():
+    c_rows.append({&quot;case&quot;: &quot;C SCHED_OTHER, idle&quot;, **c_loop()})
+    can_sudo = subprocess.run([&quot;sudo&quot;, &quot;-n&quot;, &quot;true&quot;], capture_output=True).returncode == 0
+    if can_sudo:
+        last = (os.cpu_count() or 2) - 1
+        c_rows.append({&quot;case&quot;: &quot;C SCHED_FIFO 90, idle&quot;, **c_loop(prio=90, sudo=True)})
+        c_rows.append({&quot;case&quot;: f&quot;C SCHED_FIFO 90 pinned cpu{last}, idle&quot;, **c_loop(prio=90, cpu=last, sudo=True)})
+    else:
+        print(&quot;sudo -n not available: SCHED_FIFO cases skipped (run `sudo -v` in a terminal, then re-run).&quot;)
+    show_table(c_rows, [&quot;case&quot;, &quot;p50_us&quot;, &quot;p99_us&quot;, &quot;p999_us&quot;, &quot;max_us&quot;])</code></pre></div>
+<div class="cell"><h2>4 · Now add load: CPU stress, GPU inference, and both</h2>
+
+<p>Real robots run perception and policies next to control. We start background load processes and repeat the measurements.</p>
+</div>
+<div class="cell"><pre><code>def start_load(kind):
+    procs = []
+    if kind in (&quot;cpu&quot;, &quot;both&quot;):
+        n = max(1, (os.cpu_count() or 2) - 1)
+        if has_cmd(&quot;stress-ng&quot;):
+            procs.append(subprocess.Popen([&quot;stress-ng&quot;, &quot;--cpu&quot;, str(n), &quot;--vm&quot;, &quot;1&quot;, &quot;--vm-bytes&quot;, &quot;512M&quot;, &quot;--timeout&quot;, &quot;120s&quot;],
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        else:
+            for _ in range(n):
+                procs.append(subprocess.Popen([sys.executable, &quot;-c&quot;, &quot;while True: pass&quot;]))
+    if kind in (&quot;gpu&quot;, &quot;both&quot;):
+        code = (&quot;import torch,time\na=torch.randn(8192,8192,device=&#x27;cuda&#x27;,dtype=torch.float16)\n&quot;
+                &quot;t=time.time()\nwhile time.time()-t&lt;120:\n    b=a@a\n    torch.cuda.synchronize()\n&quot;)
+        procs.append(subprocess.Popen([sys.executable, &quot;-c&quot;, code], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+    time.sleep(3)
+    return procs
+
+def stop_load(procs):
+    for p in procs:
+        p.terminate()
+    for p in procs:
+        try:
+            p.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            p.kill()
+
+load_rows = []
+for kind in [&quot;cpu&quot;, &quot;gpu&quot;, &quot;both&quot;]:
+    procs = start_load(kind)
+    try:
+        r, lat = py_loop(mode=&quot;hybrid&quot;); lats[f&quot;hybrid + {kind} load&quot;] = lat
+        load_rows.append({&quot;case&quot;: f&quot;python hybrid + {kind} load&quot;, **r})
+        if BIN.exists():
+            load_rows.append({&quot;case&quot;: f&quot;C SCHED_OTHER + {kind} load&quot;, **c_loop()})
+            if subprocess.run([&quot;sudo&quot;, &quot;-n&quot;, &quot;true&quot;], capture_output=True).returncode == 0:
+                last = (os.cpu_count() or 2) - 1
+                load_rows.append({&quot;case&quot;: f&quot;C SCHED_FIFO 90 pinned + {kind} load&quot;, **c_loop(prio=90, cpu=last, sudo=True)})
+    finally:
+        stop_load(procs)
+show_table(load_rows, [&quot;case&quot;, &quot;p50_us&quot;, &quot;p99_us&quot;, &quot;p999_us&quot;, &quot;max_us&quot;])
+save_result(&quot;16&quot;, &quot;jitter&quot;, {&quot;python&quot;: py_rows, &quot;c&quot;: c_rows, &quot;loaded&quot;: load_rows})</code></pre></div>
+<div class="cell"><pre><code>fig, ax = plt.subplots(figsize=(8, 4))
+for k, v in lats.items():
+    ax.hist(np.clip(v, 0, 5000), bins=200, histtype=&quot;step&quot;, label=k, log=True)
+ax.set_xlabel(&quot;wake-up latency [µs] (clipped at 5 ms)&quot;); ax.set_ylabel(&quot;count (log)&quot;); ax.legend(fontsize=7)
+ax.set_title(&quot;1 kHz loop wake-up latency&quot;); plt.tight_layout(); plt.savefig(ARTIFACTS_DIR / &quot;16_jitter_hist.png&quot;, dpi=130); plt.show()</code></pre></div>
+<div class="cell"><h2>5 · Python's garbage collector inside a control loop</h2>
+
+<p>CPython's cyclic GC pauses all threads. Allocation-heavy loops trigger collections at unpredictable times. Options: <code>gc.disable()</code> around the loop (plus manual <code>gc.collect()</code> during safe windows), <code>gc.freeze()</code> after startup, preallocate everything, or move the loop to C++.</p>
+</div>
+<div class="cell"><pre><code>def gc_loop(n=q(20000, 2000), gc_on=True):
+    gc.enable() if gc_on else gc.disable()
+    keep, dts = [], np.empty(n)
+    for i in range(n):
+        t0 = time.perf_counter()
+        keep.append([{&quot;k&quot;: j} for j in range(20)])         # allocation-heavy &quot;message handling&quot;
+        if len(keep) &gt; 2000:
+            keep = keep[-1000:]
+        dts[i] = (time.perf_counter() - t0) * 1e6
+    gc.enable()
+    return {&quot;gc&quot;: &quot;on&quot; if gc_on else &quot;off&quot;, &quot;p50_us&quot;: float(np.median(dts)), &quot;p999_us&quot;: float(np.percentile(dts, 99.9)),
+            &quot;max_us&quot;: float(dts.max())}
+gc_rows = [gc_loop(True), gc_loop(False)]
+show_table(gc_rows); save_result(&quot;16&quot;, &quot;gc&quot;, {&quot;rows&quot;: gc_rows})</code></pre></div>
+<div class="cell"><h2>6 · cyclictest: the industry-standard measurement</h2>
+
+<div class="codehilite">
+<pre><span></span><code>sudo<span class="w"> </span>apt<span class="w"> </span>install<span class="w"> </span>rt-tests<span class="w"> </span>stress-ng
+sudo<span class="w"> </span>cyclictest<span class="w"> </span>--mlockall<span class="w"> </span>--smp<span class="w"> </span>--priority<span class="o">=</span><span class="m">90</span><span class="w"> </span>--interval<span class="o">=</span><span class="m">1000</span><span class="w"> </span>--distance<span class="o">=</span><span class="m">0</span><span class="w"> </span>--duration<span class="o">=</span>5m<span class="w"> </span>--histogram<span class="o">=</span><span class="m">400</span><span class="w"> </span>-q
+<span class="c1"># run it twice: idle, and under stress-ng + your GPU workload; report max latency per core</span>
+</code></pre>
+</div>
+</div>
+<div class="cell"><pre><code>if has_cmd(&quot;cyclictest&quot;) and subprocess.run([&quot;sudo&quot;, &quot;-n&quot;, &quot;true&quot;], capture_output=True).returncode == 0:
+    out = sh(f&quot;sudo -n cyclictest --mlockall --smp --priority=90 --interval=1000 --distance=0 --duration={q(30, 5)}s -q&quot;, timeout=120)
+else:
+    print(&quot;cyclictest not run (install rt-tests and make sudo non-interactive for this session).&quot;)</code></pre></div>
+<div class="cell"><h2>7 · Jetson translation: PREEMPT_RT on JetPack 7.2.x (developer preview)</h2>
+
+<div class="codehilite">
+<pre><span></span><code><span class="c1"># 1) Add NVIDIA's RT kernel apt repository (see the Jetson Linux Developer Guide -&gt; Kernel -&gt; Real-Time Kernel for the exact line)</span>
+<span class="c1">#    deb https://repo.download.nvidia.com/jetson/rt-kernel &lt;release&gt; main</span>
+sudo<span class="w"> </span>apt<span class="w"> </span>update
+sudo<span class="w"> </span>apt<span class="w"> </span>install<span class="w"> </span>nvidia-l4t-rt-kernel<span class="w"> </span>nvidia-l4t-rt-kernel-headers<span class="w"> </span>nvidia-l4t-rt-kernel-oot-modules<span class="w"> </span>nvidia-l4t-display-rt-kernel
+<span class="c1">#    (+ the matching GPU-driver package: *-openrm on Thor, *-nvgpu on Orin)</span>
+<span class="c1"># 2) Select it in /boot/extlinux/extlinux.conf (DEFAULT real-time), add isolation to the APPEND line, e.g.:</span>
+<span class="c1">#    isolcpus=managed_irq,domain,10-13 nohz_full=10-13 rcu_nocbs=10-13 irqaffinity=0-9</span>
+sudo<span class="w"> </span>reboot<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>uname<span class="w"> </span>-a<span class="w">        </span><span class="c1"># should show PREEMPT_RT</span>
+sudo<span class="w"> </span>nvpmodel<span class="w"> </span>-m<span class="w"> </span><span class="m">0</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>sudo<span class="w"> </span>jetson_clocks
+sudo<span class="w"> </span>cyclictest<span class="w"> </span>--mlockall<span class="w"> </span>--priority<span class="o">=</span><span class="m">90</span><span class="w"> </span>--interval<span class="o">=</span><span class="m">1000</span><span class="w"> </span>--affinity<span class="o">=</span><span class="m">10</span>-13<span class="w"> </span>--duration<span class="o">=</span>10m<span class="w"> </span>-q<span class="w">   </span><span class="c1"># under GPU load!</span>
+</code></pre>
+</div>
+
+<p>Architecture rules to give customers:</p>
+
+<ol>
+<li><strong>Separate rates and responsibilities:</strong> perception/VLA (GPU, 5–30 Hz, async) → <em>latest-value</em> buffer → controller (CPU, 500–1000 Hz, isolated core) → actuators (EtherCAT/CAN with their own deterministic timing).</li>
+<li>The controller <strong>never waits</strong> on the GPU. If the plan is stale it holds or degrades safely (Holoscan's <code>LatestWithin</code> + <code>SafeDefault</code>/<code>Skip</code>, notebook 15).</li>
+<li>Measure <strong>p99.9/max under the full workload</strong>, including memory-bandwidth pressure from the GPU, not idle.</li>
+<li>Independent safety path (watchdog / safety MCU / safety island) that doesn't trust Linux.</li>
+</ol>
+
+<h2>Exercises</h2>
+
+<ol>
+<li>Run the C probe at 4 kHz (<code>period_ns=250000</code>) under GPU load. Where does SCHED_OTHER break down?</li>
+<li>Pin the GPU load process to the <em>same</em> core as the control loop (<code>taskset</code>) and measure. Then to a different core. Explain the difference to a customer in two sentences.</li>
+<li>Design the core allocation for a 14-core Thor running cuVSLAM, a 10 Hz VLA, ROS 2 Nav2 and a 1 kHz whole-body controller.</li>
+</ol>
+</div>
+<div class="cell"><pre><code>best = min((r for r in c_rows + load_rows if &quot;max_us&quot; in r), key=lambda r: r[&quot;max_us&quot;], default=None)
+worst_py = max(py_rows + [r for r in load_rows if r[&quot;case&quot;].startswith(&quot;python&quot;)], key=lambda r: r[&quot;max_us&quot;])
+if best:
+    x_post(&quot;1 kHz control-loop jitter on my box (WSL2, not an RT kernel):\nPython worst case: {a:.0f} µs\n&quot;
+           &quot;C + clock_nanosleep {b}: max {c:.0f} µs\nNVIDIA&#x27;s Isaac OS on Jetson Thor: p99.99 &lt; 19 µs on isolated PREEMPT_RT cores. &quot;
+           &quot;Measure under load. #RealTime #Jetson #Robotics&quot;,
+           a=worst_py[&quot;max_us&quot;], b=best[&quot;case&quot;].replace(&quot;C &quot;, &quot;&quot;), c=best[&quot;max_us&quot;])</code></pre></div></main></body></html>

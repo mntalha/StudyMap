@@ -1,0 +1,55 @@
+{
+ "nodes": [
+  {
+   "id": "chapter",
+   "type": "html",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "style": {
+    "width": "820px",
+    "height": "620px"
+   },
+   "data": {
+    "url": "/files/how-ai-models-work/6-vision/06_Vision.html",
+    "name": "06_Vision.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "notebook",
+   "type": "html",
+   "position": {
+    "x": 860,
+    "y": 0
+   },
+   "style": {
+    "width": "760px",
+    "height": "620px"
+   },
+   "data": {
+    "url": "/files/how-ai-models-work/6-vision/06_vision_language.html",
+    "name": "06_vision_language.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 660
+   },
+   "style": {
+    "width": "460px"
+   },
+   "data": {
+    "text": "**Vision**\n\nPatches → ViT → a **projector** puts image vectors into the LLM; trained in stages.\n\nRead the chapter, then run its notebook (next to it).",
+    "html": "<p><strong>Vision</strong></p>\n\n<p>Patches → ViT → a <strong>projector</strong> puts image vectors into the LLM; trained in stages.</p>\n\n<p>Read the chapter, then run its notebook (next to it).</p>\n",
+    "color": "yellow"
+   }
+  }
+ ],
+ "edges": []
+}

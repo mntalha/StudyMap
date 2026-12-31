@@ -1,0 +1,38 @@
+{
+ "nodes": [
+  {
+   "id": "chapter",
+   "type": "html",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "style": {
+    "width": "820px",
+    "height": "620px"
+   },
+   "data": {
+    "url": "/files/how-ai-models-work/9-life-of-a-request/09_Life_of_a_Request.html",
+    "name": "09_Life_of_a_Request.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 660
+   },
+   "style": {
+    "width": "460px"
+   },
+   "data": {
+    "text": "**Life of a request**\n\nFrom training stages to the answer you get: what happens, step by step.\n\nRead the chapter, then run its notebook.",
+    "html": "<p><strong>Life of a request</strong></p>\n\n<p>From training stages to the answer you get: what happens, step by step.</p>\n\n<p>Read the chapter, then run its notebook.</p>\n",
+    "color": "yellow"
+   }
+  }
+ ],
+ "edges": []
+}

@@ -1,0 +1,277 @@
+<!doctype html><html><head><meta charset="utf-8"><title>18 · Capstone: low-light enhancement for robust robot perception, deployed with TensorRT</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><div class="cell"><h1>18 · Capstone: low-light enhancement for robust robot perception, deployed with TensorRT</h1>
+
+<p><strong>This is the proof-of-concept behind your proposal</strong> (<a href="../docs/06_PROPOSAL_LOWLIGHT_PERCEPTION.md"><code>docs/06_PROPOSAL_LOWLIGHT_PERCEPTION.md</code></a>). It combines everything else: the sensor noise physics (05), VSLAM robustness (08), TensorRT deployment and quantization (02/03), profiling (04), Holoscan integration (15), Jetson sizing (17) and synthetic data (10).</p>
+
+<p><strong>Claim to test:</strong> a small learned enhancement stage, running in a few milliseconds on Jetson-class hardware, measurably improves the robustness of a robot's perception front-end (feature tracking / VSLAM) in low light, compared with doing nothing or a classic ISP-style fix.</p>
+
+<p><strong>Integrity note (important for interviews):</strong> this is an <em>independent</em> implementation on synthetic and public data, inspired by your professional experience with thermal/low-light enhancement. Do <strong>not</strong> use employer code, models, data or confidential results here. In interviews, talk about the <em>public</em> version you built and the <em>skills</em> from your job.</p>
+
+<h3>Pipeline</h3>
+
+<pre><code>camera (dark, noisy) ─► TinyUNet enhancer (TensorRT FP16/INT8) ─► cuVSLAM / feature tracker / detector
+                              ▲ trained on physically-simulated low light (Poisson + read noise + capped gain)
+</code></pre>
+
+<p>Metrics that matter to a robotics customer, in order: <strong>(1) tracking failures and ATE</strong> (cuVSLAM), <strong>(2) correct feature matches</strong> (front-end proxy), <strong>(3) latency per frame on target</strong>, and only then (4) PSNR/SSIM.</p>
+</div>
+<div class="cell"><pre><code>import sys, os, time, math, copy, glob
+sys.path.insert(0, &quot;.&quot;)
+from common import *
+from lowlight import (TinyUNet, simulate_low_light, classic_enhance_np, conv_gflops, homography, correct_matches, edge_loss)
+import numpy as np
+import torch, torch.nn.functional as F
+import cv2
+import matplotlib.pyplot as plt
+
+banner(&quot;18 - Capstone: low-light perception&quot;, [&quot;camera ISP / high-throughput video&quot;, &quot;TensorRT + quantization&quot;,
+                                                &quot;cuVSLAM&quot;, &quot;proof-of-concepts and reference implementations&quot;])
+dev = device(); set_seed(0)
+AMP = torch.bfloat16 if (dev.type == &quot;cuda&quot; and torch.cuda.is_bf16_supported()) else torch.float32</code></pre></div>
+<div class="cell"><h2>1 · Training data: procedural scenes (+ optional Isaac Sim SDG or real images)</h2>
+
+<p>Set <code>NVSA_EXTRA_IMAGES</code> to a folder of normally-exposed RGB images, for example your Isaac Sim Replicator output from notebook 10 (<code>/mnt/c/nvsa_sdg</code>), your own phone photos of indoor scenes, or a public dataset whose license you have checked. The low-light versions are simulated on the GPU, so you only need well-lit images.</p>
+</div>
+<div class="cell"><pre><code>H0, W0 = 480, 640
+t0 = time.time()
+bank = [procedural_scene(H0, W0, seed=1000 + i) for i in range(q(300, 16))]
+extra = os.environ.get(&quot;NVSA_EXTRA_IMAGES&quot;)
+if extra:
+    for p in sorted(glob.glob(os.path.join(extra, &quot;**&quot;, &quot;*.png&quot;), recursive=True) +
+                    glob.glob(os.path.join(extra, &quot;**&quot;, &quot;*.jpg&quot;), recursive=True))[: q(2000, 16)]:
+        im = cv2.imread(p, cv2.IMREAD_COLOR)
+        if im is not None and im.shape[0] &gt;= 128 and im.shape[1] &gt;= 128:
+            im = cv2.resize(cv2.cvtColor(im, cv2.COLOR_BGR2RGB), (W0, H0), interpolation=cv2.INTER_AREA)
+            bank.append(im.astype(np.float32) / 255.0)
+BANK = torch.from_numpy((np.stack(bank) * 255).astype(np.uint8)).permute(0, 3, 1, 2).contiguous().to(dev)
+print(f&quot;training bank: {BANK.shape[0]} images ({time.time() - t0:.1f}s){&#x27; incl. extra images&#x27; if extra else &#x27;&#x27;}&quot;)
+
+def batch(bs=32, crop=128):
+    idx = torch.randint(0, BANK.shape[0], (bs,), device=dev)
+    y = torch.randint(0, H0 - crop + 1, (1,)).item(); x = torch.randint(0, W0 - crop + 1, (1,)).item()
+    clean = BANK[idx, :, y:y + crop, x:x + crop].float() / 255.0
+    if torch.rand(1).item() &lt; 0.5:
+        clean = clean.flip(3)
+    light = torch.exp(torch.empty(bs, device=dev).uniform_(math.log(0.008), math.log(0.2)))   # log-uniform
+    return simulate_low_light(clean, light), clean
+
+dark_ex, clean_ex = batch(6, 256)
+fig, ax = plt.subplots(2, 6, figsize=(16, 5.5))
+for i in range(6):
+    ax[0, i].imshow(dark_ex[i].permute(1, 2, 0).cpu()); ax[1, i].imshow(clean_ex[i].permute(1, 2, 0).cpu())
+    ax[0, i].axis(&quot;off&quot;); ax[1, i].axis(&quot;off&quot;)
+ax[0, 0].set_title(&quot;simulated low light (input)&quot;, loc=&quot;left&quot;); ax[1, 0].set_title(&quot;target&quot;, loc=&quot;left&quot;)
+plt.tight_layout(); plt.show()</code></pre></div>
+<div class="cell"><h2>2 · Train the enhancer (L1 + SSIM, optional edge loss)</h2>
+
+<p><code>NVSA_GRAD_W</code> adds an L1 loss on Sobel gradients, which pushes the network to keep sharp, correctly placed edges (the raw material of corners). In a short pilot run it helped at moderate darkness but not in the darkest bucket, so treat it as an ablation knob and compare 0 vs 0.25 vs 0.5 on the feature metric. On an RTX 5080/4080 the default 12k steps take a few minutes.</p>
+</div>
+<div class="cell"><pre><code>model = TinyUNet(c=24).to(dev)
+print(f&quot;TinyUNet: {sum(p.numel() for p in model.parameters()) / 1e6:.3f} M params, &quot;
+      f&quot;{conv_gflops(model, (1, 3, 720, 1280)):.1f} GFLOPs per 720p frame&quot;)
+STEPS = q(12000, 80)
+GRAD_W = float(os.environ.get(&quot;NVSA_GRAD_W&quot;, &quot;0.0&quot;))
+opt = torch.optim.AdamW(model.parameters(), lr=2e-3, weight_decay=1e-4)
+sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=2e-3, total_steps=STEPS, pct_start=0.05)
+t0, hist = time.time(), []
+for it in range(STEPS):
+    dark, clean = batch()
+    with torch.autocast(dev.type, dtype=AMP, enabled=dev.type == &quot;cuda&quot;):
+        out = model(dark)
+    out = out.float()
+    loss = F.l1_loss(out, clean) + 0.2 * (1 - ssim_torch(out, clean))
+    if GRAD_W &gt; 0:
+        loss = loss + GRAD_W * edge_loss(out, clean)
+    opt.zero_grad(set_to_none=True); loss.backward(); opt.step(); sched.step()
+    hist.append(loss.item())
+    if it % max(1, STEPS // 10) == 0 or it == STEPS - 1:
+        print(f&quot;step {it:5d} loss {np.mean(hist[-100:]):.4f} ({time.time() - t0:.0f}s)&quot;)
+torch.save(model.state_dict(), ARTIFACTS_DIR / &quot;18_tinyunet.pt&quot;)
+model.eval()</code></pre></div>
+<div class="cell"><h2>3 · Image quality on held-out scenes (PSNR / SSIM)</h2>
+</div>
+<div class="cell"><pre><code>test = torch.from_numpy(np.stack([procedural_scene(H0, W0, seed=9000 + i) for i in range(q(20, 3))])).permute(0, 3, 1, 2).to(dev)
+LIGHTS = [0.1, 0.05, 0.02, 0.01]
+
+def enhance_torch(x):
+    with torch.no_grad(), torch.autocast(dev.type, dtype=AMP, enabled=dev.type == &quot;cuda&quot;):
+        return model(x).float().clamp(0, 1)
+
+def classic_torch(x):
+    outs = [classic_enhance_np((xi.permute(1, 2, 0).cpu().numpy() * 255).astype(np.uint8)) for xi in x]
+    return torch.from_numpy(np.stack(outs)).permute(0, 3, 1, 2).float().to(dev) / 255.0
+
+g = torch.Generator(device=dev); g.manual_seed(7)
+iq_rows, grid = [], []
+for L in LIGHTS:
+    dark = simulate_low_light(test, torch.full((test.shape[0],), L, device=dev), generator=g)
+    for name, fn in [(&quot;no processing&quot;, lambda z: z), (&quot;classic ISP fix&quot;, classic_torch), (&quot;learned (TinyUNet)&quot;, enhance_torch)]:
+        out = fn(dark)
+        iq_rows.append({&quot;light&quot;: L, &quot;method&quot;: name, &quot;PSNR&quot;: psnr(out, test), &quot;SSIM&quot;: ssim_torch(out, test).item()})
+        if L == 0.02:
+            grid.append((name, out[0]))
+show_table(iq_rows)
+save_result(&quot;18&quot;, &quot;image_quality&quot;, {&quot;rows&quot;: iq_rows})
+fig, ax = plt.subplots(1, 4, figsize=(17, 3.6))
+for a_, (n_, im) in zip(ax, [(&quot;ground truth&quot;, test[0])] + grid):
+    a_.imshow(im.permute(1, 2, 0).cpu().clamp(0, 1)); a_.set_title(f&quot;{n_} (2% light)&quot; if n_ != &quot;ground truth&quot; else n_); a_.axis(&quot;off&quot;)
+plt.tight_layout(); plt.savefig(ARTIFACTS_DIR / &quot;18_quality_grid.png&quot;, dpi=130); plt.show()</code></pre></div>
+<div class="cell"><h2>4 · The robot metric: correct feature matches between two views</h2>
+
+<p>Two views related by a known homography, each with <strong>independent</strong> low-light noise (like two consecutive camera frames). Count ORB matches consistent with the true geometry. That is the raw material VSLAM needs.</p>
+</div>
+<div class="cell"><pre><code>Hm = homography(H0, W0)
+feat_rows = []
+for L in [1.0] + LIGHTS:
+    acc = {&quot;no processing&quot;: [], &quot;classic ISP fix&quot;: [], &quot;learned (TinyUNet)&quot;: []}
+    for i in range(test.shape[0]):
+        v1 = test[i:i + 1]
+        v2 = torch.from_numpy(cv2.warpPerspective(v1[0].permute(1, 2, 0).cpu().numpy(), Hm, (W0, H0),
+                                                  borderMode=cv2.BORDER_REFLECT)).permute(2, 0, 1)[None].to(dev)
+        if L &lt; 1.0:
+            lt = torch.full((1,), L, device=dev)
+            d1, d2 = simulate_low_light(v1, lt, generator=g), simulate_low_light(v2, lt, generator=g)
+        else:
+            d1, d2 = v1, v2
+        for name, fn in [(&quot;no processing&quot;, lambda z: z), (&quot;classic ISP fix&quot;, classic_torch), (&quot;learned (TinyUNet)&quot;, enhance_torch)]:
+            if L == 1.0 and name != &quot;no processing&quot;:
+                continue
+            a_, b_ = fn(d1), fn(d2)
+            u8 = lambda t: (t[0].permute(1, 2, 0).clamp(0, 1).cpu().numpy() * 255).astype(np.uint8)
+            acc[name].append(correct_matches(u8(a_), u8(b_), Hm)[0])
+    for name, v in acc.items():
+        if v:
+            feat_rows.append({&quot;light&quot;: L, &quot;method&quot;: name, &quot;correct_matches&quot;: float(np.mean(v))})
+show_table(feat_rows)
+save_result(&quot;18&quot;, &quot;feature_matches&quot;, {&quot;rows&quot;: feat_rows})
+plt.figure(figsize=(6, 4))
+for name in [&quot;no processing&quot;, &quot;classic ISP fix&quot;, &quot;learned (TinyUNet)&quot;]:
+    pts = [(r[&quot;light&quot;], r[&quot;correct_matches&quot;]) for r in feat_rows if r[&quot;method&quot;] == name and r[&quot;light&quot;] &lt; 1.0]
+    plt.plot([p[0] for p in pts], [p[1] for p in pts], &quot;o-&quot;, label=name)
+clean_m = next(r[&quot;correct_matches&quot;] for r in feat_rows if r[&quot;light&quot;] == 1.0)
+plt.axhline(clean_m, ls=&quot;:&quot;, c=&quot;gray&quot;, label=&quot;well-lit reference&quot;)
+plt.xscale(&quot;log&quot;); plt.xlabel(&quot;light level (fraction of normal)&quot;); plt.ylabel(&quot;correct ORB matches / frame pair&quot;)
+plt.legend(); plt.grid(alpha=.3); plt.title(&quot;Front-end robustness vs light&quot;)
+plt.tight_layout(); plt.savefig(ARTIFACTS_DIR / &quot;18_features_vs_light.png&quot;, dpi=140); plt.show()</code></pre></div>
+<div class="cell"><p><strong>If the learned model doesn't beat the classic fix in a light bucket</strong> (be honest about it, since that's valuable information): train longer, try <code>NVSA_GRAD_W=0.25</code>, widen the network (<code>TinyUNet(c=32)</code>), add real images (<code>NVSA_EXTRA_IMAGES</code>), and check that the noise model matches your target sensor. A pilot run with only 800 short steps already gave learned ≥ classic at 5% and 2% light and roughly a tie at 1%.</p>
+
+<h2>5 · Deploy: ONNX → TensorRT FP16 (and INT8 calibrated on <em>dark</em> images), CUDA Graphs</h2>
+
+<p>Two engines at fixed resolutions (480p for VSLAM cameras, 720p for perception cameras). Then project the latency to Jetson modules with notebook 17's method.</p>
+</div>
+<div class="cell"><pre><code>deploy = {}
+if trt_available() and dev.type == &quot;cuda&quot;:
+    mf = copy.deepcopy(model).float().eval()
+    for (h, w) in [(480, 640), (720, 1280)]:
+        x = torch.rand(1, 3, h, w, device=dev)
+        onnx_p = export_onnx(mf, (x,), ARTIFACTS_DIR / f&quot;18_enhancer_{h}p.onnx&quot;, [&quot;dark&quot;], [&quot;enhanced&quot;])
+        eng = build_trt_engine(onnx_p, ARTIFACTS_DIR / f&quot;18_enhancer_{h}p_fp16.engine&quot;, fp16=True)
+        r = TrtRunner(eng)
+        err = (r({&quot;dark&quot;: x})[&quot;enhanced&quot;].float() - mf(x)).abs().max().item()
+        lat = bench(lambda: r({&quot;dark&quot;: x}), iters=300, name=f&quot;TRT FP16 {h}p&quot;)
+        replay = r.capture_cuda_graph({&quot;dark&quot;: x})
+        lat_g = bench(replay, iters=300, name=f&quot;TRT FP16 {h}p + CUDA graph&quot;)
+        print(lat); print(lat_g); print(f&quot;  max |TRT - torch| = {err:.4f}&quot;)
+        deploy[f&quot;fp16_{h}p_ms&quot;] = min(lat.p50_ms, lat_g.p50_ms)
+        deploy[f&quot;gflops_{h}p&quot;] = conv_gflops(mf, (1, 3, h, w))
+    try:
+        from modelopt.onnx.quantization import quantize as mo_quantize
+        calib = simulate_low_light(test[:, :, :480, :640].repeat(4, 1, 1, 1),
+                                   torch.exp(torch.empty(test.shape[0] * 4, device=dev).uniform_(math.log(0.008), math.log(0.2)))).cpu().numpy()
+        mo_quantize(onnx_path=str(ARTIFACTS_DIR / &quot;18_enhancer_480p.onnx&quot;), quantize_mode=&quot;int8&quot;, calibration_data=calib,
+                    calibration_method=&quot;entropy&quot;, output_path=str(ARTIFACTS_DIR / &quot;18_enhancer_480p_int8.onnx&quot;))
+        e8 = build_trt_engine(ARTIFACTS_DIR / &quot;18_enhancer_480p_int8.onnx&quot;, ARTIFACTS_DIR / &quot;18_enhancer_480p_int8.engine&quot;, int8=True, fp16=True)
+        r8 = TrtRunner(e8)
+        dark = simulate_low_light(test[:4, :, :480, :640], torch.full((4,), 0.02, device=dev), generator=g)
+        ref = enhance_torch(dark)
+        out8 = torch.cat([r8({&quot;dark&quot;: dark[i:i + 1].contiguous()})[&quot;enhanced&quot;].float().clone() for i in range(4)])
+        deploy[&quot;int8_480p_ms&quot;] = bench(lambda: r8({&quot;dark&quot;: dark[:1].contiguous()}), iters=300).p50_ms
+        deploy[&quot;int8_vs_fp_psnr_db&quot;] = psnr(out8, ref)
+        print(f&quot;INT8 480p: {deploy[&#x27;int8_480p_ms&#x27;]:.3f} ms, PSNR vs FP model output {deploy[&#x27;int8_vs_fp_psnr_db&#x27;]:.1f} dB&quot;)
+    except Exception as e:
+        print(&quot;INT8 path skipped:&quot;, type(e).__name__, str(e)[:200])
+    save_result(&quot;18&quot;, &quot;enhancer_trt&quot;, deploy)
+
+    from jetson_specs import JETSON
+    roof = next((rr for rr in reversed(load_results(&quot;00&quot;)) if rr.get(&quot;key&quot;) == &quot;roofline&quot;), {&quot;fp16_tflops&quot;: 100.0, &quot;dram_gbs&quot;: 800.0})
+    proj = []
+    for t, s in JETSON.items():
+        tf = s.get(&quot;fp8_dense_tflops&quot;) or s[&quot;fp16_dense_tflops&quot;]
+        proj.append({&quot;module&quot;: t, &quot;proj_720p_ms (compute, u=0.5)&quot;: deploy[&quot;fp16_720p_ms&quot;] * roof[&quot;fp16_tflops&quot;] / s[&quot;fp16_dense_tflops&quot;] / 0.5,
+                     &quot;ideal_720p_ms (GFLOPs / dense FP16 peak)&quot;: deploy[&quot;gflops_720p&quot;] / (s[&quot;fp16_dense_tflops&quot;] * 1e3) * 1e3,
+                     &quot;fits 30 FPS x2 cams&quot;: deploy[&quot;fp16_720p_ms&quot;] * roof[&quot;fp16_tflops&quot;] / s[&quot;fp16_dense_tflops&quot;] / 0.5 * 60 &lt; 300})
+    show_table(proj)
+    save_result(&quot;18&quot;, &quot;enhancer_jetson_projection&quot;, {&quot;rows&quot;: proj})</code></pre></div>
+<div class="cell"><h2>6 · The decisive test: cuVSLAM on TUM RGB-D in low light, with and without the enhancer</h2>
+
+<p>Requires notebook 08's setup (PyCuVSLAM v17.0.1 + TUM fr3). The learned enhancer runs on every color frame before tracking.</p>
+</div>
+<div class="cell"><pre><code>import cuvslam_tum as cvt
+vslam_rows = []
+if cvt.available():
+    gt = cvt.load_gt()
+    MAXF = q(None, 300)
+    def to_u8(t):
+        return (t[0].permute(1, 2, 0).clamp(0, 1).cpu().numpy() * 255).astype(np.uint8)
+    def dark_np(rgb, L, seed=None):
+        gg = torch.Generator(device=dev); gg.manual_seed(seed if seed is not None else int(time.time() * 1e6) % (2**31))
+        x = torch.from_numpy(rgb).permute(2, 0, 1)[None].float().to(dev) / 255.0
+        return to_u8(simulate_low_light(x, torch.full((1,), L, device=dev), generator=gg))
+    def learned_np(rgb):
+        return to_u8(enhance_torch(torch.from_numpy(rgb).permute(2, 0, 1)[None].float().to(dev) / 255.0))
+    for L in [0.05, 0.02]:
+        for name, tf in [(&quot;no processing&quot;, lambda im, L=L: dark_np(im, L)),
+                         (&quot;classic ISP fix&quot;, lambda im, L=L: classic_enhance_np(dark_np(im, L))),
+                         (&quot;learned (TinyUNet)&quot;, lambda im, L=L: learned_np(dark_np(im, L)))]:
+            traj, fails, ms, n = cvt.run(tf, MAXF)
+            a, n_ok = cvt.ate(traj, gt)
+            vslam_rows.append({&quot;light&quot;: L, &quot;method&quot;: name, &quot;frames&quot;: n, &quot;tracking_failures&quot;: fails, &quot;ATE_m&quot;: a})
+            print(vslam_rows[-1])
+    traj, fails, ms, n = cvt.run(None, MAXF)
+    vslam_rows.insert(0, {&quot;light&quot;: 1.0, &quot;method&quot;: &quot;well-lit reference&quot;, &quot;frames&quot;: n, &quot;tracking_failures&quot;: fails,
+                          &quot;ATE_m&quot;: cvt.ate(traj, gt)[0]})
+    show_table(vslam_rows)
+    save_result(&quot;18&quot;, &quot;cuvslam_lowlight&quot;, {&quot;rows&quot;: vslam_rows})
+else:
+    print(&quot;cuVSLAM/TUM not set up: run notebook 08 Part B first. The feature-match metric above is the fallback evidence.&quot;)</code></pre></div>
+<div class="cell"><h2>7 · Evidence table for the proposal (auto-generated from your measurements)</h2>
+</div>
+<div class="cell"><pre><code>lines = [&quot;# Proposal evidence (auto-generated by notebook 18)&quot;, &quot;&quot;,
+         f&quot;- GPU: {gpu_name()} | WSL2: {is_wsl()} | quick mode: {QUICK}&quot;,
+         f&quot;- Enhancer: TinyUNet {sum(p.numel() for p in model.parameters()) / 1e6:.2f} M params, trained {STEPS} steps on simulated low light&quot;, &quot;&quot;]
+if deploy:
+    lines += [&quot;## Latency (desktop, TensorRT)&quot;, md_table([{k: round(v, 3) if isinstance(v, float) else v for k, v in deploy.items()}]), &quot;&quot;]
+lines += [&quot;## Feature matches (front-end proxy)&quot;, md_table(feat_rows), &quot;&quot;]
+if vslam_rows:
+    lines += [&quot;## cuVSLAM on TUM fr3 (RGB-D) under simulated low light&quot;, md_table(vslam_rows), &quot;&quot;]
+lines += [&quot;## Image quality&quot;, md_table(iq_rows)]
+(RESULTS_DIR / &quot;proposal_evidence.md&quot;).write_text(&quot;\n&quot;.join(lines))
+print(&quot;\n&quot;.join(lines[:12])); print(f&quot;... written to {RESULTS_DIR / &#x27;proposal_evidence.md&#x27;}&quot;)</code></pre></div>
+<div class="cell"><h2>8 · How this becomes a product-grade reference implementation (talk track)</h2>
+
+<ol>
+<li><strong>Integration points:</strong> (a) an <strong>Isaac ROS 5</strong> C++ node with a TensorRT engine and GPU-resident buffers (<code>rosidl::Buffer</code> CUDA backend) placed between the camera driver and <code>isaac_ros_cuvslam</code>; (b) a <strong>Holoscan 5 / Isaac OS operator</strong> in the perception partition. With HSB/CoE cameras it can also absorb part of the ISP (demosaic + denoise on GPU, notebook 05).</li>
+<li><strong>Budget on target:</strong> ≤ 3–5 ms per 720p frame on AGX Orin / Thor (measure!), FP16 or INT8 calibrated on <em>night</em> data.</li>
+<li><strong>Gating:</strong> run the enhancer only when scene luminance or the VSLAM feature count drops below a threshold. That saves power by day.</li>
+<li><strong>Data flywheel:</strong> Isaac Sim Replicator with randomized lighting (notebook 10) + Cosmos Transfer-style day→night augmentation of real logs (notebook 14) + real night rosbags for validation.</li>
+<li><strong>Phase 2:</strong> RGB + <strong>thermal</strong> fusion for total darkness/smoke, building on your thermal enhancement background (public datasets only).</li>
+</ol>
+</div>
+<div class="cell"><pre><code>fm = {(r[&quot;light&quot;], r[&quot;method&quot;]): r[&quot;correct_matches&quot;] for r in feat_rows}
+if (0.02, &quot;learned (TinyUNet)&quot;) in fm:
+    x_post(&quot;Low-light robot perception PoC on my RTX: a 0.3M-param U-Net (TensorRT FP16, {ms:.2f} ms @720p) in front of a &quot;
+           &quot;feature tracker.\nAt 2% light: {a:.0f} correct matches/frame pair raw -&gt; {b:.0f} classic ISP -&gt; {c:.0f} learned &quot;
+           &quot;(well-lit: {d:.0f}).\nNext: cuVSLAM + Jetson. #PhysicalAI #TensorRT&quot;,
+           ms=deploy.get(&quot;fp16_720p_ms&quot;, float(&quot;nan&quot;)), a=fm[(0.02, &quot;no processing&quot;)], b=fm[(0.02, &quot;classic ISP fix&quot;)],
+           c=fm[(0.02, &quot;learned (TinyUNet)&quot;)], d=fm[(1.0, &quot;no processing&quot;)])</code></pre></div></main></body></html>

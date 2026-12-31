@@ -1,0 +1,225 @@
+{
+ "nodes": [
+  {
+   "id": "text",
+   "type": "layer",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "data": {
+    "kind": "text",
+    "name": "Text",
+    "params": {},
+    "sample": "The cat sat on the"
+   }
+  },
+  {
+   "id": "tok",
+   "type": "layer",
+   "position": {
+    "x": 320,
+    "y": 0
+   },
+   "data": {
+    "kind": "tokens",
+    "name": "Tokenizer",
+    "params": {}
+   }
+  },
+  {
+   "id": "emb",
+   "type": "layer",
+   "position": {
+    "x": 640,
+    "y": 0
+   },
+   "data": {
+    "kind": "embedding",
+    "name": "Token embedding",
+    "params": {
+     "vocab": 50257,
+     "dim": 256
+    }
+   }
+  },
+  {
+   "id": "pos",
+   "type": "layer",
+   "position": {
+    "x": 960,
+    "y": 0
+   },
+   "data": {
+    "kind": "positional",
+    "name": "Positions",
+    "params": {}
+   }
+  },
+  {
+   "id": "attn",
+   "type": "layer",
+   "position": {
+    "x": 1280,
+    "y": 0
+   },
+   "data": {
+    "kind": "transformer",
+    "name": "Attention blocks",
+    "params": {
+     "heads": 8,
+     "mlp_ratio": 4,
+     "repeat": 2,
+     "causal": "yes"
+    }
+   }
+  },
+  {
+   "id": "moe",
+   "type": "layer",
+   "position": {
+    "x": 1600,
+    "y": 0
+   },
+   "data": {
+    "kind": "custom",
+    "name": "MoE feed-forward",
+    "params": {
+     "output": "same"
+    },
+    "code": "def custom(x):\n    g = torch.Generator(device=x.device).manual_seed(2)\n    d, E, k, hidden = x.shape[-1], 8, 2, 64         # 8 small experts, 2 per token (DeepSeek V4.1: 384 + 1 shared, top-6)\n    router = torch.randn(d, E, generator=g, device=x.device) / d ** 0.5\n    W1 = torch.randn(E, d, hidden, generator=g, device=x.device) / d ** 0.5\n    W2 = torch.randn(E, hidden, d, generator=g, device=x.device) / hidden ** 0.5\n    scores = (x @ router).softmax(-1)               # 1. the router scores every expert for every token: (B, T, 8)\n    top, chosen = scores.topk(k, dim=-1)            # 2. each token keeps its 2 best experts\n    out = x                                         # 3. each token goes to its experts; their answers are weighed\n    for slot in range(k):\n        e = chosen[..., slot]\n        h = F.gelu(torch.einsum('btd,btdh->bth', x, W1[e]))\n        out = out + top[..., slot:slot + 1] * torch.einsum('bth,bthd->btd', h, W2[e])\n    return out\n"
+   }
+  },
+  {
+   "id": "norm",
+   "type": "layer",
+   "position": {
+    "x": 1920,
+    "y": 0
+   },
+   "data": {
+    "kind": "layernorm",
+    "name": "RMSNorm",
+    "params": {}
+   }
+  },
+  {
+   "id": "head",
+   "type": "layer",
+   "position": {
+    "x": 2240,
+    "y": 0
+   },
+   "data": {
+    "kind": "lm_head",
+    "name": "LM head",
+    "params": {
+     "vocab": 50257
+    }
+   }
+  },
+  {
+   "id": "loss",
+   "type": "layer",
+   "position": {
+    "x": 2560,
+    "y": 0
+   },
+   "data": {
+    "kind": "cross_entropy",
+    "name": "Loss",
+    "params": {}
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 300
+   },
+   "style": {
+    "width": "600px"
+   },
+   "data": {
+    "text": "**DeepSeek V4.1** (newest release: V4.1-Flash-1214, Dec 2026). A small version you can run; the real sizes are below.\n\n- **Width 5,120**, vocabulary 129,280; 64 attention heads sharing **1 key-value head**.\n- **Mixture of experts**: 384 routed experts + 1 shared; each token uses **6**. 552B parameters, only **8–16B active** per token.\n- 20 encoder + 20 decoder causal blocks; **CSA2** shares cached attention between layers; context up to **1M tokens**.\n- It also sees images: a 32-block vision encoder → MLP projector → interleaved with the text.\n\n**Training**: 45T text-and-image tokens (64K → 1M context) → SFT → RL → on-policy distillation.\n\nSources: [paper](https://arxiv.org/abs/2609.19969) · [model card](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) · [changelog](https://api-docs.deepseek.com/updates/)",
+    "html": "<p><strong>DeepSeek V4.1</strong> (newest release: V4.1-Flash-1214, Dec 2026). A small version you can run; the real sizes are below.</p>\n\n<ul>\n<li><strong>Width 5,120</strong>, vocabulary 129,280; 64 attention heads sharing <strong>1 key-value head</strong>.</li>\n<li><strong>Mixture of experts</strong>: 384 routed experts + 1 shared; each token uses <strong>6</strong>. 552B parameters, only <strong>8–16B active</strong> per token.</li>\n<li>20 encoder + 20 decoder causal blocks; <strong>CSA2</strong> shares cached attention between layers; context up to <strong>1M tokens</strong>.</li>\n<li>It also sees images: a 32-block vision encoder → MLP projector → interleaved with the text.</li>\n</ul>\n\n<p><strong>Training</strong>: 45T text-and-image tokens (64K → 1M context) → SFT → RL → on-policy distillation.</p>\n\n<p>Sources: <a href=\"https://arxiv.org/abs/2609.19969\">paper</a> · <a href=\"https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214\">model card</a> · <a href=\"https://api-docs.deepseek.com/updates/\">changelog</a></p>\n",
+    "color": "yellow"
+   }
+  },
+  {
+   "id": "moe-note",
+   "type": "note",
+   "position": {
+    "x": 660,
+    "y": 300
+   },
+   "style": {
+    "width": "400px"
+   },
+   "data": {
+    "text": "**Why experts?** A big model that only *uses* a small part per token: the router sends each token to a few experts, so it knows a lot but costs little. Open **MoE feed-forward** › Code to see the routing line by line.",
+    "html": "<p><strong>Why experts?</strong> A big model that only <em>uses</em> a small part per token: the router sends each token to a few experts, so it knows a lot but costs little. Open <strong>MoE feed-forward</strong> › Code to see the routing line by line.</p>\n",
+    "color": "blue"
+   }
+  },
+  {
+   "id": "r1",
+   "type": "note",
+   "position": {
+    "x": 660,
+    "y": 520
+   },
+   "style": {
+    "width": "400px"
+   },
+   "data": {
+    "text": "**Before V4: R1 (Jan 2025)** taught reasoning with **GRPO**: sample several answers, reward the correct ones, compare each to the group’s average. No value network needed.",
+    "html": "<p><strong>Before V4: R1 (Jan 2025)</strong> taught reasoning with <strong>GRPO</strong>: sample several answers, reward the correct ones, compare each to the group’s average. No value network needed.</p>\n",
+    "color": "green"
+   }
+  }
+ ],
+ "edges": [
+  {
+   "id": "e0",
+   "source": "text",
+   "target": "tok"
+  },
+  {
+   "id": "e1",
+   "source": "tok",
+   "target": "emb"
+  },
+  {
+   "id": "e2",
+   "source": "emb",
+   "target": "pos"
+  },
+  {
+   "id": "e3",
+   "source": "pos",
+   "target": "attn"
+  },
+  {
+   "id": "e4",
+   "source": "attn",
+   "target": "moe"
+  },
+  {
+   "id": "e5",
+   "source": "moe",
+   "target": "norm"
+  },
+  {
+   "id": "e6",
+   "source": "norm",
+   "target": "head"
+  },
+  {
+   "id": "e7",
+   "source": "head",
+   "target": "loss"
+  }
+ ]
+}

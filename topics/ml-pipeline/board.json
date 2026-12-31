@@ -1,0 +1,275 @@
+{
+ "nodes": [
+  {
+   "id": "s0",
+   "type": "frame",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "zIndex": -1,
+   "style": {
+    "width": "310px",
+    "height": "190px"
+   },
+   "data": {
+    "name": "1 · Data",
+    "repeat": ""
+   }
+  },
+  {
+   "id": "s0-note",
+   "type": "note",
+   "position": {
+    "x": 14,
+    "y": 44
+   },
+   "style": {
+    "width": "282px"
+   },
+   "data": {
+    "text": "Collect, clean, filter and label. Keep a **reference profile**: what normal data looks like.",
+    "html": "<p>Collect, clean, filter and label. Keep a <strong>reference profile</strong>: what normal data looks like.</p>\n",
+    "color": "green"
+   },
+   "parentNode": "s0"
+  },
+  {
+   "id": "s1",
+   "type": "frame",
+   "position": {
+    "x": 340,
+    "y": 0
+   },
+   "zIndex": -1,
+   "style": {
+    "width": "310px",
+    "height": "190px"
+   },
+   "data": {
+    "name": "2 · Data checks",
+    "repeat": ""
+   }
+  },
+  {
+   "id": "s1-note",
+   "type": "note",
+   "position": {
+    "x": 14,
+    "y": 44
+   },
+   "style": {
+    "width": "282px"
+   },
+   "data": {
+    "text": "Every batch against a **contract** (type, size, range) and the reference (**drift**). Wrong data is stopped; odd data is flagged.",
+    "html": "<p>Every batch against a <strong>contract</strong> (type, size, range) and the reference (<strong>drift</strong>). Wrong data is stopped; odd data is flagged.</p>\n",
+    "color": "pink"
+   },
+   "parentNode": "s1"
+  },
+  {
+   "id": "s2",
+   "type": "frame",
+   "position": {
+    "x": 680,
+    "y": 0
+   },
+   "zIndex": -1,
+   "style": {
+    "width": "310px",
+    "height": "190px"
+   },
+   "data": {
+    "name": "3 · Train",
+    "repeat": ""
+   }
+  },
+  {
+   "id": "s2-note",
+   "type": "note",
+   "position": {
+    "x": 14,
+    "y": 44
+   },
+   "style": {
+    "width": "282px"
+   },
+   "data": {
+    "text": "Fixed code, data and seeds, so a run can be repeated. Checkpoints and metrics are logged.",
+    "html": "<p>Fixed code, data and seeds, so a run can be repeated. Checkpoints and metrics are logged.</p>\n",
+    "color": "blue"
+   },
+   "parentNode": "s2"
+  },
+  {
+   "id": "s3",
+   "type": "frame",
+   "position": {
+    "x": 1020,
+    "y": 0
+   },
+   "zIndex": -1,
+   "style": {
+    "width": "310px",
+    "height": "190px"
+   },
+   "data": {
+    "name": "4 · Evaluate (gates)",
+    "repeat": ""
+   }
+  },
+  {
+   "id": "s3-note",
+   "type": "note",
+   "position": {
+    "x": 14,
+    "y": 44
+   },
+   "style": {
+    "width": "282px"
+   },
+   "data": {
+    "text": "Accuracy, safety, speed and cost on held-out tests. Below the bar: it doesn’t ship.",
+    "html": "<p>Accuracy, safety, speed and cost on held-out tests. Below the bar: it doesn’t ship.</p>\n",
+    "color": "pink"
+   },
+   "parentNode": "s3"
+  },
+  {
+   "id": "s4",
+   "type": "frame",
+   "position": {
+    "x": 0,
+    "y": 230
+   },
+   "zIndex": -1,
+   "style": {
+    "width": "310px",
+    "height": "190px"
+   },
+   "data": {
+    "name": "5 · Register",
+    "repeat": ""
+   }
+  },
+  {
+   "id": "s4-note",
+   "type": "note",
+   "position": {
+    "x": 14,
+    "y": 44
+   },
+   "style": {
+    "width": "282px"
+   },
+   "data": {
+    "text": "The model, its data version, code version and scores, together, in a registry.",
+    "html": "<p>The model, its data version, code version and scores, together, in a registry.</p>\n",
+    "color": "gray"
+   },
+   "parentNode": "s4"
+  },
+  {
+   "id": "s5",
+   "type": "frame",
+   "position": {
+    "x": 340,
+    "y": 230
+   },
+   "zIndex": -1,
+   "style": {
+    "width": "310px",
+    "height": "190px"
+   },
+   "data": {
+    "name": "6 · Deploy step by step",
+    "repeat": ""
+   }
+  },
+  {
+   "id": "s5-note",
+   "type": "note",
+   "position": {
+    "x": 14,
+    "y": 44
+   },
+   "style": {
+    "width": "282px"
+   },
+   "data": {
+    "text": "**Shadow** (runs but nobody sees it) → **canary** (1% of users) → everyone. One switch rolls it back.",
+    "html": "<p><strong>Shadow</strong> (runs but nobody sees it) → <strong>canary</strong> (1% of users) → everyone. One switch rolls it back.</p>\n",
+    "color": "purple"
+   },
+   "parentNode": "s5"
+  },
+  {
+   "id": "s6",
+   "type": "frame",
+   "position": {
+    "x": 680,
+    "y": 230
+   },
+   "zIndex": -1,
+   "style": {
+    "width": "310px",
+    "height": "190px"
+   },
+   "data": {
+    "name": "7 · Monitor",
+    "repeat": ""
+   }
+  },
+  {
+   "id": "s6-note",
+   "type": "note",
+   "position": {
+    "x": 14,
+    "y": 44
+   },
+   "style": {
+    "width": "282px"
+   },
+   "data": {
+    "text": "Live inputs vs the reference (**drift**), errors, latency, user feedback. Problems become new data: back to 1.",
+    "html": "<p>Live inputs vs the reference (<strong>drift</strong>), errors, latency, user feedback. Problems become new data: back to 1.</p>\n",
+    "color": "yellow"
+   },
+   "parentNode": "s6"
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 480
+   },
+   "style": {
+    "width": "660px"
+   },
+   "data": {
+    "text": "**The pipeline behind a model**\n\nBig AI companies don’t just train a model: every change goes through the same automatic steps (**CI**: continuous integration), and a model reaches users only through gates (**CD**: continuous delivery). The rule: **wrong data never reaches the model, and a worse model never reaches users.**\n\n**In StudyMap** (the same ideas, small):\n- **Data check before Run** (`gates.py`): a blank, broken or huge image, empty or binary text, NaN numbers are **stopped**; noise, a very dark photo, a grey image, non-English text are **flagged**.\n- **Output check after Run**: NaN or infinity in any block, an unsure answer.\n- **CI on GitHub** (`.github/workflows/ci.yml`): on every push, real-like good and bad samples go through the gates (`tests/test_gates.py`), then every other test. If bad data could get through, the pipeline fails and the change can’t be merged.",
+    "html": "<p><strong>The pipeline behind a model</strong></p>\n\n<p>Big AI companies don’t just train a model: every change goes through the same automatic steps (<strong>CI</strong>: continuous integration), and a model reaches users only through gates (<strong>CD</strong>: continuous delivery). The rule: <strong>wrong data never reaches the model, and a worse model never reaches users.</strong></p>\n\n<p><strong>In StudyMap</strong> (the same ideas, small):</p>\n\n<ul>\n<li><strong>Data check before Run</strong> (<code>gates.py</code>): a blank, broken or huge image, empty or binary text, NaN numbers are <strong>stopped</strong>; noise, a very dark photo, a grey image, non-English text are <strong>flagged</strong>.</li>\n<li><strong>Output check after Run</strong>: NaN or infinity in any block, an unsure answer.</li>\n<li><strong>CI on GitHub</strong> (<code>.github/workflows/ci.yml</code>): on every push, real-like good and bad samples go through the gates (<code>tests/test_gates.py</code>), then every other test. If bad data could get through, the pipeline fails and the change can’t be merged.</li>\n</ul>\n",
+    "color": "yellow"
+   }
+  },
+  {
+   "id": "try",
+   "type": "note",
+   "position": {
+    "x": 720,
+    "y": 480
+   },
+   "style": {
+    "width": "400px"
+   },
+   "data": {
+    "text": "**Try it**: add a photo that is all black, or write a sentence of only symbols, then Run. The data check explains what a real pipeline would do with it.",
+    "html": "<p><strong>Try it</strong>: add a photo that is all black, or write a sentence of only symbols, then Run. The data check explains what a real pipeline would do with it.</p>\n",
+    "color": "blue"
+   }
+  }
+ ],
+ "edges": []
+}

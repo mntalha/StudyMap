@@ -1,0 +1,310 @@
+{
+ "nodes": [
+  {
+   "id": "f0",
+   "type": "frame",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "zIndex": -1,
+   "style": {
+    "width": "310px",
+    "height": "180px"
+   },
+   "data": {
+    "name": "1 · Roadmap and NVIDIA stack",
+    "repeat": ""
+   }
+  },
+  {
+   "id": "f0-note",
+   "type": "note",
+   "position": {
+    "x": 14,
+    "y": 44
+   },
+   "style": {
+    "width": "282px"
+   },
+   "data": {
+    "text": "The plan, and the NVIDIA edge stack.",
+    "html": "<p>The plan, and the NVIDIA edge stack.</p>\n",
+    "color": "green"
+   },
+   "parentNode": "f0"
+  },
+  {
+   "id": "f1",
+   "type": "frame",
+   "position": {
+    "x": 340,
+    "y": 0
+   },
+   "zIndex": -1,
+   "style": {
+    "width": "310px",
+    "height": "180px"
+   },
+   "data": {
+    "name": "2 · VLM from scratch",
+    "repeat": ""
+   }
+  },
+  {
+   "id": "f1-note",
+   "type": "note",
+   "position": {
+    "x": 14,
+    "y": 44
+   },
+   "style": {
+    "width": "282px"
+   },
+   "data": {
+    "text": "Build TinyVLM: mini-ViT, projector, decoder.",
+    "html": "<p>Build TinyVLM: mini-ViT, projector, decoder.</p>\n",
+    "color": "green"
+   },
+   "parentNode": "f1"
+  },
+  {
+   "id": "f2",
+   "type": "frame",
+   "position": {
+    "x": 680,
+    "y": 0
+   },
+   "zIndex": -1,
+   "style": {
+    "width": "310px",
+    "height": "180px"
+   },
+   "data": {
+    "name": "3 · Robot world and data",
+    "repeat": ""
+   }
+  },
+  {
+   "id": "f2-note",
+   "type": "note",
+   "position": {
+    "x": 14,
+    "y": 44
+   },
+   "style": {
+    "width": "282px"
+   },
+   "data": {
+    "text": "A simulator, and imitation data from it.",
+    "html": "<p>A simulator, and imitation data from it.</p>\n",
+    "color": "green"
+   },
+   "parentNode": "f2"
+  },
+  {
+   "id": "f3",
+   "type": "frame",
+   "position": {
+    "x": 1020,
+    "y": 0
+   },
+   "zIndex": -1,
+   "style": {
+    "width": "310px",
+    "height": "180px"
+   },
+   "data": {
+    "name": "4 · Train and test",
+    "repeat": ""
+   }
+  },
+  {
+   "id": "f3-note",
+   "type": "note",
+   "position": {
+    "x": 14,
+    "y": 44
+   },
+   "style": {
+    "width": "282px"
+   },
+   "data": {
+    "text": "Train TinyVLM; test it in a closed loop.",
+    "html": "<p>Train TinyVLM; test it in a closed loop.</p>\n",
+    "color": "green"
+   },
+   "parentNode": "f3"
+  },
+  {
+   "id": "f4",
+   "type": "frame",
+   "position": {
+    "x": 0,
+    "y": 220
+   },
+   "zIndex": -1,
+   "style": {
+    "width": "310px",
+    "height": "180px"
+   },
+   "data": {
+    "name": "5 · LoRA on SmolVLM",
+    "repeat": ""
+   }
+  },
+  {
+   "id": "f4-note",
+   "type": "note",
+   "position": {
+    "x": 14,
+    "y": 44
+   },
+   "style": {
+    "width": "282px"
+   },
+   "data": {
+    "text": "Fine-tune a pretrained 256M VLM with LoRA.",
+    "html": "<p>Fine-tune a pretrained 256M VLM with LoRA.</p>\n",
+    "color": "green"
+   },
+   "parentNode": "f4"
+  },
+  {
+   "id": "f5",
+   "type": "frame",
+   "position": {
+    "x": 340,
+    "y": 220
+   },
+   "zIndex": -1,
+   "style": {
+    "width": "310px",
+    "height": "180px"
+   },
+   "data": {
+    "name": "6 · Quantize",
+    "repeat": ""
+   }
+  },
+  {
+   "id": "f5-note",
+   "type": "note",
+   "position": {
+    "x": 14,
+    "y": 44
+   },
+   "style": {
+    "width": "282px"
+   },
+   "data": {
+    "text": "INT8 / INT4 weights, KV cache, ONNX export.",
+    "html": "<p>INT8 / INT4 weights, KV cache, ONNX export.</p>\n",
+    "color": "green"
+   },
+   "parentNode": "f5"
+  },
+  {
+   "id": "f6",
+   "type": "frame",
+   "position": {
+    "x": 680,
+    "y": 220
+   },
+   "zIndex": -1,
+   "style": {
+    "width": "310px",
+    "height": "180px"
+   },
+   "data": {
+    "name": "7 · TensorRT on Jetson",
+    "repeat": ""
+   }
+  },
+  {
+   "id": "f6-note",
+   "type": "note",
+   "position": {
+    "x": 14,
+    "y": 44
+   },
+   "style": {
+    "width": "282px"
+   },
+   "data": {
+    "text": "Engines built for the Jetson.",
+    "html": "<p>Engines built for the Jetson.</p>\n",
+    "color": "green"
+   },
+   "parentNode": "f6"
+  },
+  {
+   "id": "f7",
+   "type": "frame",
+   "position": {
+    "x": 1020,
+    "y": 220
+   },
+   "zIndex": -1,
+   "style": {
+    "width": "310px",
+    "height": "180px"
+   },
+   "data": {
+    "name": "8 · Robot agent loop",
+    "repeat": ""
+   }
+  },
+  {
+   "id": "f7-note",
+   "type": "note",
+   "position": {
+    "x": 14,
+    "y": 44
+   },
+   "style": {
+    "width": "282px"
+   },
+   "data": {
+    "text": "The VLM picks a skill; guardrails check; skills act.",
+    "html": "<p>The VLM picks a skill; guardrails check; skills act.</p>\n",
+    "color": "green"
+   },
+   "parentNode": "f7"
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 460
+   },
+   "style": {
+    "width": "600px"
+   },
+   "data": {
+    "text": "**A small VLM for a fetch robot, on a Jetson**\n\n- The VLM looks at the camera and the request, and answers with a **skill**: `navigate <room>`, `pick <color> <object>`, `return`, `handover`.\n- Guardrails check the skill; low-level controllers move the robot.\n- VLM at 1–5 Hz, skills at 20–1000 Hz.\n\nThe model itself: topic **Vision-Language Model**.",
+    "html": "<p><strong>A small VLM for a fetch robot, on a Jetson</strong></p>\n\n<ul>\n<li>The VLM looks at the camera and the request, and answers with a <strong>skill</strong>: <code>navigate &lt;room&gt;</code>, <code>pick &lt;color&gt; &lt;object&gt;</code>, <code>return</code>, <code>handover</code>.</li>\n<li>Guardrails check the skill; low-level controllers move the robot.</li>\n<li>VLM at 1–5 Hz, skills at 20–1000 Hz.</li>\n</ul>\n\n<p>The model itself: topic <strong>Vision-Language Model</strong>.</p>\n",
+    "color": "yellow"
+   }
+  },
+  {
+   "id": "readme",
+   "type": "html",
+   "position": {
+    "x": 660,
+    "y": 460
+   },
+   "style": {
+    "width": "820px",
+    "height": "600px"
+   },
+   "data": {
+    "url": "/files/edge-vlm-robot/README.html",
+    "name": "README.html",
+    "kind": "html"
+   }
+  }
+ ],
+ "edges": []
+}

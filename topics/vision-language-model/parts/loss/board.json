@@ -1,0 +1,38 @@
+{
+ "nodes": [
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "style": {
+    "width": "620px"
+   },
+   "data": {
+    "text": "**Masked loss: which positions count**\n\n```\ntokens : <bos> <image>×16  where is the cup <sep>  pick red cup <eos>\nlabels :  -100  -100 ×16   -100 -100 ...  -100   pick red cup <eos>\n```\n\n- `-100` means *no answer here*: `F.cross_entropy(…, ignore_index=-100)` skips it.\n- So the gradient starts only from the answer tokens; the image tokens still get gradients, because the answer **looked at** them.\n- From *edge-vlm-robot*: `tokenizer.py` (lines 53–61) and `model.py` (lines 288–294).",
+    "html": "<p><strong>Masked loss: which positions count</strong></p>\n\n<pre><code>tokens : &lt;bos&gt; &lt;image&gt;×16  where is the cup &lt;sep&gt;  pick red cup &lt;eos&gt;\nlabels :  -100  -100 ×16   -100 -100 ...  -100   pick red cup &lt;eos&gt;\n</code></pre>\n\n<ul>\n<li><code>-100</code> means <em>no answer here</em>: <code>F.cross_entropy(…, ignore_index=-100)</code> skips it.</li>\n<li>So the gradient starts only from the answer tokens; the image tokens still get gradients, because the answer <strong>looked at</strong> them.</li>\n<li>From <em>edge-vlm-robot</em>: <code>tokenizer.py</code> (lines 53–61) and <code>model.py</code> (lines 288–294).</li>\n</ul>\n",
+    "color": "yellow"
+   }
+  },
+  {
+   "id": "vision",
+   "type": "html",
+   "position": {
+    "x": 680,
+    "y": 0
+   },
+   "style": {
+    "width": "820px",
+    "height": "600px"
+   },
+   "data": {
+    "url": "/files/vision-language-model/06_Vision.html",
+    "name": "06_Vision.html",
+    "kind": "html"
+   }
+  }
+ ],
+ "edges": []
+}

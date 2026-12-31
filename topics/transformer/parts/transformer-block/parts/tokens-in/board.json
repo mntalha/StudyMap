@@ -1,0 +1,21 @@
+{
+ "nodes": [
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "style": {
+    "width": "460px"
+   },
+   "data": {
+    "text": "An input of a set shape, filled with sample numbers.\n\n- **Here:** (B, 5, 768)\n- **Between:** start → *Tokens in* → LayerNorm, Add\n- **Code:** `x = torch.randn(shape)`\n",
+    "html": "<p>An input of a set shape, filled with sample numbers.</p>\n\n<ul>\n<li><strong>Here:</strong> (B, 5, 768)</li>\n<li><strong>Between:</strong> start → <em>Tokens in</em> → LayerNorm, Add</li>\n<li><strong>Code:</strong> <code>x = torch.randn(shape)</code></li>\n</ul>\n",
+    "color": "yellow"
+   }
+  }
+ ],
+ "edges": []
+}

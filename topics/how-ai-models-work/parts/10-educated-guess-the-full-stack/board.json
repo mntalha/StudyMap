@@ -1,0 +1,38 @@
+{
+ "nodes": [
+  {
+   "id": "chapter",
+   "type": "html",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "style": {
+    "width": "820px",
+    "height": "620px"
+   },
+   "data": {
+    "url": "/files/how-ai-models-work/10-educated-guess-the-full-stack/10_Educated_Guess_Full_Stack.html",
+    "name": "10_Educated_Guess_Full_Stack.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 660
+   },
+   "style": {
+    "width": "460px"
+   },
+   "data": {
+    "text": "**Educated guess: the full stack**\n\nAn estimate of a Claude-class system end to end, with every guess labelled.\n\nRead the chapter, then run its notebook.",
+    "html": "<p><strong>Educated guess: the full stack</strong></p>\n\n<p>An estimate of a Claude-class system end to end, with every guess labelled.</p>\n\n<p>Read the chapter, then run its notebook.</p>\n",
+    "color": "yellow"
+   }
+  }
+ ],
+ "edges": []
+}

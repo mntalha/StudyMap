@@ -1,0 +1,398 @@
+<!doctype html><html><head><meta charset="utf-8"><title>01 · CUDA and GPU fundamentals for embedded deployment</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><div class="cell"><h1>01 · CUDA and GPU fundamentals for embedded deployment</h1>
+
+<p><strong>JD mapping:</strong> <em>"performance tuning, and system-level debugging"</em>, <em>"GPU profiling on edge hardware"</em>, <em>"high-throughput video processing"</em>.</p>
+
+<p>Customers call a Solutions Architect when "the GPU is at 99% but we only get 12 FPS" or "the camera pipeline eats half the Orin". Fixing that requires the hardware mental model in this notebook. You will write real CUDA C++ kernels (compiled at runtime through CuPy/NVRTC, so no <code>nvcc</code> is needed) and measure:</p>
+
+<table>
+<thead>
+<tr>
+  <th>Experiment</th>
+  <th>Lesson</th>
+  <th>Where it shows up on a robot</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Coalesced vs strided access</td>
+  <td>Memory transactions, not FLOPs, usually limit you</td>
+  <td>Pre-processing, point-cloud gathers</td>
+</tr>
+<tr>
+  <td>Naive vs shared-memory transpose</td>
+  <td>Shared memory, bank conflicts, tiling</td>
+  <td>Layout conversion HWC↔CHW, NV12 planes</td>
+</tr>
+<tr>
+  <td>Unfused vs fused pre-processing</td>
+  <td><strong>Kernel fusion</strong> removes DRAM round-trips</td>
+  <td>Camera → DNN input (Isaac ROS DNN image encoder does this)</td>
+</tr>
+<tr>
+  <td>Streams and overlap</td>
+  <td>Copy engines vs compute engines, pinned memory</td>
+  <td>Multi-camera ingest</td>
+</tr>
+<tr>
+  <td>Zero-copy (mapped) memory</td>
+  <td>PCIe on desktop vs <strong>shared DRAM on Jetson</strong></td>
+  <td>Camera buffers (NVMM), sensor bridges</td>
+</tr>
+<tr>
+  <td>Roofline</td>
+  <td>Memory-bound vs compute-bound, desktop vs Jetson</td>
+  <td>Every sizing conversation</td>
+</tr>
+</tbody>
+</table>
+
+<h3>The 60-second GPU model</h3>
+
+<ul>
+<li>A GPU has many <strong>SMs</strong> (streaming multiprocessors). Your RTX 5080 has 84, an RTX 4080 has 76, Jetson AGX Orin has 16, Orin Nano has 8. Each SM runs many <strong>warps</strong> of 32 threads in lock-step (SIMT).</li>
+<li>Threads are grouped into <strong>blocks</strong> (scheduled onto one SM, can share <code>__shared__</code> memory and <code>__syncthreads()</code>) and blocks form a <strong>grid</strong>.</li>
+<li>Memory hierarchy (fast → slow): registers → shared memory/L1 (per SM, ~100+ KB) → L2 (MBs, shared) → DRAM (GDDR on desktop, <strong>LPDDR5/5X shared with the CPU on Jetson</strong>).</li>
+<li>GPUs hide DRAM latency (hundreds of cycles) by switching between many resident warps. That is why <strong>occupancy</strong> and <strong>memory coalescing</strong> (a warp's 32 accesses falling into as few 32-byte sectors as possible) matter.</li>
+</ul>
+</div>
+<div class="cell"><pre><code>import sys, math, time
+sys.path.insert(0, &quot;.&quot;)
+from common import *
+import numpy as np
+import torch
+
+banner(&quot;01 - CUDA fundamentals for edge&quot;, [&quot;performance tuning&quot;, &quot;GPU profiling on edge hardware&quot;])
+assert torch.cuda.is_available(), &quot;This notebook needs a CUDA GPU (run inside WSL2 with the NVIDIA driver)&quot;
+try:
+    import cupy as cp
+    HAVE_CUPY = True
+    print(&quot;CuPy&quot;, cp.__version__, &quot;| device:&quot;, cp.cuda.runtime.getDeviceProperties(0)[&quot;name&quot;].decode())
+except ImportError:
+    HAVE_CUPY = False
+    print(&quot;CuPy missing -&gt; pip install cupy-cuda12x  (or cupy-cuda13x if your CUDA runtime is 13.x)&quot;)
+dev = torch.device(&quot;cuda&quot;)</code></pre></div>
+<div class="cell"><h2>1 · Coalescing: same bytes, very different speed</h2>
+
+<p>Each thread copies one float. With <code>stride = 1</code>, the 32 threads of a warp touch 128 contiguous bytes, which the hardware serves with 4 × 32-byte sectors. With larger strides every thread hits a different sector, so the hardware moves up to 32× more bytes than you asked for. We use odd strides so <code>(i * stride) % n</code> is a permutation and every element is still copied exactly once.</p>
+</div>
+<div class="cell"><pre><code>STRIDED_SRC = r&#x27;&#x27;&#x27;
+extern &quot;C&quot; __global__ void strided_copy(const float* __restrict__ src, float* __restrict__ dst,
+                                        long long n, long long stride) {
+    long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i &lt; n) {
+        long long j = (i * stride) % n;
+        dst[j] = src[j];
+    }
+}
+&#x27;&#x27;&#x27;
+rows = []
+if HAVE_CUPY:
+    k_strided = cp.RawKernel(STRIDED_SRC, &quot;strided_copy&quot;)
+    n = q(1 &lt;&lt; 26, 1 &lt;&lt; 20)  # 64M floats = 256 MB
+    src = cp.random.random(n, dtype=cp.float32)
+    dst = cp.empty_like(src)
+    threads = 256
+    blocks = (n + threads - 1) // threads
+    for stride in [1, 3, 5, 9, 17, 33, 65, 129, 1025]:
+        r = bench(lambda: k_strided((blocks,), (threads,), (src, dst, np.int64(n), np.int64(stride))),
+                  warmup=3, iters=20, name=f&quot;stride {stride}&quot;)
+        gbs = 2 * n * 4 / (r.mean_ms / 1e3) / 1e9
+        rows.append({&quot;stride&quot;: stride, &quot;ms&quot;: r.mean_ms, &quot;effective_GB/s&quot;: gbs})
+    show_table(rows)
+    save_result(&quot;01&quot;, &quot;coalescing&quot;, {&quot;rows&quot;: rows})</code></pre></div>
+<div class="cell"><p><strong>What you should see:</strong> stride 1 lands near your device-to-device copy bandwidth from notebook 00. Bandwidth then drops steeply until the L2 cache partially rescues very large strides. On Jetson the cliff hurts more: the <em>peak</em> is 4–10× lower to begin with, and the CPU, ISP and codecs share the same DRAM.</p>
+
+<p><strong>Robot example:</strong> gathering LiDAR points through a random index list (<code>points[idx]</code>) is a strided pattern. Sorting by voxel or Morton code first restores locality (notebook 06).</p>
+
+<h2>2 · Shared memory: matrix transpose</h2>
+
+<p>Transposing naively makes either the reads or the writes strided. The fix is to load a 32×32 tile with coalesced reads into <code>__shared__</code> memory, then write it out transposed with coalesced writes. Shared memory has 32 <strong>banks</strong>. A 32×32 float tile read column-wise makes all 32 threads hit the same bank (a 32-way conflict), and padding the tile to 33 columns removes that.</p>
+</div>
+<div class="cell"><pre><code>TRANSPOSE_SRC = r&#x27;&#x27;&#x27;
+#define TILE 32
+#define ROWS 8
+extern &quot;C&quot; __global__ void transpose_naive(const float* in, float* out, int w, int h) {
+    int x = blockIdx.x * TILE + threadIdx.x, y = blockIdx.y * TILE + threadIdx.y;
+    for (int j = 0; j &lt; TILE; j += ROWS)
+        if (x &lt; w &amp;&amp; y + j &lt; h) out[x * h + (y + j)] = in[(y + j) * w + x];
+}
+extern &quot;C&quot; __global__ void transpose_smem_conflicts(const float* in, float* out, int w, int h) {
+    __shared__ float tile[TILE][TILE];
+    int x = blockIdx.x * TILE + threadIdx.x, y = blockIdx.y * TILE + threadIdx.y;
+    for (int j = 0; j &lt; TILE; j += ROWS)
+        if (x &lt; w &amp;&amp; y + j &lt; h) tile[threadIdx.y + j][threadIdx.x] = in[(y + j) * w + x];
+    __syncthreads();
+    x = blockIdx.y * TILE + threadIdx.x; y = blockIdx.x * TILE + threadIdx.y;
+    for (int j = 0; j &lt; TILE; j += ROWS)
+        if (x &lt; h &amp;&amp; y + j &lt; w) out[(y + j) * h + x] = tile[threadIdx.x][threadIdx.y + j];
+}
+extern &quot;C&quot; __global__ void transpose_smem_padded(const float* in, float* out, int w, int h) {
+    __shared__ float tile[TILE][TILE + 1];
+    int x = blockIdx.x * TILE + threadIdx.x, y = blockIdx.y * TILE + threadIdx.y;
+    for (int j = 0; j &lt; TILE; j += ROWS)
+        if (x &lt; w &amp;&amp; y + j &lt; h) tile[threadIdx.y + j][threadIdx.x] = in[(y + j) * w + x];
+    __syncthreads();
+    x = blockIdx.y * TILE + threadIdx.x; y = blockIdx.x * TILE + threadIdx.y;
+    for (int j = 0; j &lt; TILE; j += ROWS)
+        if (x &lt; h &amp;&amp; y + j &lt; w) out[(y + j) * h + x] = tile[threadIdx.x][threadIdx.y + j];
+}
+&#x27;&#x27;&#x27;
+rows = []
+if HAVE_CUPY:
+    mod = cp.RawModule(code=TRANSPOSE_SRC)
+    H = W = q(8192, 1024)
+    a = cp.random.random((H, W), dtype=cp.float32)
+    out = cp.empty((W, H), dtype=cp.float32)
+    grid, block = ((W + 31) // 32, (H + 31) // 32), (32, 8)
+    for name in [&quot;transpose_naive&quot;, &quot;transpose_smem_conflicts&quot;, &quot;transpose_smem_padded&quot;]:
+        k = mod.get_function(name)
+        r = bench(lambda: k(grid, block, (a, out, np.int32(W), np.int32(H))), warmup=3, iters=20, name=name)
+        assert cp.allclose(out, a.T), name
+        rows.append({&quot;kernel&quot;: name, &quot;ms&quot;: r.mean_ms, &quot;GB/s&quot;: 2 * a.nbytes / (r.mean_ms / 1e3) / 1e9})
+    r = bench(lambda: cp.ascontiguousarray(a.T), warmup=3, iters=20, name=&quot;cupy&quot;)
+    rows.append({&quot;kernel&quot;: &quot;cupy ascontiguousarray(a.T)&quot;, &quot;ms&quot;: r.mean_ms, &quot;GB/s&quot;: 2 * a.nbytes / (r.mean_ms / 1e3) / 1e9})
+    show_table(rows)
+    save_result(&quot;01&quot;, &quot;transpose&quot;, {&quot;rows&quot;: rows})</code></pre></div>
+<div class="cell"><h2>3 · Kernel fusion: camera frame → DNN input tensor</h2>
+
+<p>Every perception model starts with: <code>uint8 HWC (camera)</code> → <code>float CHW</code>, scaled to [0,1], mean/std normalized (often also resized and color converted). Written as separate PyTorch ops, <strong>each op is a kernel that reads and writes the full frame from DRAM</strong>. A fused kernel reads the <code>uint8</code> frame once and writes the final tensor once.</p>
+
+<p>On Jetson this matters twice: DRAM bandwidth is scarce, and the same DRAM is feeding the ISP, encoders and CPU. NVIDIA's own stacks fuse this step: DeepStream's <code>nvinfer</code> pre-processing, Isaac ROS <code>DnnImageEncoderNode</code>, and VPI/VIC for resize and color conversion.</p>
+</div>
+<div class="cell"><pre><code>PREPROC_SRC = r&#x27;&#x27;&#x27;
+extern &quot;C&quot; __global__ void preprocess_u8hwc_to_f32chw(const unsigned char* __restrict__ src, float* __restrict__ dst,
+        int h, int w, float m0, float m1, float m2, float s0, float s1, float s2, int swap_rb) {
+    int x = blockIdx.x * blockDim.x + threadIdx.x;
+    int y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x &gt;= w || y &gt;= h) return;
+    int i = (y * w + x) * 3;
+    float c0 = src[i], c1 = src[i + 1], c2 = src[i + 2];
+    if (swap_rb) { float t = c0; c0 = c2; c2 = t; }        // BGR (OpenCV/V4L2) -&gt; RGB
+    int o = y * w + x, plane = h * w;
+    const float k = 1.0f / 255.0f;
+    dst[o]             = (c0 * k - m0) / s0;
+    dst[o + plane]     = (c1 * k - m1) / s1;
+    dst[o + 2 * plane] = (c2 * k - m2) / s2;
+}
+&#x27;&#x27;&#x27;
+MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
+mean_t = torch.tensor(MEAN, device=dev).view(3, 1, 1)
+std_t = torch.tensor(STD, device=dev).view(3, 1, 1)
+
+def torch_unfused(frame_u8):  # frame: (H, W, 3) uint8, BGR
+    x = frame_u8.flip(-1)              # BGR-&gt;RGB      (kernel 1, full copy)
+    x = x.permute(2, 0, 1)             # view only
+    x = x.float()                      # kernel 2      (u8 -&gt; f32, 4x bytes)
+    x = x / 255.0                      # kernel 3
+    x = (x - mean_t) / std_t           # kernels 4, 5
+    return x.contiguous()
+
+torch_compiled = torch.compile(torch_unfused)
+rows = []
+for (H, W) in [(1080, 1920), (2160, 3840)] if not QUICK else [(480, 640)]:
+    frame = torch.randint(0, 256, (H, W, 3), dtype=torch.uint8, device=dev)
+    ref = torch_unfused(frame)
+    r1 = bench(lambda: torch_unfused(frame), iters=50, name=&quot;torch unfused&quot;)
+    r2 = bench(lambda: torch_compiled(frame), iters=50, name=&quot;torch.compile (Triton fusion)&quot;)
+    res = {&quot;res&quot;: f&quot;{W}x{H}&quot;, &quot;unfused_ms&quot;: r1.mean_ms, &quot;compiled_ms&quot;: r2.mean_ms}
+    if HAVE_CUPY:
+        k = cp.RawKernel(PREPROC_SRC, &quot;preprocess_u8hwc_to_f32chw&quot;)
+        out = torch.empty((3, H, W), device=dev, dtype=torch.float32)
+        src_cp, out_cp = cp.from_dlpack(frame), cp.from_dlpack(out)   # zero-copy views (DLPack)
+        args = (src_cp, out_cp, np.int32(H), np.int32(W), *map(np.float32, MEAN), *map(np.float32, STD), np.int32(1))
+        launch = lambda: k(((W + 31) // 32, (H + 7) // 8), (32, 8), args)
+        launch(); torch.cuda.synchronize()
+        print(&quot;max |fused - torch| =&quot;, (out - ref).abs().max().item())
+        r3 = bench(launch, iters=50, name=&quot;hand-written fused CUDA&quot;)
+        res[&quot;fused_cuda_ms&quot;] = r3.mean_ms
+        ideal_bytes = H * W * 3 * (1 + 4)  # read u8 once + write f32 once
+        res[&quot;fused_GB/s&quot;] = ideal_bytes / (r3.mean_ms / 1e3) / 1e9
+    rows.append(res)
+show_table(rows)
+save_result(&quot;01&quot;, &quot;fusion&quot;, {&quot;rows&quot;: rows})</code></pre></div>
+<div class="cell"><p><strong>Discussion points for interviews</strong></p>
+
+<ul>
+<li>The fused kernel moves the <em>minimum</em> bytes, so its runtime ≈ <code>bytes / bandwidth</code>. Divide your 4K time by the Jetson-vs-desktop bandwidth ratio (notebook 17) for a first-order Jetson estimate.</li>
+<li>Better still: <strong>don't produce float32 at all</strong>. Emit FP16 directly, or let TensorRT take <code>uint8</code> input and fold normalization into the first convolution (scale/bias folding).</li>
+<li>Even better on Jetson: use the <strong>VIC</strong> (video image compositor) for resize/format conversion and keep the GPU free for inference. <code>nvvidconv</code> in GStreamer and the VPI <code>VIC</code> backend do this.</li>
+</ul>
+
+<h2>4 · Streams: overlapping copies with compute</h2>
+
+<p>A desktop GPU has separate <strong>copy engines</strong> (DMA) and compute engines. If you use <strong>pinned</strong> host memory and <strong>multiple streams</strong>, the transfer of chunk <em>i+1</em> overlaps the compute of chunk <em>i</em>. With pageable memory the copies are synchronous and nothing overlaps.</p>
+</div>
+<div class="cell"><pre><code>def make_work(n_chunks, chunk_elems):
+    hs = [torch.randn(chunk_elems, pin_memory=True) for _ in range(n_chunks)]
+    outs = [torch.empty(chunk_elems, pin_memory=True) for _ in range(n_chunks)]
+    return hs, outs
+
+def compute(x):  # a few memory+math heavy ops (stand-in for a pre-processing stage)
+    for _ in range(6):
+        x = torch.sin(x) * 1.0001 + 0.5
+    return x
+
+N_CHUNKS, CHUNK = q(16, 4), q(1 &lt;&lt; 23, 1 &lt;&lt; 18)
+hs, outs = make_work(N_CHUNKS, CHUNK)
+
+def sequential():
+    for h, o in zip(hs, outs):
+        d = h.to(dev, non_blocking=True)
+        o.copy_(compute(d), non_blocking=True)
+    torch.cuda.synchronize()
+
+streams = [torch.cuda.Stream() for _ in range(3)]
+def overlapped():
+    for i, (h, o) in enumerate(zip(hs, outs)):
+        s = streams[i % len(streams)]
+        with torch.cuda.stream(s):
+            d = h.to(dev, non_blocking=True)
+            o.copy_(compute(d), non_blocking=True)
+    torch.cuda.synchronize()
+
+r_seq = bench(sequential, warmup=2, iters=10, name=&quot;1 stream&quot;)
+r_ovl = bench(overlapped, warmup=2, iters=10, name=&quot;3 streams&quot;)
+print(r_seq); print(r_ovl)
+print(f&quot;speedup from overlap: {r_seq.mean_ms / r_ovl.mean_ms:.2f}x&quot;)
+save_result(&quot;01&quot;, &quot;streams&quot;, {&quot;one_stream_ms&quot;: r_seq.mean_ms, &quot;three_streams_ms&quot;: r_ovl.mean_ms})</code></pre></div>
+<div class="cell"><blockquote>
+  <p><strong>Caveat:</strong> tensors created inside a side stream and consumed elsewhere need <code>record_stream</code> or explicit events, or the caching allocator may reuse their memory early. In production use events (<code>torch.cuda.Event</code>) to express dependencies between stages. In the Nsight Systems timeline (notebook 04) overlap shows up as copy rows running alongside kernel rows.</p>
+</blockquote>
+
+<h2>5 · Zero-copy: mapped pinned memory</h2>
+
+<p>With <strong>unified virtual addressing (UVA)</strong>, a kernel can dereference a <em>pinned host pointer</em> directly; each access then travels over the bus. On your desktop that means PCIe, so zero-copy is only worth it for data you touch <strong>once</strong>. On <strong>Jetson the "host" memory and "device" memory are the same physical DRAM</strong>. Zero-copy (and unified memory) avoids pointless <code>cudaMemcpy</code> work. This is why Jetson camera stacks pass <code>NVMM</code> buffers (<code>NvBufSurface</code>) between ISP, VIC, encoder and CUDA without copies.</p>
+</div>
+<div class="cell"><pre><code>SUM_SRC = r&#x27;&#x27;&#x27;
+extern &quot;C&quot; __global__ void scale_sum(const float* __restrict__ x, float* __restrict__ out, long long n) {
+    __shared__ float s[256];
+    long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    float v = 0.f;
+    for (; i &lt; n; i += (long long)blockDim.x * gridDim.x) v += x[i] * 0.5f;
+    s[threadIdx.x] = v; __syncthreads();
+    for (int k = blockDim.x / 2; k &gt; 0; k &gt;&gt;= 1) { if (threadIdx.x &lt; k) s[threadIdx.x] += s[threadIdx.x + k]; __syncthreads(); }
+    if (threadIdx.x == 0) atomicAdd(out, s[0]);
+}
+&#x27;&#x27;&#x27;
+zc_rows = []
+if HAVE_CUPY:
+    try:
+        k_sum = cp.RawKernel(SUM_SRC, &quot;scale_sum&quot;)
+        n = q(1 &lt;&lt; 26, 1 &lt;&lt; 20)
+        host = torch.randn(n, pin_memory=True)  # cudaHostAlloc&#x27;d; under UVA the pointer is device-accessible
+        mem = cp.cuda.UnownedMemory(host.data_ptr(), n * 4, owner=host, device_id=0)
+        zc = cp.ndarray((n,), dtype=cp.float32, memptr=cp.cuda.MemoryPointer(mem, 0))
+        dev_arr = cp.asarray(host.numpy())
+        acc = cp.zeros(1, dtype=cp.float32)
+        grid, block = (min(4096, (n + 255) // 256),), (256,)
+        r_zc = bench(lambda: k_sum(grid, block, (zc, acc, np.int64(n))), warmup=2, iters=10, name=&quot;zero-copy read (PCIe)&quot;)
+        r_dv = bench(lambda: k_sum(grid, block, (dev_arr, acc, np.int64(n))), warmup=2, iters=10, name=&quot;device-memory read&quot;)
+        r_cp = bench(lambda: (cp.asarray(host.numpy()), k_sum(grid, block, (dev_arr, acc, np.int64(n)))), warmup=2, iters=10,
+                     name=&quot;copy then read&quot;)
+        for r in (r_zc, r_dv, r_cp):
+            print(r, f&quot;| {n*4/(r.mean_ms/1e3)/1e9:7.1f} GB/s&quot;)
+            zc_rows.append({&quot;mode&quot;: r.name, &quot;ms&quot;: r.mean_ms})
+        save_result(&quot;01&quot;, &quot;zero_copy&quot;, {&quot;rows&quot;: zc_rows})
+    except Exception as e:
+        print(&quot;zero-copy experiment skipped:&quot;, type(e).__name__, e)</code></pre></div>
+<div class="cell"><h3>Jetson memory cheat sheet (CUDA for Tegra)</h3>
+
+<table>
+<thead>
+<tr>
+  <th>Allocation</th>
+  <th>Desktop dGPU</th>
+  <th>Jetson iGPU</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><code>cudaMalloc</code> (device)</td>
+  <td>VRAM, fastest for GPU</td>
+  <td>Same DRAM, GPU-cached; best for GPU-only scratch data</td>
+</tr>
+<tr>
+  <td><code>cudaHostAlloc</code> / pinned</td>
+  <td>Host RAM, DMA over PCIe</td>
+  <td>Same DRAM. On Orin and later, I/O coherency lets the GPU read CPU-cached data coherently</td>
+</tr>
+<tr>
+  <td><code>cudaMallocManaged</code> (unified)</td>
+  <td>Pages migrate on demand (limited under WSL2)</td>
+  <td>Same DRAM, no migration needed; watch coherence and <code>cudaStreamAttachMemAsync</code></td>
+</tr>
+<tr>
+  <td>Zero-copy (mapped)</td>
+  <td>Each access crosses PCIe</td>
+  <td><strong>No copy at all</strong>; ideal for stream-once camera/sensor data</td>
+</tr>
+</tbody>
+</table>
+
+<p><strong>Rule of thumb you can say in an interview:</strong> <em>"On Jetson I first eliminate copies (NVMM/zero-copy/unified), then fuse kernels, then reduce precision, and only then do I tune kernels. That's because DRAM bandwidth is the shared, scarce resource."</em></p>
+
+<h2>6 · Roofline: place your kernels on the chart (desktop vs Jetson)</h2>
+</div>
+<div class="cell"><pre><code>import matplotlib.pyplot as plt
+try:
+    from jetson_specs import JETSON
+except ImportError:
+    JETSON = {}
+roof = (load_results(&quot;00&quot;) or [{}])
+roof = next((r for r in reversed(roof) if r.get(&quot;key&quot;) == &quot;roofline&quot;), None)
+if roof is None:
+    print(&quot;Run notebook 00 first to measure your roofline; using placeholder desktop numbers&quot;)
+    roof = {&quot;fp16_tflops&quot;: 100.0, &quot;dram_gbs&quot;: 800.0}
+fig, ax = plt.subplots(figsize=(8, 5))
+ai = np.logspace(-2, 4, 200)
+def plot_roof(peak_tflops, bw_gbs, label, style):
+    ax.plot(ai, np.minimum(peak_tflops * 1e12, ai * bw_gbs * 1e9) / 1e12, style, label=label)
+plot_roof(roof[&quot;fp16_tflops&quot;], roof[&quot;dram_gbs&quot;], f&quot;your GPU (measured): FP16 {roof[&#x27;fp16_tflops&#x27;]:.0f} TF, {roof[&#x27;dram_gbs&#x27;]:.0f} GB/s&quot;, &quot;k-&quot;)
+for name, s in JETSON.items():
+    if s.get(&quot;fp16_dense_tflops&quot;) and s.get(&quot;bw_gbs&quot;):
+        plot_roof(s[&quot;fp16_dense_tflops&quot;], s[&quot;bw_gbs&quot;], f&quot;{name} (datasheet-derived)&quot;, &quot;--&quot;)
+pts = []
+for r in load_results(&quot;01&quot;):
+    if r.get(&quot;key&quot;) == &quot;fusion&quot;:
+        for row in r[&quot;rows&quot;]:
+            if &quot;fused_cuda_ms&quot; in row:
+                w_, h_ = map(int, row[&quot;res&quot;].split(&quot;x&quot;))
+                flops, bytes_ = 9 * w_ * h_, 15 * w_ * h_
+                pts.append((&quot;fused preprocess&quot;, flops / bytes_, flops / (row[&quot;fused_cuda_ms&quot;] / 1e3) / 1e12))
+n = 4096
+a16 = torch.randn(n, n, device=dev, dtype=torch.float16)
+rg = bench(lambda: a16 @ a16, iters=20, name=&quot;gemm&quot;)
+pts.append((&quot;FP16 GEMM 4096&quot;, (2 * n**3) / (3 * n * n * 2), 2 * n**3 / (rg.mean_ms / 1e3) / 1e12))
+for label, x, y in pts:
+    ax.scatter([x], [y], zorder=5); ax.annotate(label, (x, y), textcoords=&quot;offset points&quot;, xytext=(5, -12))
+ax.set_xscale(&quot;log&quot;); ax.set_yscale(&quot;log&quot;); ax.set_xlabel(&quot;arithmetic intensity (FLOP / byte)&quot;)
+ax.set_ylabel(&quot;TFLOP/s&quot;); ax.set_title(&quot;Roofline: desktop vs Jetson&quot;); ax.legend(fontsize=7); ax.grid(True, which=&quot;both&quot;, alpha=.3)
+plt.tight_layout(); plt.savefig(ARTIFACTS_DIR / &quot;01_roofline.png&quot;, dpi=150); plt.show()</code></pre></div>
+<div class="cell"><h2>Exercises (do them, then post about one)</h2>
+
+<ol>
+<li>Change the fused kernel to write <strong>FP16</strong> (<code>__half</code>, include <code>cuda_fp16.h</code>) and measure the bandwidth saved.</li>
+<li>Add a <strong>bilinear resize</strong> into the fused kernel (1080p → 640×640 letterbox for a detector). This is exactly what production pre-processing does.</li>
+<li>Use <code>torch.cuda.Event</code>s instead of per-stream synchronization in the streams experiment, and verify overlap in Nsight Systems (notebook 04).</li>
+<li>Explain in 3 sentences why zero-copy is a <em>bad</em> idea on the desktop for data read 10 times, but a <em>good</em> idea on Jetson.</li>
+</ol>
+</div>
+<div class="cell"><pre><code>fus = next((r for r in reversed(load_results(&quot;01&quot;)) if r.get(&quot;key&quot;) == &quot;fusion&quot;), None)
+if fus and fus[&quot;rows&quot;] and &quot;fused_cuda_ms&quot; in fus[&quot;rows&quot;][-1]:
+    row = fus[&quot;rows&quot;][-1]
+    x_post(&quot;Camera frame -&gt; DNN tensor, {res} on my RTX:\n&quot;
+           &quot;5 separate PyTorch ops: {u:.2f} ms\nhand-written fused CUDA kernel: {f:.2f} ms ({s:.1f}x)\n&quot;
+           &quot;On Jetson, DRAM is shared by CPU+GPU+ISP, so fusion matters even more. #CUDA #Jetson #PhysicalAI&quot;,
+           res=row[&quot;res&quot;], u=row[&quot;unfused_ms&quot;], f=row[&quot;fused_cuda_ms&quot;], s=row[&quot;unfused_ms&quot;] / row[&quot;fused_cuda_ms&quot;])</code></pre></div></main></body></html>

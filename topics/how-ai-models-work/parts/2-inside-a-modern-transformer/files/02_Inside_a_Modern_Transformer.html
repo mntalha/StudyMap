@@ -1,0 +1,180 @@
+<!doctype html><html><head><meta charset="utf-8"><title>02 · Inside a Modern Transformer</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><h1>02 · Inside a Modern Transformer</h1>
+
+<p>▶ Notebook: <a href="../notebooks/02_transformer_from_scratch.ipynb">02_transformer_from_scratch.ipynb</a> · Code: <a href="../notebooks/tinyllm.py">tinyllm.py</a></p>
+
+<h2>In one minute</h2>
+
+<ul>
+<li>An LLM is a stack of identical <strong>blocks</strong> (layers). Each block has two steps: <strong>attention</strong> (tokens share information) and a <strong>feed-forward network</strong> (each token is processed on its own).</li>
+<li>Every block <strong>adds</strong> its result to a running vector per token, called the <strong>residual stream</strong>.</li>
+<li>At the end, the last token's vector is turned into a score for every possible next token (<strong>logits</strong>). Softmax turns the scores into probabilities.</li>
+<li>Modern open models (Llama, Qwen, DeepSeek) use the same parts, and Claude probably does too (not published): <strong>RMSNorm, RoPE, grouped-query attention, SwiGLU</strong>, and often <strong>Mixture of Experts</strong>.</li>
+</ul>
+
+<hr />
+
+<h2>1. The whole model in one picture</h2>
+
+<pre><code>token ids ──► embedding table ──► [ Block 1 ] ──► [ Block 2 ] ── … ──► [ Block N ] ──► final norm ──► output head ──► probabilities for next token
+                                    │
+                                    ├─ x = x + Attention(RMSNorm(x))     ← tokens look at earlier tokens
+                                    └─ x = x + FFN(RMSNorm(x))           ← each token "thinks" alone
+</code></pre>
+
+<p>Our toy model: 4 blocks, 128 numbers per token, ~0.75M parameters. Frontier models: about 60–120 blocks, 5k–16k numbers per token, hundreds of billions of parameters or more. <strong>Same recipe.</strong></p>
+
+<h2>2. Attention, one head</h2>
+
+<p>Each token makes three vectors with three learned matrices:</p>
+
+<ul>
+<li><strong>Query (Q)</strong>: what am I looking for?</li>
+<li><strong>Key (K)</strong>: what do I contain?</li>
+<li><strong>Value (V)</strong>: what do I pass on?</li>
+</ul>
+
+<p>Steps (all done by hand with tiny numbers in the notebook):</p>
+
+<ol>
+<li>Score = Q · K for every pair of tokens, divided by √(head size) to keep the numbers calm.</li>
+<li><strong>Causal mask</strong>: set scores for <em>future</em> tokens to −∞. The model must predict the next token, so it can't peek at it.</li>
+<li>Softmax each row, so the weights sum to 1.</li>
+<li>Output = weighted average of the Values.</li>
+</ol>
+
+<p>So each token collects information from the earlier tokens that matter to it.</p>
+
+<h2>3. Multi-head attention</h2>
+
+<p>One head can only learn one way of looking. So we run several heads in parallel (32–128 in big models). Each has its own Q/K/V on a slice of the vector, then the outputs are glued together and mixed by an output matrix. Different heads learn different jobs: "look at the previous word", "find the subject of this verb", "copy what came after this pattern last time" (<strong>induction heads</strong>).</p>
+
+<h2>4. Position: RoPE</h2>
+
+<p>Attention compares tokens by content, so on its own it has almost no sense of word order (the causal mask gives only a weak hint). <strong>RoPE (rotary position embedding)</strong> rotates each query and key by an angle that depends on its position. Then the score between two tokens depends on their content and <strong>how far apart</strong> they are, not on their absolute positions. The notebook checks this numerically. To extend context windows to hundreds of thousands of tokens, labs adjust these angles (raising the base, or methods like YaRN), train on long documents, and use memory-saving attention (section 6).</p>
+
+<h2>5. Normalization, residual stream, feed-forward network</h2>
+
+<ul>
+<li><strong>Residual stream</strong>: blocks <em>add</em> to the vector rather than replace it. You can picture a shared notepad every layer reads and writes. It also lets training work through 100+ layers.</li>
+<li><strong>RMSNorm</strong>: rescales the vector to a standard size before each sub-step, which keeps training stable.</li>
+<li><strong>Feed-forward network (FFN)</strong>: two big matrices with a nonlinearity in between, applied to each token separately. Most of the model's parameters, and probably most of its stored facts, live here. Modern models use the <strong>SwiGLU</strong> form: <code>W2( silu(W1·x) ⊙ W3·x )</code>.</li>
+</ul>
+
+<h2>6. Making it affordable</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Trick</th>
+  <th>Problem it solves</th>
+  <th>How</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>KV cache</strong></td>
+  <td>While writing, recomputing every earlier token at each step is wasteful</td>
+  <td>Store each layer's keys/values, so each step only processes the new token</td>
+</tr>
+<tr>
+  <td><strong>Grouped-query attention (GQA)</strong></td>
+  <td>The KV cache gets huge for long chats (a 70B model at 128k tokens: ~335 GB without GQA)</td>
+  <td>Several query heads share one key/value head (→ ~42 GB)</td>
+</tr>
+<tr>
+  <td><strong>Multi-head latent attention (MLA)</strong> (DeepSeek)</td>
+  <td>Same</td>
+  <td>Compress keys/values into a small latent vector</td>
+</tr>
+<tr>
+  <td><strong>Mixture of Experts (MoE)</strong></td>
+  <td>Bigger models know more but cost more per token</td>
+  <td>Many FFN "experts" plus a router that picks the top-k per token. DeepSeek-V3 stores 671B parameters but uses ~37B per token</td>
+</tr>
+</tbody>
+</table>
+
+<h2>7. Toy vs. real (public numbers)</h2>
+
+<table>
+<thead>
+<tr>
+  <th></th>
+  <th>our TinyLM</th>
+  <th>Llama-3.1-70B</th>
+  <th>DeepSeek-V3</th>
+  <th>Claude Opus 5.5</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>layers</td>
+  <td>4</td>
+  <td>80</td>
+  <td>61</td>
+  <td>not published</td>
+</tr>
+<tr>
+  <td>width (d_model)</td>
+  <td>128</td>
+  <td>8,192</td>
+  <td>7,168</td>
+  <td>not published</td>
+</tr>
+<tr>
+  <td>attention</td>
+  <td>4 query / 2 KV heads</td>
+  <td>64 / 8 (GQA)</td>
+  <td>MLA</td>
+  <td>not published</td>
+</tr>
+<tr>
+  <td>FFN</td>
+  <td>SwiGLU</td>
+  <td>SwiGLU</td>
+  <td>MoE (256 experts, 8 active)</td>
+  <td>not published</td>
+</tr>
+<tr>
+  <td>parameters</td>
+  <td>0.75 M</td>
+  <td>70 B</td>
+  <td>671 B (37 B active)</td>
+  <td>not published</td>
+</tr>
+</tbody>
+</table>
+
+<h2>How Claude does it (public info)</h2>
+
+<p>Anthropic doesn't publish Claude's architecture. Anthropic's published research uses standard decoder-only transformer language models, and it's reasonable to assume Claude is one too and uses the well-known efficiency techniques above. The <strong>exact</strong> choices (MoE or not, number of layers, attention variant) are trade secrets. The point of this chapter is that you now understand the parts any such model is built from.</p>
+
+<h2>Check yourself</h2>
+
+<ol>
+<li>What does the causal mask prevent, and why is it needed?</li>
+<li>Why does the KV cache speed up generation, and what does it cost?</li>
+<li>Why is "671B parameters" not the same as "671B parameters of compute per token" in an MoE model?</li>
+</ol>
+
+<h2>Go deeper</h2>
+
+<ul>
+<li>Vaswani et al., 2017, <em>Attention Is All You Need</em>.</li>
+<li>Su et al., 2021, <em>RoFormer</em> (RoPE) · Shazeer, 2020, <em>GLU Variants</em> (SwiGLU) · Ainslie et al., 2023 (GQA).</li>
+<li>DeepSeek-V3 Technical Report, 2024 (MoE + MLA, very readable).</li>
+<li>Anthropic, <em>A Mathematical Framework for Transformer Circuits</em> (2021): residual stream and induction heads.</li>
+</ul>
+</main></body></html>

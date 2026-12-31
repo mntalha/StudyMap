@@ -1,0 +1,226 @@
+{
+ "nodes": [
+  {
+   "id": "img",
+   "type": "layer",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "data": {
+    "kind": "image",
+    "name": "Image",
+    "params": {}
+   }
+  },
+  {
+   "id": "patch",
+   "type": "layer",
+   "position": {
+    "x": 320,
+    "y": 0
+   },
+   "data": {
+    "kind": "patch_embed",
+    "name": "Patch embedding",
+    "params": {
+     "patch": 16,
+     "dim": 768
+    }
+   }
+  },
+  {
+   "id": "cls",
+   "type": "layer",
+   "position": {
+    "x": 640,
+    "y": 0
+   },
+   "data": {
+    "kind": "cls_token",
+    "name": "CLS token",
+    "params": {}
+   }
+  },
+  {
+   "id": "pos",
+   "type": "layer",
+   "position": {
+    "x": 960,
+    "y": 0
+   },
+   "data": {
+    "kind": "positional",
+    "name": "Positional encoding",
+    "params": {}
+   }
+  },
+  {
+   "id": "enc",
+   "type": "layer",
+   "position": {
+    "x": 1280,
+    "y": 0
+   },
+   "data": {
+    "kind": "transformer",
+    "name": "Transformer block",
+    "params": {
+     "heads": 12,
+     "mlp_ratio": 4,
+     "repeat": 12,
+     "causal": "no"
+    }
+   }
+  },
+  {
+   "id": "norm",
+   "type": "layer",
+   "position": {
+    "x": 1600,
+    "y": 0
+   },
+   "data": {
+    "kind": "layernorm",
+    "name": "LayerNorm",
+    "params": {}
+   }
+  },
+  {
+   "id": "take",
+   "type": "layer",
+   "position": {
+    "x": 1920,
+    "y": 0
+   },
+   "data": {
+    "kind": "take_cls",
+    "name": "Take CLS token",
+    "params": {}
+   }
+  },
+  {
+   "id": "head",
+   "type": "layer",
+   "position": {
+    "x": 2240,
+    "y": 0
+   },
+   "data": {
+    "kind": "classifier",
+    "name": "Classifier head",
+    "params": {
+     "classes": 1000
+    }
+   }
+  },
+  {
+   "id": "loss",
+   "type": "layer",
+   "position": {
+    "x": 2560,
+    "y": 0
+   },
+   "data": {
+    "kind": "cross_entropy",
+    "name": "Loss",
+    "params": {
+     "target": 285
+    }
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 420
+   },
+   "style": {
+    "width": "560px"
+   },
+   "data": {
+    "text": "**Classification** (ViT-Base, trained on ImageNet)\n\n1. **224×224 image → 196 patches** of 16×16, each one a 768-number vector.\n2. A learned **[CLS]** token goes in front; **positions** are added.\n3. **12 Transformer blocks**: every token looks at every other.\n4. **[CLS]** now sums up the image: the head scores 1,000 classes.\n5. **Loss**: −log(chance of the right class). Target 285 is “Egyptian cat”; change it on the Loss block. **Backward** shows how each patch changes the loss.",
+    "html": "<p><strong>Classification</strong> (ViT-Base, trained on ImageNet)</p>\n\n<ol>\n<li><strong>224×224 image → 196 patches</strong> of 16×16, each one a 768-number vector.</li>\n<li>A learned <strong>[CLS]</strong> token goes in front; <strong>positions</strong> are added.</li>\n<li><strong>12 Transformer blocks</strong>: every token looks at every other.</li>\n<li><strong>[CLS]</strong> now sums up the image: the head scores 1,000 classes.</li>\n<li><strong>Loss</strong>: −log(chance of the right class). Target 285 is “Egyptian cat”; change it on the Loss block. <strong>Backward</strong> shows how each patch changes the loss.</li>\n</ol>\n",
+    "color": "yellow"
+   }
+  },
+  {
+   "id": "steps",
+   "type": "html",
+   "position": {
+    "x": 620,
+    "y": 420
+   },
+   "style": {
+    "width": "900px",
+    "height": "620px"
+   },
+   "data": {
+    "url": "/files/vision-transformer/vit_steps.html",
+    "name": "vit_steps.html",
+    "kind": "html"
+   }
+  },
+  {
+   "id": "positions",
+   "type": "image",
+   "position": {
+    "x": 0,
+    "y": 820
+   },
+   "style": {
+    "width": "520px",
+    "height": "330px"
+   },
+   "data": {
+    "url": "/files/vision-transformer/positions.png",
+    "name": "positions.png",
+    "kind": "image"
+   },
+   "zIndex": -2
+  }
+ ],
+ "edges": [
+  {
+   "id": "e0",
+   "source": "img",
+   "target": "patch"
+  },
+  {
+   "id": "e1",
+   "source": "patch",
+   "target": "cls"
+  },
+  {
+   "id": "e2",
+   "source": "cls",
+   "target": "pos"
+  },
+  {
+   "id": "e3",
+   "source": "pos",
+   "target": "enc"
+  },
+  {
+   "id": "e4",
+   "source": "enc",
+   "target": "norm"
+  },
+  {
+   "id": "e5",
+   "source": "norm",
+   "target": "take"
+  },
+  {
+   "id": "e6",
+   "source": "take",
+   "target": "head"
+  },
+  {
+   "id": "e7",
+   "source": "head",
+   "target": "loss"
+  }
+ ]
+}

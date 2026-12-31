@@ -1,0 +1,180 @@
+{
+ "nodes": [
+  {
+   "id": "img",
+   "type": "layer",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "data": {
+    "kind": "image",
+    "name": "Satellite image",
+    "params": {
+     "height": 256,
+     "width": 256
+    }
+   }
+  },
+  {
+   "id": "patch",
+   "type": "layer",
+   "position": {
+    "x": 320,
+    "y": 0
+   },
+   "data": {
+    "kind": "patch_embed",
+    "name": "Patch embedding (SAM ViT-B)",
+    "params": {
+     "patch": 16,
+     "dim": 64
+    }
+   }
+  },
+  {
+   "id": "enc",
+   "type": "layer",
+   "position": {
+    "x": 640,
+    "y": 0
+   },
+   "data": {
+    "kind": "transformer",
+    "name": "Image encoder",
+    "params": {
+     "heads": 4,
+     "repeat": 2,
+     "causal": "no"
+    }
+   }
+  },
+  {
+   "id": "grid",
+   "type": "layer",
+   "position": {
+    "x": 960,
+    "y": 0
+   },
+   "data": {
+    "kind": "custom",
+    "name": "Back to a grid",
+    "params": {
+     "output": "(B, 64, 16, 16)"
+    },
+    "code": "def custom(x):\n    side = int(x.shape[1] ** 0.5)\n    grid = x.transpose(1, 2).reshape(x.shape[0], -1, side, side)       # the image tokens, back on their grid\n    return grid\n"
+   }
+  },
+  {
+   "id": "maps",
+   "type": "layer",
+   "position": {
+    "x": 1280,
+    "y": 0
+   },
+   "data": {
+    "kind": "conv2d",
+    "name": "Road · vertex · overpass maps",
+    "params": {
+     "out_channels": 3,
+     "kernel": 1,
+     "padding": 0
+    }
+   }
+  },
+  {
+   "id": "prob",
+   "type": "layer",
+   "position": {
+    "x": 1600,
+    "y": 0
+   },
+   "data": {
+    "kind": "sigmoid",
+    "name": "Probabilities",
+    "params": {}
+   }
+  },
+  {
+   "id": "nms",
+   "type": "layer",
+   "position": {
+    "x": 1920,
+    "y": 0
+   },
+   "data": {
+    "kind": "custom",
+    "name": "Vertices (NMS)",
+    "params": {
+     "output": "(B, 1, 16, 16)"
+    },
+    "code": "def custom(maps):\n    keypoint = maps[:, 1:2]                                                 # 1. the keypoint map: likely vertices\n    peaks = keypoint == F.max_pool2d(keypoint, 5, stride=1, padding=2)      # 2. non-maximum suppression: local peaks…\n    vertices = (peaks & (keypoint > 0.5)).float()                           #    …likely enough to be a vertex\n    return vertices\n"
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 400
+   },
+   "style": {
+    "width": "640px"
+   },
+   "data": {
+    "text": "**TerraByte’s TerraPoly**: from a satellite image to a **road graph** (vertices and the road segments between them), ready for routing. With one view it is level with the best published results on SpaceNet and CityScale; with several views it leads all four tests (table next to this).\n\n**How it could work** (TerraByte doesn’t publish the model; this is the best published design, **LineGraph2Road**, on the board):\n1. A SAM ViT-B encoder → three maps: **road**, **vertex** (ends and crossings), **overpass**.\n2. Non-maximum suppression → candidate vertices.\n3. Link candidates closer than 64 px; each link becomes a node of a **line graph**.\n4. 3 graph Transformer blocks (width 128, 4 heads) decide which links are real roads (Linear → Sigmoid).\n5. The overpass map stops a bridge from becoming a crossing.\n\n**My guess for TerraPoly**: a single-pass model like this, trained on much more varied imagery (it shines on *unseen cities*), plus **test-time views** (rotated and mirrored copies merged), maybe with MARS-style writing of polylines.\n\nSources: [TerraByte report](https://terrabyte.ai/blog/road-extraction-benchmarks-terrabyte-vs-published-methods) · [LineGraph2Road](https://arxiv.org/abs/2602.23290) · [SAM-Road++](https://arxiv.org/abs/2411.16733)",
+    "html": "<p><strong>TerraByte’s TerraPoly</strong>: from a satellite image to a <strong>road graph</strong> (vertices and the road segments between them), ready for routing. With one view it is level with the best published results on SpaceNet and CityScale; with several views it leads all four tests (table next to this).</p>\n\n<p><strong>How it could work</strong> (TerraByte doesn’t publish the model; this is the best published design, <strong>LineGraph2Road</strong>, on the board):</p>\n\n<ol>\n<li>A SAM ViT-B encoder → three maps: <strong>road</strong>, <strong>vertex</strong> (ends and crossings), <strong>overpass</strong>.</li>\n<li>Non-maximum suppression → candidate vertices.</li>\n<li>Link candidates closer than 64 px; each link becomes a node of a <strong>line graph</strong>.</li>\n<li>3 graph Transformer blocks (width 128, 4 heads) decide which links are real roads (Linear → Sigmoid).</li>\n<li>The overpass map stops a bridge from becoming a crossing.</li>\n</ol>\n\n<p><strong>My guess for TerraPoly</strong>: a single-pass model like this, trained on much more varied imagery (it shines on <em>unseen cities</em>), plus <strong>test-time views</strong> (rotated and mirrored copies merged), maybe with MARS-style writing of polylines.</p>\n\n<p>Sources: <a href=\"https://terrabyte.ai/blog/road-extraction-benchmarks-terrabyte-vs-published-methods\">TerraByte report</a> · <a href=\"https://arxiv.org/abs/2602.23290\">LineGraph2Road</a> · <a href=\"https://arxiv.org/abs/2411.16733\">SAM-Road++</a></p>\n",
+    "color": "yellow"
+   }
+  },
+  {
+   "id": "table",
+   "type": "html",
+   "position": {
+    "x": 700,
+    "y": 400
+   },
+   "style": {
+    "width": "880px",
+    "height": "560px"
+   },
+   "data": {
+    "url": "/files/terrabyte-road-extraction/Benchmarks.html",
+    "name": "Benchmarks.html",
+    "kind": "html"
+   }
+  }
+ ],
+ "edges": [
+  {
+   "id": "e0",
+   "source": "img",
+   "target": "patch"
+  },
+  {
+   "id": "e1",
+   "source": "patch",
+   "target": "enc"
+  },
+  {
+   "id": "e2",
+   "source": "enc",
+   "target": "grid"
+  },
+  {
+   "id": "e3",
+   "source": "grid",
+   "target": "maps"
+  },
+  {
+   "id": "e4",
+   "source": "maps",
+   "target": "prob"
+  },
+  {
+   "id": "e5",
+   "source": "prob",
+   "target": "nms"
+  }
+ ]
+}

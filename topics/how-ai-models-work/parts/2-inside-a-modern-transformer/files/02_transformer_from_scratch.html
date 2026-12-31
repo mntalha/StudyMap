@@ -1,0 +1,298 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Notebook 02 — A Modern Transformer, From One Head to the Full Model</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><div class="cell"><h1>Notebook 02 — A Modern Transformer, From One Head to the Full Model</h1>
+
+<p><strong>Goal:</strong> build every part of a modern LLM layer by hand, check it with real numbers, then assemble the full model.</p>
+
+<p>Read alongside: <code>chapters/02_Inside_a_Modern_Transformer.md</code></p>
+
+<p>Plan:</p>
+
+<ol>
+<li>One attention <strong>head</strong>, step by step, with tiny matrices you can read.</li>
+<li>The <strong>causal mask</strong> (why a model can't peek at the future).</li>
+<li><strong>Multi-head</strong> attention.</li>
+<li><strong>RoPE</strong> — how the model knows word order.</li>
+<li><strong>RMSNorm</strong>, the <strong>residual stream</strong>, and the <strong>SwiGLU</strong> feed-forward network.</li>
+<li>One full <strong>block</strong>, then the whole <strong>TinyLM</strong> (from <code>tinyllm.py</code>).</li>
+<li><strong>KV cache</strong> and <strong>Grouped-Query Attention (GQA)</strong>: why they matter for speed/memory.</li>
+<li><strong>Mixture of Experts (MoE)</strong>: how huge models stay affordable.</li>
+<li>How our toy compares to real frontier models.</li>
+</ol>
+</div>
+<div class="cell"><pre><code>import math, time
+import torch, torch.nn as nn, torch.nn.functional as F
+import matplotlib.pyplot as plt
+from tinyllm import *
+torch.manual_seed(0)
+torch.set_printoptions(precision=2, sci_mode=False)</code></pre></div>
+<div class="cell"><h2>1. One attention head, by hand</h2>
+
+<p>Take a 4-token sentence. Each token is already a vector (from the embedding table). We use <code>d = 8</code> numbers per token so you can read everything.</p>
+
+<p>A head has three learned matrices:</p>
+
+<ul>
+<li><strong>Query</strong> <code>Wq</code>: "what am I looking for?"</li>
+<li><strong>Key</strong> <code>Wk</code>: "what do I contain?"</li>
+<li><strong>Value</strong> <code>Wv</code>: "what do I pass on if someone attends to me?"</li>
+</ul>
+</div>
+<div class="cell"><pre><code>words = [&quot;the&quot;, &quot;cat&quot;, &quot;sat&quot;, &quot;down&quot;]
+d, d_head = 8, 4
+x = torch.randn(4, d)                 # 4 tokens x 8 numbers (pretend these came from embeddings)
+Wq, Wk, Wv = (torch.randn(d, d_head) / math.sqrt(d) for _ in range(3))
+Q, K, V = x @ Wq, x @ Wk, x @ Wv      # each: 4 tokens x 4 numbers
+print(&quot;Q =\n&quot;, Q)</code></pre></div>
+<div class="cell"><p><strong>Score</strong> = how well each query matches each key = dot product. Divide by √d_head so the numbers don't get huge<br />
+(huge scores make softmax "all-or-nothing" and training unstable).</p>
+</div>
+<div class="cell"><pre><code>scores = Q @ K.T / math.sqrt(d_head)  # 4 x 4: row = the token asking, column = the token being looked at
+print(scores)</code></pre></div>
+<div class="cell"><h2>2. The causal mask</h2>
+
+<p>A language model predicts the <em>next</em> token, so token 2 must not see tokens 3, 4... We set future scores to −∞; softmax turns them into 0.</p>
+</div>
+<div class="cell"><pre><code>mask = torch.tril(torch.ones(4, 4, dtype=torch.bool))
+masked = scores.masked_fill(~mask, float(&quot;-inf&quot;))
+weights = masked.softmax(dim=-1)      # each row sums to 1
+print(weights)
+
+fig, ax = plt.subplots(figsize=(3.2, 3.2))
+ax.imshow(weights, cmap=&quot;Blues&quot;); ax.set_xticks(range(4), words); ax.set_yticks(range(4), words)
+ax.set_xlabel(&quot;looks at&quot;); ax.set_ylabel(&quot;token&quot;); ax.set_title(&quot;attention weights (1 head)&quot;)
+plt.show()</code></pre></div>
+<div class="cell"><p>Output of the head = weighted average of the <strong>values</strong>. Token "sat" now carries a mix of information from "the", "cat", "sat".</p>
+</div>
+<div class="cell"><pre><code>head_out = weights @ V
+print(head_out.shape, &quot;-&gt; one new 4-number vector per token&quot;)</code></pre></div>
+<div class="cell"><p>That's the whole idea of attention: <strong>every token gathers information from earlier tokens, weighted by relevance.</strong><br />
+A trained model learns <code>Wq, Wk, Wv</code> so the weights become meaningful (e.g. "sat" looks at "cat" to find its subject).</p>
+
+<h2>3. Multi-head attention</h2>
+
+<p>One head can only express one "kind of looking". So we run several heads in parallel, each with its own matrices, on<br />
+smaller slices, then glue (concatenate) their outputs and mix them with an output matrix <code>Wo</code>.<br />
+Real models: 32-128 heads. We use 2 here.</p>
+</div>
+<div class="cell"><pre><code>def one_head(x, Wq, Wk, Wv):
+    q, k, v = x @ Wq, x @ Wk, x @ Wv
+    s = (q @ k.T / math.sqrt(q.shape[-1])).masked_fill(~torch.tril(torch.ones(len(x), len(x), dtype=torch.bool)), float(&quot;-inf&quot;))
+    w = s.softmax(-1)
+    return w @ v, w
+
+heads = [[torch.randn(d, d_head) / math.sqrt(d) for _ in range(3)] for _ in range(2)]
+outs, maps = zip(*[one_head(x, *h) for h in heads])
+Wo = torch.randn(2 * d_head, d) / math.sqrt(d)
+multi = torch.cat(outs, dim=-1) @ Wo          # back to d=8 numbers per token
+print(&quot;multi-head output:&quot;, multi.shape)
+
+fig, axes = plt.subplots(1, 2, figsize=(6, 3))
+for i, a in enumerate(axes):
+    a.imshow(maps[i], cmap=&quot;Blues&quot;); a.set_xticks(range(4), words); a.set_yticks(range(4), words); a.set_title(f&quot;head {i}&quot;)
+plt.tight_layout(); plt.show()</code></pre></div>
+<div class="cell"><h2>4. Position: RoPE (Rotary Position Embedding)</h2>
+
+<p>Attention compares tokens by <em>content</em>, so on its own it has no real sense of word order ("cat bites dog" vs "dog bites cat";<br />
+the causal mask gives only a weak, indirect hint). Modern open models (Llama, Qwen, DeepSeek) use <strong>RoPE</strong>, and Claude probably does<br />
+too (not published): before the dot product, each query/key vector is <strong>rotated</strong> by an angle that grows with its position.<br />
+The key property: the score depends on the two tokens' content and <strong>how far apart</strong> they are, not on their absolute positions.</p>
+</div>
+<div class="cell"><pre><code>head_dim = 8
+cos, sin = rope_tables(head_dim, max_len=64)
+q = torch.randn(1, 1, 1, head_dim); k = torch.randn(1, 1, 1, head_dim)
+
+def score_at(pos_q, pos_k):
+    qr = apply_rope(q, cos[pos_q:pos_q + 1], sin[pos_q:pos_q + 1])
+    kr = apply_rope(k, cos[pos_k:pos_k + 1], sin[pos_k:pos_k + 1])
+    return float((qr * kr).sum())
+
+print(&quot;q at 5, k at 3  :&quot;, round(score_at(5, 3), 4))
+print(&quot;q at 25, k at 23:&quot;, round(score_at(25, 23), 4), &quot; &lt;- same distance (2) -&gt; same score&quot;)
+print(&quot;q at 25, k at 3 :&quot;, round(score_at(25, 3), 4), &quot; &lt;- different distance -&gt; different score&quot;)</code></pre></div>
+<div class="cell"><p>Extending context (e.g. from 8k to 1M tokens) usually means adjusting the RoPE angles (raising <code>rope_base</code>, or methods like YaRN),<br />
+training on long documents, and memory-saving attention designs (section 7).</p>
+
+<h2>5. RMSNorm, residual stream, SwiGLU</h2>
+
+<ul>
+<li><strong>Residual stream</strong>: each sub-layer <em>adds</em> its result to the running vector (<code>x = x + f(x)</code>) instead of replacing it.<br />
+Think of it as a shared notepad that every layer reads from and writes to. It also lets gradients flow through 100+ layers.</li>
+<li><strong>RMSNorm</strong>: rescales a vector to a standard size before each sub-layer, keeping numbers stable.</li>
+<li><strong>Feed-forward network (FFN)</strong>: after tokens exchange information (attention), each token is processed <strong>on its own</strong> by a<br />
+small 2-layer network. Most of a model's <em>knowledge</em> (facts) is believed to be stored here. Modern models use the <strong>SwiGLU</strong> variant.</li>
+</ul>
+</div>
+<div class="cell"><pre><code>norm = RMSNorm(d)
+v = torch.tensor([[3.0, -6.0, 9.0, 0.0, 1.0, 2.0, -1.0, 4.0]])
+print(&quot;before:&quot;, v, &quot; rms =&quot;, v.pow(2).mean().sqrt().item())
+print(&quot;after :&quot;, norm(v).detach(), &quot; rms =&quot;, norm(v).pow(2).mean().sqrt().item())
+
+ffn = SwiGLU(d_model=8, hidden=24)
+print(&quot;FFN keeps the shape:&quot;, ffn(x).shape)</code></pre></div>
+<div class="cell"><h2>6. One block, then the whole model</h2>
+
+<p>A <strong>block</strong> (= one "layer") is:</p>
+
+<pre><code>x = x + Attention(RMSNorm(x))   # tokens talk to each other
+x = x + FFN(RMSNorm(x))         # each token "thinks" on its own
+</code></pre>
+
+<p>The model is: <strong>embedding → N blocks → final norm → output head (logits over the vocabulary)</strong>.<br />
+This exact code is in <code>tinyllm.py</code> (<code>Block</code>, <code>TinyLM</code>). Let's build our model and trace the shapes.</p>
+</div>
+<div class="cell"><pre><code>cfg = Config()
+model = TinyLM(cfg)
+print(cfg)
+print(f&quot;parameters: {model.num_params():,}&quot;)
+
+ids = torch.tensor([tok.encode(&quot;&lt;bos&gt;the cat sat&quot;)])
+logits, hidden = model(ids, return_hidden=True)
+print(&quot;input ids        :&quot;, tuple(ids.shape), &quot;(batch, tokens)&quot;)
+for i, h in enumerate(hidden):
+    print(f&quot;after {&#x27;embedding&#x27; if i == 0 else &#x27;block &#x27; + str(i):10}:&quot;, tuple(h.shape), &quot;(batch, tokens, d_model)&quot;)
+print(&quot;logits           :&quot;, tuple(logits.shape), &quot;(batch, tokens, vocab) -&gt; a score for every possible next token&quot;)</code></pre></div>
+<div class="cell"><p>The logits of the <strong>last</strong> position, after softmax, are the probabilities of the next token. Untrained, it's random:</p>
+</div>
+<div class="cell"><pre><code>probs = logits[0, -1].softmax(-1)
+top = probs.topk(5)
+print([(tok.itos[i], round(p.item(), 3)) for p, i in zip(top.values, top.indices)])
+print(&quot;untrained model writes:&quot;, repr(generate(model, &quot;&lt;bos&gt;the cat sat&quot;, max_new_tokens=30)))</code></pre></div>
+<div class="cell"><h2>7. KV cache and Grouped-Query Attention</h2>
+
+<p>When generating, the model produces one token at a time. Without a cache it would recompute keys/values for the whole<br />
+text at every step. The <strong>KV cache</strong> stores each layer's keys and values, so each new step only processes <strong>one</strong> new token.<br />
+Same answer, much less work:</p>
+</div>
+<div class="cell"><pre><code>prompt = &quot;&lt;bos&gt;&quot; + &quot;the cat sat on the mat. &quot; * 8
+for use_cache in (False, True):
+    t = time.time()
+    out = generate(model, prompt, max_new_tokens=150, use_cache=use_cache, stop=())
+    print(f&quot;use_cache={use_cache!s:5}  time={time.time() - t:.2f}s  first chars: {out[:30]!r}&quot;)</code></pre></div>
+<div class="cell"><p>Same output, faster. The price is <strong>memory</strong>: the cache grows with every token. That's why long contexts are expensive, and<br />
+why modern models use <strong>Grouped-Query Attention (GQA)</strong>: several query heads <em>share</em> one key/value head.<br />
+Our model has 4 query heads but only 2 KV heads (<code>n_kv_heads=2</code>), halving the cache. Let's estimate the cache for a real-sized model:</p>
+</div>
+<div class="cell"><pre><code>def kv_cache_gb(layers, kv_heads, head_dim, tokens, bytes_per_number=2):
+    return 2 * layers * kv_heads * head_dim * tokens * bytes_per_number / 1e9   # 2 = keys and values
+
+# Public config of Llama-3.1-70B: 80 layers, 64 query heads, 8 KV heads, head_dim 128
+for kv in (64, 8):
+    print(f&quot;Llama-3.1-70B-like, {kv:2d} KV heads, 128k-token context: {kv_cache_gb(80, kv, 128, 128_000):6.1f} GB per conversation&quot;)</code></pre></div>
+<div class="cell"><p>GQA cuts ~335 GB to ~42 GB. DeepSeek-V3 goes further with <strong>Multi-head Latent Attention (MLA)</strong>, compressing keys/values into a small latent vector.<br />
+This is also why providers charge less for <strong>cached prompt tokens</strong>: the KV cache for a reused prefix (system prompt, documents) is stored and reused.</p>
+
+<h2>8. Mixture of Experts (MoE)</h2>
+
+<p>Big frontier models are believed to use MoE (confirmed for open models like DeepSeek-V3, Mixtral, Qwen3-MoE, Llama 4; not published for Claude).<br />
+Instead of one big FFN, there are many smaller FFNs (<strong>experts</strong>) and a tiny <strong>router</strong> that picks the top-k experts for each token.<br />
+Total knowledge = all experts; compute per token = only k experts.</p>
+</div>
+<div class="cell"><pre><code>class MoE(nn.Module):
+    def __init__(self, d_model, hidden, n_experts=8, top_k=2):
+        super().__init__()
+        self.router = nn.Linear(d_model, n_experts, bias=False)
+        self.experts = nn.ModuleList([SwiGLU(d_model, hidden) for _ in range(n_experts)])
+        self.top_k = top_k
+
+    def forward(self, x):                                  # x: (tokens, d_model)
+        gate = self.router(x).softmax(-1)                  # how much each expert &quot;wants&quot; each token
+        weights, chosen = gate.topk(self.top_k, dim=-1)    # keep the best k
+        weights = weights / weights.sum(-1, keepdim=True)
+        out = torch.zeros_like(x)
+        for slot in range(self.top_k):
+            for e, expert in enumerate(self.experts):
+                rows = chosen[:, slot] == e
+                if rows.any():
+                    out[rows] += weights[rows, slot, None] * expert(x[rows])
+        return out, chosen
+
+moe = MoE(d_model=8, hidden=16)
+y, chosen = moe(torch.randn(6, 8))
+for t in range(6):
+    print(f&quot;token {t}: sent to experts {chosen[t].tolist()}&quot;)
+dense = sum(p.numel() for p in moe.experts[0].parameters())
+print(f&quot;parameters stored: {sum(p.numel() for p in moe.parameters())}, parameters used per token: ~{2 * dense}&quot;)</code></pre></div>
+<div class="cell"><p>Real example (DeepSeek-V3, public): 671B parameters stored, but only ~37B used per token (256 routed experts + 1 shared, 8 chosen per token).<br />
+Training also adds a <strong>load-balancing</strong> rule so the router doesn't send everything to the same favourite expert.</p>
+
+<h2>9. Toy vs. real</h2>
+
+<table>
+<thead>
+<tr>
+  <th></th>
+  <th>our TinyLM</th>
+  <th>Llama-3.1-70B (public)</th>
+  <th>DeepSeek-V3 (public)</th>
+  <th>Claude Opus 5.5</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>layers</td>
+  <td>4</td>
+  <td>80</td>
+  <td>61</td>
+  <td>not published</td>
+</tr>
+<tr>
+  <td>d_model</td>
+  <td>128</td>
+  <td>8,192</td>
+  <td>7,168</td>
+  <td>not published</td>
+</tr>
+<tr>
+  <td>query / KV heads</td>
+  <td>4 / 2</td>
+  <td>64 / 8</td>
+  <td>128 (MLA)</td>
+  <td>not published</td>
+</tr>
+<tr>
+  <td>FFN</td>
+  <td>SwiGLU</td>
+  <td>SwiGLU</td>
+  <td>MoE, 256 experts</td>
+  <td>not published (MoE widely assumed for frontier models)</td>
+</tr>
+<tr>
+  <td>parameters</td>
+  <td>~0.75 M</td>
+  <td>70 B</td>
+  <td>671 B (37 B active)</td>
+  <td>not published</td>
+</tr>
+<tr>
+  <td>context</td>
+  <td>384 chars</td>
+  <td>128k tokens</td>
+  <td>128k tokens</td>
+  <td>very long (see system card / docs)</td>
+</tr>
+</tbody>
+</table>
+
+<p>The <strong>recipe is the same</strong>: embeddings → [attention + FFN] × N → logits. Scale, data and training make the difference.</p>
+
+<h2>Check yourself</h2>
+
+<ol>
+<li>What does the causal mask prevent?</li>
+<li>Why does the KV cache make generation faster, and what does it cost?</li>
+<li>In an MoE model, why is "parameters" not the same as "compute per token"?</li>
+</ol>
+
+<p>Next: <strong>Notebook 03</strong> — train this model on our toy internet (pre-training).</p>
+</div></main></body></html>

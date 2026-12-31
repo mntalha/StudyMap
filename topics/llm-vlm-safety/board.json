@@ -1,0 +1,54 @@
+{
+ "nodes": [
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "style": {
+    "width": "520px"
+   },
+   "data": {
+    "text": "**Does safety survive tampering?**\n\nOpen-weight LLMs and VLMs refuse harmful requests, but fine-tuning the weights can undo it. The question: does **image-path** safety (more spread out) last longer than **text-path** safety, or fall with it?\n\n- **Measure** refusal for text and image requests, before and after tampering.\n- **Compare** Qwen2.5-VL (shared backbone) with Phi-4 multimodal (adapters).\n- **Explain** with the geometry of the safety subspace.\n- **Defend**: make that subspace harder to remove, without losing usefulness.",
+    "html": "<p><strong>Does safety survive tampering?</strong></p>\n\n<p>Open-weight LLMs and VLMs refuse harmful requests, but fine-tuning the weights can undo it. The question: does <strong>image-path</strong> safety (more spread out) last longer than <strong>text-path</strong> safety, or fall with it?</p>\n\n<ul>\n<li><strong>Measure</strong> refusal for text and image requests, before and after tampering.</li>\n<li><strong>Compare</strong> Qwen2.5-VL (shared backbone) with Phi-4 multimodal (adapters).</li>\n<li><strong>Explain</strong> with the geometry of the safety subspace.</li>\n<li><strong>Defend</strong>: make that subspace harder to remove, without losing usefulness.</li>\n</ul>\n",
+    "color": "yellow"
+   }
+  },
+  {
+   "id": "rules",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 420
+   },
+   "style": {
+    "width": "520px"
+   },
+   "data": {
+    "text": "**How**: preregistered hypotheses, calibrated judges, several seeds, confidence intervals; TamperBench attacks; a responsible disclosure plan.",
+    "html": "<p><strong>How</strong>: preregistered hypotheses, calibrated judges, several seeds, confidence intervals; TamperBench attacks; a responsible disclosure plan.</p>\n",
+    "color": "gray"
+   }
+  },
+  {
+   "id": "plan",
+   "type": "html",
+   "position": {
+    "x": 580,
+    "y": 0
+   },
+   "style": {
+    "width": "860px",
+    "height": "640px"
+   },
+   "data": {
+    "url": "/files/llm-vlm-safety/Research plan.html",
+    "name": "Research plan.html",
+    "kind": "html"
+   }
+  }
+ ],
+ "edges": []
+}

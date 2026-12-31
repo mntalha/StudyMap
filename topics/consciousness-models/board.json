@@ -1,0 +1,273 @@
+{
+ "nodes": [
+  {
+   "id": "obs",
+   "type": "layer",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "data": {
+    "kind": "tensor",
+    "name": "What the agent sees",
+    "params": {
+     "shape": "(B, 3, 7, 7)"
+    }
+   }
+  },
+  {
+   "id": "c1",
+   "type": "layer",
+   "position": {
+    "x": 320,
+    "y": 0
+   },
+   "data": {
+    "kind": "conv2d",
+    "name": "Conv2d",
+    "params": {
+     "out_channels": 16
+    }
+   }
+  },
+  {
+   "id": "r1",
+   "type": "layer",
+   "position": {
+    "x": 640,
+    "y": 0
+   },
+   "data": {
+    "kind": "relu",
+    "name": "ReLU",
+    "params": {}
+   }
+  },
+  {
+   "id": "c2",
+   "type": "layer",
+   "position": {
+    "x": 960,
+    "y": 0
+   },
+   "data": {
+    "kind": "conv2d",
+    "name": "Conv2d 2",
+    "params": {
+     "out_channels": 32
+    }
+   }
+  },
+  {
+   "id": "flat",
+   "type": "layer",
+   "position": {
+    "x": 1280,
+    "y": 0
+   },
+   "data": {
+    "kind": "flatten",
+    "name": "Flatten",
+    "params": {}
+   }
+  },
+  {
+   "id": "carrier",
+   "type": "layer",
+   "position": {
+    "x": 1600,
+    "y": 0
+   },
+   "data": {
+    "kind": "linear",
+    "name": "Carrier (a GRU in the paper)",
+    "params": {
+     "out_features": 64
+    }
+   }
+  },
+  {
+   "id": "ws",
+   "type": "layer",
+   "position": {
+    "x": 1920,
+    "y": 0
+   },
+   "data": {
+    "kind": "custom",
+    "name": "Global workspace",
+    "params": {
+     "output": "(B, 16)"
+    },
+    "code": "def custom(x):\n    g = torch.Generator(device=x.device).manual_seed(6)\n    slots = torch.randn(4, 16, generator=g, device=x.device)               # 1. 4 slots of 16 numbers: a small stage\n    write = (x @ torch.randn(x.shape[-1], 4, generator=g, device=x.device)).softmax(-1)  # 2. slots compete for it\n    content = x @ torch.randn(x.shape[-1], 16, generator=g, device=x.device) * 0.1\n    workspace = slots + write[..., None] * content[:, None]                # 3. written into the slots: (B, 4, 16)\n    broadcast = workspace.mean(1)                                           # 4. broadcast: one summary for all (B, 16)\n    return broadcast\n"
+   }
+  },
+  {
+   "id": "join",
+   "type": "layer",
+   "position": {
+    "x": 2240,
+    "y": 160
+   },
+   "data": {
+    "kind": "concat",
+    "name": "Join",
+    "params": {
+     "dim": -1
+    }
+   }
+  },
+  {
+   "id": "action",
+   "type": "layer",
+   "position": {
+    "x": 2560,
+    "y": 0
+   },
+   "data": {
+    "kind": "linear",
+    "name": "Action (7 moves)",
+    "params": {
+     "out_features": 7
+    }
+   }
+  },
+  {
+   "id": "self",
+   "type": "layer",
+   "position": {
+    "x": 2560,
+    "y": 320
+   },
+   "data": {
+    "kind": "linear",
+    "name": "Self-model",
+    "params": {
+     "out_features": 64
+    }
+   }
+  },
+  {
+   "id": "conf",
+   "type": "layer",
+   "position": {
+    "x": 2880,
+    "y": 320
+   },
+   "data": {
+    "kind": "linear",
+    "name": "Confidence",
+    "params": {
+     "out_features": 1
+    }
+   }
+  },
+  {
+   "id": "sure",
+   "type": "layer",
+   "position": {
+    "x": 3200,
+    "y": 320
+   },
+   "data": {
+    "kind": "sigmoid",
+    "name": "How sure",
+    "params": {}
+   }
+  },
+  {
+   "id": "part-notes",
+   "type": "note",
+   "position": {
+    "x": 0,
+    "y": 520
+   },
+   "style": {
+    "width": "660px"
+   },
+   "data": {
+    "text": "**Can we build what theories of consciousness describe — and test it?** Recent work builds the *functions* the theories name, then checks their predictions. None claims the systems are conscious.\n\n**Workspace and self-model agents** (Phua, Dec 2025) — on the board:\n- A grid world (MiniGrid, 7×7×3) → CNN → a recurrent **carrier** (64).\n- **Global workspace** (global workspace theory): 4 slots × 16; inputs compete to be written, and the content is **broadcast** to everything.\n- **Self-model** (higher-order theories): reads the agent’s own state and predicts **how sure** it is.\n- Results: removing the self-model breaks confidence (not the task); removing the workspace removes the “access” signs; broadcasting also spreads injected noise.\n\n**In large models**: a workspace-like “J-space” in language models (2026), and **MC-Lens** for vision-language models (2026).\n\nSources: [workspace agents](https://arxiv.org/abs/2512.19155) · [J-space](https://arxiv.org/abs/2607.15495) · [MC-Lens](https://arxiv.org/abs/2611.26590)",
+    "html": "<p><strong>Can we build what theories of consciousness describe — and test it?</strong> Recent work builds the <em>functions</em> the theories name, then checks their predictions. None claims the systems are conscious.</p>\n\n<p><strong>Workspace and self-model agents</strong> (Phua, Dec 2025) — on the board:</p>\n\n<ul>\n<li>A grid world (MiniGrid, 7×7×3) → CNN → a recurrent <strong>carrier</strong> (64).</li>\n<li><strong>Global workspace</strong> (global workspace theory): 4 slots × 16; inputs compete to be written, and the content is <strong>broadcast</strong> to everything.</li>\n<li><strong>Self-model</strong> (higher-order theories): reads the agent’s own state and predicts <strong>how sure</strong> it is.</li>\n<li>Results: removing the self-model breaks confidence (not the task); removing the workspace removes the “access” signs; broadcasting also spreads injected noise.</li>\n</ul>\n\n<p><strong>In large models</strong>: a workspace-like “J-space” in language models (2026), and <strong>MC-Lens</strong> for vision-language models (2026).</p>\n\n<p>Sources: <a href=\"https://arxiv.org/abs/2512.19155\">workspace agents</a> · <a href=\"https://arxiv.org/abs/2607.15495\">J-space</a> · <a href=\"https://arxiv.org/abs/2611.26590\">MC-Lens</a></p>\n",
+    "color": "yellow"
+   }
+  },
+  {
+   "id": "careful",
+   "type": "note",
+   "position": {
+    "x": 720,
+    "y": 520
+   },
+   "style": {
+    "width": "400px"
+   },
+   "data": {
+    "text": "**Careful**: these test *functional indicators* (workspace, broadcast, self-monitoring), not experience. A system can have all of them and still nobody knows if it feels anything.",
+    "html": "<p><strong>Careful</strong>: these test <em>functional indicators</em> (workspace, broadcast, self-monitoring), not experience. A system can have all of them and still nobody knows if it feels anything.</p>\n",
+    "color": "pink"
+   }
+  }
+ ],
+ "edges": [
+  {
+   "id": "e0",
+   "source": "obs",
+   "target": "c1"
+  },
+  {
+   "id": "e1",
+   "source": "c1",
+   "target": "r1"
+  },
+  {
+   "id": "e2",
+   "source": "r1",
+   "target": "c2"
+  },
+  {
+   "id": "e3",
+   "source": "c2",
+   "target": "flat"
+  },
+  {
+   "id": "e4",
+   "source": "flat",
+   "target": "carrier"
+  },
+  {
+   "id": "e5",
+   "source": "carrier",
+   "target": "ws"
+  },
+  {
+   "id": "e6",
+   "source": "ws",
+   "target": "join"
+  },
+  {
+   "id": "e7",
+   "source": "carrier",
+   "target": "join"
+  },
+  {
+   "id": "e8",
+   "source": "join",
+   "target": "action"
+  },
+  {
+   "id": "e9",
+   "source": "join",
+   "target": "self"
+  },
+  {
+   "id": "e10",
+   "source": "self",
+   "target": "conf"
+  },
+  {
+   "id": "e11",
+   "source": "conf",
+   "target": "sure"
+  }
+ ]
+}

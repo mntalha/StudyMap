@@ -1,0 +1,156 @@
+<!doctype html><html><head><meta charset="utf-8"><title>09 · Life of One Request: Putting It All Together</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><h1>09 · Life of One Request: Putting It All Together</h1>
+
+<p>This chapter ties everything together. It follows a single message to an assistant like Claude Opus 5.5, from your keyboard to the answer on screen. Each step links to the chapter that explains it. Parts marked <em>(typical)</em> are standard industry practice; Anthropic doesn't publish its exact internals.</p>
+
+<hr />
+
+<h3>Before you ever type: building the model (months)</h3>
+
+<ol>
+<li><strong>Data</strong> is crawled, filtered and deduplicated → <a href="03_Pretraining.md">03</a></li>
+<li><strong>Tokenizer</strong> is trained (BPE) → <a href="01_Tokens_and_Embeddings.md">01</a></li>
+<li><strong>Pre-training</strong>: next-token prediction on trillions of tokens → a <em>base model</em> → <a href="03_Pretraining.md">03</a></li>
+<li><strong>Vision</strong> encoder connected and trained on image+text → <a href="06_Vision.md">06</a> <em>(architecture not published)</em></li>
+<li><strong>Post-training</strong>: SFT → preference learning (Constitutional AI / RLHF) → RL on verifiable tasks and agent environments → <a href="04_Post_Training.md">04</a>, <a href="07_Agents.md">07</a></li>
+<li><strong>Evaluations and red-teaming</strong> of many snapshots; RSP risk decisions; system card published → <a href="05_Safety.md">05</a></li>
+<li><strong>Deployment</strong> with classifiers, fallbacks and serving infrastructure → <a href="05_Safety.md">05</a>, <a href="08_Inference_and_Serving.md">08</a></li>
+</ol>
+
+<h3>When you press Enter (seconds)</h3>
+
+<table>
+<thead>
+<tr>
+  <th>#</th>
+  <th>What happens</th>
+  <th>Where explained</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>1</td>
+  <td>The app adds its <strong>system prompt</strong>, your earlier turns, any files/images, and <strong>tool definitions</strong> (for agents)</td>
+  <td><a href="01_Tokens_and_Embeddings.md">01</a>, <a href="07_Agents.md">07</a></td>
+</tr>
+<tr>
+  <td>2</td>
+  <td>Everything is turned into <strong>tokens</strong> with special role tokens; images become <strong>image tokens</strong></td>
+  <td><a href="01_Tokens_and_Embeddings.md">01</a>, <a href="06_Vision.md">06</a></td>
+</tr>
+<tr>
+  <td>3</td>
+  <td>The request goes to a server replica; a cached <strong>prefix</strong> (system prompt, earlier turns) may be reused</td>
+  <td><a href="08_Inference_and_Serving.md">08</a></td>
+</tr>
+<tr>
+  <td>4</td>
+  <td><strong>Prefill</strong>: all tokens flow through every transformer block in parallel, filling the <strong>KV cache</strong></td>
+  <td><a href="02_Inside_a_Modern_Transformer.md">02</a>, <a href="08_Inference_and_Serving.md">08</a></td>
+</tr>
+<tr>
+  <td>5</td>
+  <td>Safety classifiers watch the exchange. In Anthropic's published design (CC++), a cheap <strong>probe</strong> on internal activations screens everything and escalates suspicious exchanges to an <strong>exchange classifier</strong></td>
+  <td><a href="05_Safety.md">05</a></td>
+</tr>
+<tr>
+  <td>6</td>
+  <td>Optionally the model <strong>thinks</strong> first (hidden reasoning tokens; effort level decides how much)</td>
+  <td><a href="04_Post_Training.md">04</a></td>
+</tr>
+<tr>
+  <td>7</td>
+  <td><strong>Decode</strong>: one token at a time: logits → sampling (temperature/top-p) → next token, batched with other users</td>
+  <td><a href="02_Inside_a_Modern_Transformer.md">02</a>, <a href="03_Pretraining.md">03</a>, <a href="08_Inference_and_Serving.md">08</a></td>
+</tr>
+<tr>
+  <td>8</td>
+  <td>If the model writes a <strong>tool call</strong>, generation pauses, the app runs the tool and appends the result, and generation continues (this loop is the <strong>agent</strong>)</td>
+  <td><a href="07_Agents.md">07</a></td>
+</tr>
+<tr>
+  <td>9</td>
+  <td>Tokens <strong>stream</strong> to your screen while classifiers keep watching; a block stops the stream and may <strong>fall back</strong> to another model</td>
+  <td><a href="05_Safety.md">05</a></td>
+</tr>
+<tr>
+  <td>10</td>
+  <td>Generation ends at the end-of-turn token. Nothing is "remembered" by the model; the app stores the conversation and resends it next time</td>
+  <td><a href="04_Post_Training.md">04</a>, <a href="07_Agents.md">07</a></td>
+</tr>
+</tbody>
+</table>
+
+<h3>Where each behaviour comes from (cheat sheet)</h3>
+
+<table>
+<thead>
+<tr>
+  <th>Behaviour you notice</th>
+  <th>Comes from</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Knows facts, languages, code</td>
+  <td>pre-training data</td>
+</tr>
+<tr>
+  <td>Answers as a helpful assistant</td>
+  <td>SFT + preference learning</td>
+</tr>
+<tr>
+  <td>Refuses clearly harmful requests</td>
+  <td>preference learning (constitution) <strong>and</strong> separate classifiers</td>
+</tr>
+<tr>
+  <td>Sometimes refuses something harmless</td>
+  <td>over-cautious training or classifiers (the safety/usefulness trade-off)</td>
+</tr>
+<tr>
+  <td>Thinks step by step, solves hard math</td>
+  <td>RL with verifiable rewards ("thinking")</td>
+</tr>
+<tr>
+  <td>Edits code, runs tests, uses tools</td>
+  <td>tool-use SFT + RL in sandboxed environments + the agent harness</td>
+</tr>
+<tr>
+  <td>Reads screenshots and charts</td>
+  <td>vision encoder + visual instruction tuning</td>
+</tr>
+<tr>
+  <td>Knows nothing after a certain date</td>
+  <td>knowledge cutoff of pre-training data (fix with search/RAG)</td>
+</tr>
+<tr>
+  <td>"Remembers" earlier messages</td>
+  <td>the app resends the conversation; it's in the context, not in the weights</td>
+</tr>
+<tr>
+  <td>Makes things up sometimes</td>
+  <td>it predicts plausible text; post-training reduces this but can't fully remove it</td>
+</tr>
+</tbody>
+</table>
+
+<h3>What's public about Claude Opus 5.5, and what isn't</h3>
+
+<p><strong>Public (system card, Sept 2026):</strong> training data sources and cleaning; post-training toward Claude's published constitution; knowledge cutoff June 2026; text-only output; safeguards (classifiers with fallbacks to Claude Opus 5 / older models); RSP evaluations; alignment and agentic-safety findings; model welfare; benchmark results.<br />
+<strong>Not public:</strong> parameter count, architecture details (layers, MoE, attention type), tokenizer, vision design, exact training data mixture, compute, and the precise post-training recipe.</p>
+
+<p>So the honest way to understand Claude is: learn the <strong>well-documented general recipe</strong> (this course, plus open models like Llama, DeepSeek and Qwen), then read the <strong>system card</strong> for what's specific to Claude.</p>
+
+<p>For a single picture with estimated sizes for every layer, see <a href="10_Educated_Guess_Full_Stack.md">chapter 10: An educated guess</a>.</p>
+</main></body></html>

@@ -1,0 +1,277 @@
+<!doctype html><html><head><meta charset="utf-8"><title>00 · Lab setup and GPU check (Windows 11 + WSL2 + RTX 16 GB)</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><div class="cell"><h1>00 · Lab setup and GPU check (Windows 11 + WSL2 + RTX 16 GB)</h1>
+
+<p><strong>Why this notebook exists.</strong> A Solutions Architect is constantly standing up environments: a customer's Jetson image, an Isaac ROS container, a TensorRT version matrix. Being <em>fast and reproducible</em> at this is part of the job ("system-level debugging" in the JD). This notebook gives you:</p>
+
+<ol>
+<li>A verified inventory of your machine (driver, CUDA, PyTorch, TensorRT, Docker, ROS 2), saved to <code>results/results.jsonl</code>.</li>
+<li><strong>Your GPU's real roofline numbers</strong> (TFLOPS per precision, memory bandwidth, PCIe bandwidth). Later notebooks use these to <em>project</em> performance onto Jetson Orin / Thor (notebook 17).</li>
+<li>The mental model for how a desktop RTX differs from a Jetson.</li>
+</ol>
+
+<blockquote>
+  <p>Run all notebooks from inside <strong>WSL2 Ubuntu</strong> (VS Code → "Connect to WSL" → open the repo → select your venv kernel). Full setup steps are in <a href="../docs/08_WSL2_SETUP.md"><code>docs/08_WSL2_SETUP.md</code></a>.</p>
+</blockquote>
+
+<h2>Your lab architecture</h2>
+
+<pre><code>Windows 11 host
+├── NVIDIA Windows driver (the ONLY GPU driver; WSL2 reuses it)
+├── Isaac Sim / Isaac Lab (native Windows, notebook 10)
+└── WSL2: Ubuntu 24.04
+    ├── CUDA user-space libs come from the Windows driver (/usr/lib/wsl/lib)
+    ├── CUDA toolkit (nvcc, Nsight Systems CLI) from NVIDIA's *WSL-Ubuntu* repo. Never install a Linux display driver here
+    ├── Python venv: torch (CUDA build), tensorrt, onnx, onnxruntime-gpu, cupy, holoscan ...
+    ├── Docker (Docker Desktop WSL2 backend OR docker-ce + nvidia-container-toolkit)
+    └── ROS 2 Jazzy (apt) or ROS 2 containers (notebook 07)
+</code></pre>
+
+<h2>Desktop RTX vs. Jetson: the five differences that matter</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Topic</th>
+  <th>Your RTX 5080/4080 desktop</th>
+  <th>Jetson (Orin / Thor)</th>
+  <th>Why an SA cares</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Memory</td>
+  <td>Separate 16 GB GDDR VRAM, connected over PCIe</td>
+  <td><strong>One shared LPDDR5/5X pool</strong> for CPU + GPU (+DLA/PVA/ISP/codecs)</td>
+  <td>Copies between "host" and "device" are often unnecessary; CPU and GPU compete for bandwidth</td>
+</tr>
+<tr>
+  <td>Bandwidth</td>
+  <td>~700–960 GB/s</td>
+  <td>~68–273 GB/s depending on module</td>
+  <td>Memory-bound workloads (LLM decode, pre-processing) are much slower on Jetson. That decides model choice</td>
+</tr>
+<tr>
+  <td>Power</td>
+  <td>300 W+ board power</td>
+  <td>7 W – 130 W <strong>configurable power modes</strong> (<code>nvpmodel</code>)</td>
+  <td>Benchmarks are meaningless unless you state the power mode and clocks</td>
+</tr>
+<tr>
+  <td>Accelerators</td>
+  <td>GPU (+ NVENC/NVDEC)</td>
+  <td>GPU + DLA (Orin AGX/NX) + PVA + VIC + ISP + codecs</td>
+  <td>Offloading to fixed-function engines frees the GPU for AI</td>
+</tr>
+<tr>
+  <td>Software</td>
+  <td>Ubuntu + driver + CUDA you choose</td>
+  <td><strong>JetPack</strong> pins L4T kernel, CUDA, cuDNN, TensorRT versions</td>
+  <td>TensorRT engines are <em>not portable</em> between GPUs or TensorRT versions; you build on target</td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="cell"><pre><code>import sys, os, platform, json, subprocess, shutil
+sys.path.insert(0, &quot;.&quot;)
+from common import *
+
+banner(&quot;00 - Lab setup &amp; GPU check&quot;, [&quot;system-level debugging&quot;, &quot;performance tuning on edge hardware&quot;])
+print(&quot;WSL2:&quot;, is_wsl(), &quot;| Jetson:&quot;, is_jetson())
+print(&quot;Kernel:&quot;, platform.release())
+print(&quot;Python:&quot;, sys.executable)</code></pre></div>
+<div class="cell"><h2>1 · Driver, GPU and CUDA inventory</h2>
+
+<p><code>nvidia-smi</code> inside WSL2 talks to the <em>Windows</em> driver. If it fails, update the Windows driver (do <strong>not</strong> <code>apt install nvidia-driver-*</code> in WSL).</p>
+</div>
+<div class="cell"><pre><code>if has_cmd(&quot;nvidia-smi&quot;):
+    sh(&quot;nvidia-smi --query-gpu=name,driver_version,memory.total,compute_cap,pcie.link.gen.max,pcie.link.width.max,power.limit --format=csv&quot;)
+    sh(&quot;nvidia-smi -L&quot;)
+else:
+    print(&quot;nvidia-smi not found: check the Windows NVIDIA driver and that you are inside WSL2&quot;)
+for tool in [&quot;nvcc&quot;, &quot;nsys&quot;, &quot;ncu&quot;, &quot;trtexec&quot;, &quot;docker&quot;, &quot;gcc&quot;, &quot;cmake&quot;, &quot;ffmpeg&quot;, &quot;gst-launch-1.0&quot;]:
+    path = shutil.which(tool) or (f&quot;/usr/src/tensorrt/bin/{tool}&quot; if tool == &quot;trtexec&quot; and os.path.exists(&quot;/usr/src/tensorrt/bin/trtexec&quot;) else None)
+    print(f&quot;{tool:16s} {&#x27;✅ &#x27; + path if path else &#x27;❌ not found&#x27;}&quot;)
+if has_cmd(&quot;nvcc&quot;):
+    sh(&quot;nvcc --version | tail -2&quot;)</code></pre></div>
+<div class="cell"><pre><code>import importlib
+rows = []
+for mod in [&quot;numpy&quot;, &quot;torch&quot;, &quot;torchvision&quot;, &quot;tensorrt&quot;, &quot;onnx&quot;, &quot;onnxruntime&quot;, &quot;onnxscript&quot;, &quot;cupy&quot;, &quot;cv2&quot;,
+            &quot;modelopt&quot;, &quot;polygraphy&quot;, &quot;transformers&quot;, &quot;accelerate&quot;, &quot;holoscan&quot;, &quot;nvtx&quot;, &quot;matplotlib&quot;, &quot;scipy&quot;]:
+    try:
+        m = importlib.import_module(mod)
+        rows.append({&quot;package&quot;: mod, &quot;version&quot;: getattr(m, &quot;__version__&quot;, &quot;?&quot;), &quot;ok&quot;: &quot;✅&quot;})
+    except Exception as e:
+        rows.append({&quot;package&quot;: mod, &quot;version&quot;: f&quot;{type(e).__name__}&quot;, &quot;ok&quot;: &quot;❌&quot;})
+show_table(rows)
+try:
+    import onnxruntime as ort
+    print(&quot;ONNX Runtime providers:&quot;, ort.get_available_providers())
+except Exception:
+    pass</code></pre></div>
+<div class="cell"><h2>2 · PyTorch ↔ GPU architecture check</h2>
+
+<p>RTX 50-series is <strong>Blackwell (compute capability 12.0, <code>sm_120</code>)</strong>: it needs a PyTorch build compiled for CUDA 12.8 or newer. RTX 40-series is <strong>Ada (8.9)</strong>. Jetson Orin is <strong>Ampere (8.7)</strong> and Jetson Thor is <strong>Blackwell (11.0 with CUDA 13)</strong>.</p>
+
+<p>Precision support by architecture (this decides your quantization strategy in notebook 03):</p>
+
+<table>
+<thead>
+<tr>
+  <th>Precision</th>
+  <th>Orin (8.7)</th>
+  <th>RTX 40 / Ada (8.9)</th>
+  <th>RTX 50 / Thor (Blackwell)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>FP16 / BF16 Tensor Cores</td>
+  <td>✅</td>
+  <td>✅</td>
+  <td>✅</td>
+</tr>
+<tr>
+  <td>INT8 Tensor Cores</td>
+  <td>✅ (+DLA on AGX/NX)</td>
+  <td>✅</td>
+  <td>✅</td>
+</tr>
+<tr>
+  <td>FP8 (E4M3/E5M2)</td>
+  <td>❌</td>
+  <td>✅</td>
+  <td>✅</td>
+</tr>
+<tr>
+  <td>FP4 (NVFP4 / MXFP4)</td>
+  <td>❌</td>
+  <td>❌</td>
+  <td>✅</td>
+</tr>
+<tr>
+  <td>2:4 structured sparsity</td>
+  <td>✅</td>
+  <td>✅</td>
+  <td>✅</td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="cell"><pre><code>import torch
+print(&quot;torch&quot;, torch.__version__, &quot;| CUDA build&quot;, torch.version.cuda, &quot;| cuDNN&quot;, torch.backends.cudnn.version())
+if torch.cuda.is_available():
+    p = torch.cuda.get_device_properties(0)
+    cc = torch.cuda.get_device_capability(0)
+    info = {&quot;name&quot;: p.name, &quot;cc&quot;: f&quot;{cc[0]}.{cc[1]}&quot;, &quot;sms&quot;: p.multi_processor_count,
+            &quot;vram_gb&quot;: round(p.total_memory / 2**30, 2), &quot;arch_list&quot;: torch.cuda.get_arch_list()}
+    print(json.dumps(info, indent=1))
+    need = f&quot;sm_{cc[0]}{cc[1]}&quot;
+    if need not in info[&quot;arch_list&quot;] and not any(a.startswith(&quot;compute_&quot;) for a in info[&quot;arch_list&quot;]):
+        print(f&quot;⚠️  This torch build has no {need} kernels: reinstall torch from a newer CUDA wheel index&quot;)
+    print(&quot;BF16 supported:&quot;, torch.cuda.is_bf16_supported())
+    print(&quot;FP8 tensor cores:&quot;, cc &gt;= (8, 9), &quot;| FP4 tensor cores:&quot;, cc[0] &gt;= 10)
+    free, total = torch.cuda.mem_get_info()
+    print(f&quot;VRAM free {free/2**30:.1f} / {total/2**30:.1f} GiB&quot;)
+    save_result(&quot;00&quot;, &quot;gpu_info&quot;, info)
+else:
+    print(&quot;❌ torch.cuda.is_available() is False. Fix this before continuing (see docs/08_WSL2_SETUP.md)&quot;)</code></pre></div>
+<div class="cell"><h2>3 · Measure your GPU's roofline</h2>
+
+<p>Two numbers bound every kernel you will ever run:</p>
+
+<ul>
+<li><strong>Peak compute</strong> (FLOP/s) for a given precision, measured here with large matrix multiplies (GEMM).</li>
+<li><strong>Peak memory bandwidth</strong> (bytes/s), measured here with a large device-to-device copy.</li>
+</ul>
+
+<p>Their ratio is the <strong>ridge point</strong> (FLOP/byte). Kernels whose <em>arithmetic intensity</em> falls below the ridge are <strong>memory-bound</strong>: LLM token decode, elementwise pre-processing, small-batch convolutions. Kernels above it are <strong>compute-bound</strong>: large GEMMs, ViT prefill. Jetson's ridge point is very different from your desktop's, which is why "it ran at 200 FPS on my RTX" means little for an Orin Nano.</p>
+</div>
+<div class="cell"><pre><code>def matmul_tflops(dtype, n=8192, iters=20):
+    n = q(n, 1024)
+    a = torch.randn(n, n, device=&quot;cuda&quot;, dtype=dtype)
+    b = torch.randn(n, n, device=&quot;cuda&quot;, dtype=dtype)
+    r = bench(lambda: a @ b, warmup=3, iters=iters, name=f&quot;gemm {dtype}&quot;)
+    return 2 * n**3 / (r.mean_ms / 1e3) / 1e12
+
+def copy_bandwidth_gbs(mb=1024):
+    n = q(mb, 64) * 2**20 // 4
+    x = torch.empty(n, device=&quot;cuda&quot;, dtype=torch.float32)
+    y = torch.empty_like(x)
+    r = bench(lambda: y.copy_(x), warmup=3, iters=30, name=&quot;d2d copy&quot;)
+    return 2 * x.numel() * 4 / (r.mean_ms / 1e3) / 1e9  # read + write
+
+def h2d_bandwidth_gbs(mb=256, pinned=True):
+    n = q(mb, 16) * 2**20 // 4
+    h = torch.empty(n, dtype=torch.float32, pin_memory=pinned)
+    d = torch.empty(n, dtype=torch.float32, device=&quot;cuda&quot;)
+    r = bench(lambda: d.copy_(h, non_blocking=pinned), warmup=3, iters=20, name=&quot;h2d&quot;)
+    return n * 4 / (r.mean_ms / 1e3) / 1e9
+
+roof = {}
+if torch.cuda.is_available():
+    torch.backends.cuda.matmul.allow_tf32 = False
+    roof[&quot;fp32_tflops&quot;] = matmul_tflops(torch.float32)
+    torch.backends.cuda.matmul.allow_tf32 = True
+    roof[&quot;tf32_tflops&quot;] = matmul_tflops(torch.float32)
+    roof[&quot;fp16_tflops&quot;] = matmul_tflops(torch.float16)
+    roof[&quot;bf16_tflops&quot;] = matmul_tflops(torch.bfloat16)
+    roof[&quot;dram_gbs&quot;] = copy_bandwidth_gbs()
+    roof[&quot;h2d_pinned_gbs&quot;] = h2d_bandwidth_gbs(pinned=True)
+    roof[&quot;h2d_pageable_gbs&quot;] = h2d_bandwidth_gbs(pinned=False)
+    roof[&quot;ridge_fp16_flop_per_byte&quot;] = roof[&quot;fp16_tflops&quot;] * 1e12 / (roof[&quot;dram_gbs&quot;] * 1e9)
+    for k, v in roof.items():
+        print(f&quot;{k:26s} {v:10.1f}&quot;)
+    save_result(&quot;00&quot;, &quot;roofline&quot;, roof)</code></pre></div>
+<div class="cell"><h3>How to read these numbers</h3>
+
+<ul>
+<li><strong>FP16 vs FP32</strong>: the large multiplier is Tensor Cores at work. On Jetson you <em>must</em> run FP16/INT8 (or FP8/FP4 on Thor) to use most of the silicon.</li>
+<li><strong>Pinned vs pageable H2D</strong>: pageable memory forces the driver to stage through a pinned bounce buffer. On a desktop this costs bandwidth; on Jetson the physical memory is shared, so the lesson becomes <em>"avoid the copy entirely"</em> (zero-copy / unified memory, NVMM buffers, notebook 01).</li>
+<li><strong>WSL2 caveat</strong>: WSL2 adds a thin virtualization layer (GPU-PV). Compute and VRAM bandwidth are near-native. Host↔device transfers and launch overheads can be somewhat worse than on bare-metal Linux. Say this explicitly whenever you publish numbers.</li>
+</ul>
+
+<h2>4 · Jetson translation: the same inventory on a Jetson</h2>
+
+<p>When you are on a customer's Jetson (or a Jetson you get access to later), the equivalent first five minutes are:</p>
+
+<div class="codehilite">
+<pre><span></span><code>cat<span class="w"> </span>/etc/nv_tegra_release<span class="w">                 </span><span class="c1"># L4T (Jetson Linux) release</span>
+dpkg<span class="w"> </span>-l<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s2">"nvidia-jetpack|tensorrt|cuda-toolkit"</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>head
+sudo<span class="w"> </span>nvpmodel<span class="w"> </span>-q<span class="w">                          </span><span class="c1"># current power mode (e.g. MAXN, 25W, 15W)</span>
+sudo<span class="w"> </span>jetson_clocks<span class="w"> </span>--show<span class="w">                 </span><span class="c1"># current CPU/GPU/EMC clocks</span>
+tegrastats<span class="w"> </span>--interval<span class="w"> </span><span class="m">500</span><span class="w">                 </span><span class="c1"># live: RAM, CPU%, GR3D_FREQ (GPU), EMC (memory), temps, power rails</span>
+sudo<span class="w"> </span>pip3<span class="w"> </span>install<span class="w"> </span>jetson-stats<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>jtop<span class="w">    </span><span class="c1"># nicer TUI (community tool)</span>
+ls<span class="w"> </span>/dev/video*<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>v4l2-ctl<span class="w"> </span>--list-devices<span class="w"> </span><span class="c1"># cameras</span>
+</code></pre>
+</div>
+
+<p>Golden rule for any benchmark you share with a customer: <strong>state the module, JetPack version, power mode, whether <code>jetson_clocks</code> was on, precision, batch size, input resolution, and whether pre/post-processing is included.</strong></p>
+</div>
+<div class="cell"><pre><code>if roof:
+    x_post(
+        &quot;Day 1 of my #PhysicalAI edge deployment build-in-public: measured my RTX GPU roofline in WSL2.\n&quot;
+        &quot;FP16 GEMM: {fp16:.0f} TFLOPS | DRAM: {bw:.0f} GB/s | ridge: {ridge:.0f} FLOP/B\n&quot;
+        &quot;Next: projecting these onto Jetson Orin/Thor memory budgets. #Jetson #CUDA&quot;,
+        fp16=roof[&quot;fp16_tflops&quot;], bw=roof[&quot;dram_gbs&quot;], ridge=roof[&quot;ridge_fp16_flop_per_byte&quot;])</code></pre></div>
+<div class="cell"><h2>Checkpoint</h2>
+
+<ul>
+<li><input type="checkbox" class="task-list-item-checkbox" disabled> <code>torch.cuda.is_available()</code> is True and your <code>sm_XX</code> is in the arch list</li>
+<li><input type="checkbox" class="task-list-item-checkbox" disabled> TensorRT imports (<code>pip install tensorrt</code>), ONNX Runtime shows <code>CUDAExecutionProvider</code> (<code>pip install onnxruntime-gpu</code>)</li>
+<li><input type="checkbox" class="task-list-item-checkbox" disabled> You can explain <em>why</em> the FP16 ridge point predicts which workloads are memory-bound</li>
+<li><input type="checkbox" class="task-list-item-checkbox" disabled> Results saved in <code>results/results.jsonl</code></li>
+</ul>
+
+<p><strong>Interview drill:</strong> <em>"A customer says their model runs at 300 FPS on an RTX 4090 and wants to know what to expect on an Orin NX 16GB. What do you ask, and how do you estimate?"</em> (Answer framework: notebook 17.)</p>
+</div></main></body></html>

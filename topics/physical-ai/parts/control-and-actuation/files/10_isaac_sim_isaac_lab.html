@@ -1,0 +1,183 @@
+<!doctype html><html><head><meta charset="utf-8"><title>10 · Isaac Sim 6.2 and Isaac Lab 3.0: train, export, generate data (Windows 11 + WSL2)</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><div class="cell"><h1>10 · Isaac Sim 6.2 and Isaac Lab 3.0: train, export, generate data (Windows 11 + WSL2)</h1>
+
+<p><strong>JD mapping:</strong> <em>"simulation frameworks like <strong>Isaac Sim and Isaac Lab</strong>"</em>, <em>"sim-to-real validation workflows"</em>, <em>"developing proof-of-concepts, and reference implementations"</em>.</p>
+
+<h3>What's current (Nov 2026)</h3>
+
+<ul>
+<li><strong>Isaac Sim 6.2.0</strong> (Oct 14, 2026): RTX rendering + PhysX, sensors (RTX camera/LiDAR), ROS 2 bridge, Replicator synthetic data generation (SDG). Supported on <strong>Ubuntu 24.04 and Windows 11 natively. Not supported under WSL2</strong>: its rendering features don't work there (NVIDIA forum guidance). GPU requirement: <strong>RTX 4080 16 GB is the minimum, RTX 5080 16 GB is "good"</strong>, and your card qualifies. Install via pip (<code>isaacsim[all,extscache]</code>) or the standalone workstation package. The old Omniverse Launcher was deprecated in Oct 2025.</li>
+<li><strong>Isaac Lab 3.0.0</strong> (Oct 20, 2026): now <strong>multi-backend</strong>. The default install uses <strong>Newton</strong> (NVIDIA Warp-based physics: MuJoCo-Warp, VBD, MPM solvers) and runs <strong>without Isaac Sim</strong> ("kit-less"). Isaac Sim (PhysX + RTX sensors) and OV PhysX are optional extras. Python 3.12, PyTorch with CUDA 13, RSL-RL. Platforms: Ubuntu 22.04+, Linux aarch64 (DGX Spark), <strong>Windows 11</strong>.</li>
+<li>Workflows around GR00T: <strong>Isaac Lab-Arena</strong> (GPU-parallel policy evaluation), <strong>Isaac Lab Mimic</strong> (synthetic demos from a few teleop demos), <strong>GR00T-Dreams</strong> (Cosmos-generated synthetic trajectories), <strong>GR00T-Mimic</strong>.</li>
+</ul>
+
+<h3>Your setup</h3>
+
+<table>
+<thead>
+<tr>
+  <th>Task</th>
+  <th>Where to run it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Isaac Lab training with Newton (headless, no RTX rendering needed)</td>
+  <td><strong>WSL2</strong> (Linux x86_64) or Windows 11</td>
+</tr>
+<tr>
+  <td>Isaac Sim (RTX rendering, Replicator SDG, ROS 2 bridge)</td>
+  <td><strong>Windows 11 natively</strong></td>
+</tr>
+<tr>
+  <td>Analysis, ONNX → TensorRT of exported policies</td>
+  <td>WSL2 (this notebook)</td>
+</tr>
+</tbody>
+</table>
+
+<h2>1 · Train a policy with Isaac Lab 3.0 (Newton backend)</h2>
+
+<p>In WSL2 (or a Windows Command Prompt, using <code>^</code> for line continuation):</p>
+
+<div class="codehilite">
+<pre><span></span><code>curl<span class="w"> </span>-LsSf<span class="w"> </span>https://astral.sh/uv/install.sh<span class="w"> </span><span class="p">|</span><span class="w"> </span>sh
+git<span class="w"> </span>clone<span class="w"> </span>https://github.com/isaac-sim/IsaacLab.git<span class="w"> </span>--branch<span class="w"> </span>main<span class="w"> </span>~/IsaacLab<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">cd</span><span class="w"> </span>~/IsaacLab
+uv<span class="w"> </span>run<span class="w"> </span>isaaclab<span class="w"> </span>train<span class="w"> </span>--rl_library<span class="w"> </span>rsl_rl<span class="w"> </span>--task<span class="w"> </span>Isaac-Cartpole-Direct<span class="w"> </span><span class="nv">physics</span><span class="o">=</span>newton_mjwarp<span class="w">      </span><span class="c1"># Newton, no Isaac Sim</span>
+uv<span class="w"> </span>run<span class="w"> </span>isaaclab<span class="w"> </span>play<span class="w">  </span>--rl_library<span class="w"> </span>rsl_rl<span class="w"> </span>--task<span class="w"> </span>Isaac-Cartpole-Direct<span class="w"> </span>--viz<span class="w"> </span>newton_gl<span class="w">             </span><span class="c1"># play (+ export)</span>
+uv<span class="w"> </span>run<span class="w"> </span>--extra<span class="w"> </span>isaacsim<span class="w"> </span>isaaclab<span class="w"> </span>train<span class="w"> </span>--rl_library<span class="w"> </span>rsl_rl<span class="w"> </span>--task<span class="w"> </span>Isaac-Cartpole-Direct<span class="w"> </span><span class="nv">physics</span><span class="o">=</span>isaacsim_physx<span class="w">  </span><span class="c1"># Windows: full Isaac Sim</span>
+</code></pre>
+</div>
+
+<p>Driver minimum for the default CUDA 13 stack: <strong>595.97 on Windows</strong> (WSL2 uses the Windows driver). Then try a locomotion task from the docs' environment list, such as a quadruped or humanoid velocity-tracking task.</p>
+</div>
+<div class="cell"><pre><code>import sys, os, glob, json, time, subprocess
+from pathlib import Path
+sys.path.insert(0, &quot;.&quot;)
+from common import *
+import numpy as np
+
+banner(&quot;10 - Isaac Sim / Isaac Lab&quot;, [&quot;Isaac Sim and Isaac Lab&quot;, &quot;sim-to-real validation&quot;])
+ISAACLAB = Path(os.environ.get(&quot;ISAACLAB_DIR&quot;, Path.home() / &quot;IsaacLab&quot;))
+print(&quot;Isaac Lab checkout:&quot;, ISAACLAB, &quot;found&quot; if ISAACLAB.exists() else &quot;NOT found (clone it, see above)&quot;)
+print(&quot;uv:&quot;, has_cmd(&quot;uv&quot;))</code></pre></div>
+<div class="cell"><pre><code>TASK = os.environ.get(&quot;NVSA_TASK&quot;, &quot;Isaac-Cartpole-Direct&quot;)
+train_log = None
+if ISAACLAB.exists() and has_cmd(&quot;uv&quot;):
+    t0 = time.time()
+    out = sh(f&quot;cd {ISAACLAB} &amp;&amp; timeout 3600 uv run isaaclab train --rl_library rsl_rl --task {TASK} &quot;
+             f&quot;physics=newton_mjwarp 2&gt;&amp;1 | tail -25&quot;, timeout=3700)
+    train_s = time.time() - t0
+    save_result(&quot;10&quot;, &quot;isaaclab_train&quot;, {&quot;task&quot;: TASK, &quot;wall_s&quot;: train_s, &quot;backend&quot;: &quot;newton_mjwarp&quot;})
+    print(f&quot;training wall time: {train_s / 60:.1f} min&quot;)
+    sh(f&quot;cd {ISAACLAB} &amp;&amp; timeout 600 uv run isaaclab play --rl_library rsl_rl --task {TASK} 2&gt;&amp;1 | tail -10&quot;, timeout=700)</code></pre></div>
+<div class="cell"><h2>2 · From Isaac Lab policy to a TensorRT engine</h2>
+
+<p>Isaac Lab exports the trained policy as <strong>TorchScript (<code>policy.pt</code>) and ONNX (<code>policy.onnx</code>)</strong>, typically under the run's <code>exported/</code> folder. We find the newest ONNX, build a TensorRT engine and time it. That's the last step before the policy runs inside a deterministic control loop on a Jetson.</p>
+</div>
+<div class="cell"><pre><code>cands = sorted(glob.glob(str(ISAACLAB / &quot;logs&quot; / &quot;**&quot; / &quot;exported&quot; / &quot;*.onnx&quot;), recursive=True), key=os.path.getmtime)
+if cands:
+    pol = Path(cands[-1]); print(&quot;exported policy:&quot;, pol)
+    import onnx
+    m = onnx.load(str(pol))
+    ins = [(i.name, [d.dim_param or d.dim_value for d in i.type.tensor_type.shape.dim]) for i in m.graph.input]
+    print(&quot;inputs:&quot;, ins)
+    import onnxruntime as ort
+    sess = ort.InferenceSession(str(pol), providers=[&quot;CPUExecutionProvider&quot;])
+    feeds = {i.name: np.zeros([d if isinstance(d, int) and d &gt; 0 else 1 for d in i.shape], np.float32) for i in sess.get_inputs()}
+    r_cpu = bench(lambda: sess.run(None, feeds), warmup=20, iters=500, name=&quot;policy ORT CPU&quot;)
+    print(r_cpu)
+    row = {&quot;policy&quot;: pol.name, &quot;ort_cpu_p50_ms&quot;: r_cpu.p50_ms}
+    if trt_available():
+        import torch
+        name0, shape0 = ins[0][0], [d if isinstance(d, int) and d &gt; 0 else 1 for d in ins[0][1]]
+        shapes = {name0: (tuple(shape0), tuple(shape0), tuple(shape0))} if any(not isinstance(d, int) or d &lt;= 0 for d in ins[0][1]) else None
+        eng = build_trt_engine(pol, ARTIFACTS_DIR / &quot;10_policy.engine&quot;, fp16=True, shapes=shapes)
+        runner = TrtRunner(eng)
+        x = torch.zeros(shape0, device=&quot;cuda&quot;)
+        r_trt = bench(lambda: runner({name0: x}), warmup=20, iters=500, name=&quot;policy TensorRT FP16&quot;)
+        print(r_trt); row[&quot;trt_fp16_p50_ms&quot;] = r_trt.p50_ms
+    save_result(&quot;10&quot;, &quot;policy_deploy&quot;, row)
+else:
+    print(&quot;No exported policy found yet: run train + play first.&quot;)</code></pre></div>
+<div class="cell"><p><strong>Talking point:</strong> a locomotion MLP takes microseconds in TensorRT. What matters on the robot is (1) observation construction from real sensors with the same normalization and frames as in sim, (2) the control-loop timing (notebook 16), and (3) the actuator model gap (notebook 09). Most "the policy doesn't transfer" escalations are one of these three.</p>
+
+<h2>3 · Synthetic data with Isaac Sim Replicator (Windows): low-light perception data with labels</h2>
+
+<p><code>isaac/isaac_sim_lowlight_sdg.py</code> renders a warehouse-like scene with <strong>randomized light intensity and color temperature</strong>: dim night shifts to well-lit days, with RGB, depth, semantic segmentation and 2D boxes. That gives you labeled data for exactly the conditions where real data is scarce. It is also the sim half of your proposal (notebook 18).</p>
+
+<p>On Windows (Isaac Sim's Python environment):</p>
+
+<div class="codehilite">
+<pre><span></span><code>python -m venv C:\isaacsim-venv <span class="p">&amp;&amp;</span> C:\isaacsim-venv\Scripts\activate
+pip install <span class="s2">"isaacsim[all,extscache]==6.2.0"</span> --extra-index-url https://pypi.nvidia.com
+python notebooks\isaac\isaac_sim_lowlight_sdg.py --out C:\nvsa_sdg --frames 300
+</code></pre>
+</div>
+
+<p>Back in WSL2, the Windows drive is mounted at <code>/mnt/c</code>. The cell below analyses the rendered set: brightness distribution, and how many ORB features survive per brightness bucket. That is the metric linking lighting to VSLAM robustness.</p>
+</div>
+<div class="cell"><pre><code>import cv2
+SDG = Path(os.environ.get(&quot;NVSA_SDG_DIR&quot;, &quot;/mnt/c/nvsa_sdg&quot;))
+imgs = sorted(SDG.rglob(&quot;rgb_*.png&quot;))[: q(300, 30)]
+if imgs:
+    orb = cv2.ORB_create(nfeatures=2000)
+    rows = []
+    for p in imgs:
+        im = cv2.imread(str(p), cv2.IMREAD_COLOR)
+        g = cv2.cvtColor(im, cv2.COLOR_BGR2GRAY)
+        rows.append({&quot;file&quot;: p.name, &quot;mean_luma&quot;: float(g.mean()), &quot;orb_keypoints&quot;: len(orb.detect(g, None))})
+    import matplotlib.pyplot as plt
+    lum = np.array([r[&quot;mean_luma&quot;] for r in rows]); kp = np.array([r[&quot;orb_keypoints&quot;] for r in rows])
+    plt.figure(figsize=(6, 4)); plt.scatter(lum, kp, s=8); plt.xlabel(&quot;mean luma (0-255)&quot;); plt.ylabel(&quot;ORB keypoints&quot;)
+    plt.title(&quot;Synthetic data: features vs scene brightness&quot;); plt.grid(alpha=.3)
+    plt.savefig(ARTIFACTS_DIR / &quot;10_sdg_features_vs_light.png&quot;, dpi=130); plt.show()
+    save_result(&quot;10&quot;, &quot;sdg_stats&quot;, {&quot;n&quot;: len(rows), &quot;corr_luma_kp&quot;: float(np.corrcoef(lum, kp)[0, 1])})
+else:
+    print(f&quot;No SDG images found under {SDG}. Run the Windows script first (or set NVSA_SDG_DIR).&quot;)</code></pre></div>
+<div class="cell"><h2>4 · Isaac Sim ↔ ROS 2 across Windows and WSL2 (optional)</h2>
+
+<p>Isaac Sim's ROS 2 bridge on Windows can publish camera/IMU/LiDAR topics to ROS 2 nodes in WSL2 when both sides share a DDS domain:</p>
+
+<ul>
+<li><code>%UserProfile%\.wslconfig</code> → <code>[wsl2]</code> <code>networkingMode=mirrored</code> (WSL2 shares the host's network interfaces), then <code>wsl --shutdown</code>.</li>
+<li>Same <code>ROS_DOMAIN_ID</code> and the same RMW on both sides. If discovery fails, check the Windows firewall for UDP multicast and use a Fast DDS discovery server.</li>
+<li>This is a <em>learning</em> setup. For customer-grade SIL, run Isaac Sim and the stack on Linux, or Isaac Sim on x86 with the robot software on a Jetson over Ethernet (the distributed setup Isaac OS documents).</li>
+</ul>
+
+<h2>5 · Sim-to-real validation checklist (use it in customer workshops)</h2>
+
+<ol>
+<li><strong>Same interfaces:</strong> sim publishes the same topics, frames, rates and QoS as the real robot (drop-in bridge).</li>
+<li><strong>Calibrated sensors:</strong> intrinsics/extrinsics, noise models and <em>latency</em> match the real sensors (notebooks 05, 06).</li>
+<li><strong>Physics identified:</strong> masses, friction and actuator models from SysID (notebook 09).</li>
+<li><strong>Randomize what you can't identify:</strong> lighting, textures, payloads, latency.</li>
+<li><strong>Same metrics in sim and real:</strong> success rate, tracking error, p99 latency. Store as CI artifacts.</li>
+<li><strong>Evaluate at scale before hardware time:</strong> Isaac Lab-Arena / batched rollouts, with failure-case mining.</li>
+<li><strong>Close the loop:</strong> field failures → rosbag/MCAP → replay in sim → new randomization or training data.</li>
+</ol>
+
+<h2>Exercises</h2>
+
+<ol>
+<li>Train a locomotion task with Newton, then with <code>--extra isaacsim</code> (PhysX) on Windows. Compare training throughput and the final reward. When would you pick each backend for a customer?</li>
+<li>Make the SDG script produce <strong>paired</strong> frames (same camera pose, two light levels) for supervised low-light enhancement training (notebook 18).</li>
+<li>Add randomized <strong>sensor noise</strong> (Gaussian/Poisson) as a post-process on the SDG RGB, using notebook 05's simulator, so synthetic images also look like real high-gain night frames.</li>
+</ol>
+</div>
+<div class="cell"><pre><code>r = next((x for x in reversed(load_results(&quot;10&quot;)) if x.get(&quot;key&quot;) == &quot;isaaclab_train&quot;), None)
+if r:
+    x_post(&quot;Trained {task} with Isaac Lab 3.0&#x27;s new Newton backend (no Isaac Sim needed) in {m:.1f} min on my RTX in WSL2, &quot;
+           &quot;exported to ONNX -&gt; TensorRT. Next: Isaac Sim 6.2 Replicator for low-light synthetic data. #IsaacLab #IsaacSim #PhysicalAI&quot;,
+           task=r[&quot;task&quot;], m=r[&quot;wall_s&quot;] / 60)</code></pre></div></main></body></html>

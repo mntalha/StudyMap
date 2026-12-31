@@ -1,0 +1,554 @@
+<!doctype html><html><head><meta charset="utf-8"><title>11 · Why Models Differ, and What to Change to Build a Better One</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><h1>11 · Why Models Differ, and What to Change to Build a Better One</h1>
+
+<h2>In one minute</h2>
+
+<ul>
+<li>All frontier labs use the <strong>same basic recipe</strong>: a transformer, pre-training, post-training and RL. The differences come from thousands of choices <em>inside</em> each step.</li>
+<li>What users notice most (personality, refusals, coding skill, reliability) is mostly decided by <strong>post-training and RL</strong>, then by <strong>data</strong>, then by <strong>scale</strong>. Architecture mostly affects <strong>cost, speed and context length</strong>.</li>
+<li>"Better" always means <em>better at something</em>. Each lab picks targets (coding agents, math, voice, cost...), and its model gets best at what it practised most.</li>
+<li>Below: every lever you can pull, roughly in pipeline order, with what it changes, what it costs, a public example, and how to try it on our tiny model.</li>
+</ul>
+
+<hr />
+
+<h2>Part A — Why do Claude, GPT, Gemini, Llama... feel different?</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Source of difference</th>
+  <th>Effect you notice</th>
+  <th>Why it varies between labs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>Post-training targets</strong> (Anthropic's <em>constitution</em>, OpenAI's <em>Model Spec</em>, others' guidelines)</td>
+  <td>personality, tone, honesty, how often it refuses, flattery vs pushback</td>
+  <td>each lab writes different rules and hires different raters</td>
+</tr>
+<tr>
+  <td><strong>What the model practised in RL</strong></td>
+  <td>strength on coding agents, math, tool use, long tasks</td>
+  <td>RL environments are expensive; labs choose where to invest</td>
+</tr>
+<tr>
+  <td><strong>Pre-training data mix</strong></td>
+  <td>knowledge, languages, coding ability, writing style</td>
+  <td>secret recipes; licensing deals; filtering quality</td>
+</tr>
+<tr>
+  <td><strong>Scale &amp; compute</strong></td>
+  <td>general capability ceiling</td>
+  <td>money, chips, engineering</td>
+</tr>
+<tr>
+  <td><strong>Reasoning budget</strong></td>
+  <td>performance on hard problems, latency, cost</td>
+  <td>product decisions (effort levels, thinking defaults)</td>
+</tr>
+<tr>
+  <td><strong>Architecture</strong></td>
+  <td>price, speed, context length</td>
+  <td>MoE layout, attention design, long-context tricks</td>
+</tr>
+<tr>
+  <td><strong>Product layer</strong></td>
+  <td>memory, web search, file handling, agent quality</td>
+  <td>system prompts, tools, harness (Claude Code vs Codex vs Copilot)</td>
+</tr>
+<tr>
+  <td><strong>Safety layers</strong></td>
+  <td>false refusals, what's blocked</td>
+  <td>classifier thresholds and policy choices</td>
+</tr>
+<tr>
+  <td><strong>Release timing</strong></td>
+  <td>"who's best right now"</td>
+  <td>labs release in turns; the newest often leads for a while</td>
+</tr>
+</tbody>
+</table>
+
+<p>Why one model <em>seems</em> better to a given person: <strong>task fit</strong> (you mostly do what it was trained hardest on), <strong>style preference</strong>, <strong>timing</strong>, and <strong>cherry-picked benchmarks</strong>. Public example: the Opus 5.5 system card reports leading results on agentic coding benchmarks (Terminal-Bench, CursorBench), which matches Anthropic's investment in coding agents. Other labs report leads on other benchmarks.</p>
+
+<hr />
+
+<h2>Part B — The levers, step by step</h2>
+
+<p>Each lever lists: <strong>what to change → why it helps → cost/risk → public example → try it here.</strong></p>
+
+<h3>1. Data (pre-training) — <a href="03_Pretraining.md">chapter 03</a></h3>
+
+<table>
+<thead>
+<tr>
+  <th>Lever</th>
+  <th>Why it helps</th>
+  <th>Cost / risk</th>
+  <th>Public example</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>Quality filtering</strong> (classifiers that score "educational value")</td>
+  <td>the same compute learns more from better text</td>
+  <td>filters can remove useful diversity or dialects</td>
+  <td>FineWeb-Edu and DCLM showed large benchmark gains from quality filters</td>
+</tr>
+<tr>
+  <td><strong>Deduplication</strong></td>
+  <td>less memorisation, more generalisation</td>
+  <td>none significant</td>
+  <td>standard everywhere; the Opus 5.5 card mentions it</td>
+</tr>
+<tr>
+  <td><strong>More code and math</strong></td>
+  <td>coding and reasoning improve, even for non-code tasks</td>
+  <td>can hurt writing or knowledge if overdone</td>
+  <td>most modern mixes upweight code</td>
+</tr>
+<tr>
+  <td><strong>Synthetic data</strong> (textbook-style, worked solutions, rewritten web pages)</td>
+  <td>targets exact skills; fills gaps</td>
+  <td>"model collapse" if it's low-diversity; inherits the teacher's errors</td>
+  <td>Microsoft Phi models; Anthropic lists synthetic data in its training sources</td>
+</tr>
+<tr>
+  <td><strong>Multilingual balance</strong></td>
+  <td>better non-English quality</td>
+  <td>tokens spent elsewhere</td>
+  <td>Llama 3, Qwen</td>
+</tr>
+<tr>
+  <td><strong>Fresh data / later cutoff</strong></td>
+  <td>knows recent events</td>
+  <td>crawling, cleaning, legal work</td>
+  <td>every new release moves the cutoff</td>
+</tr>
+<tr>
+  <td><strong>Removing hazardous content</strong></td>
+  <td>lowers misuse risk at the source</td>
+  <td>may lower useful science ability</td>
+  <td>discussed in lab safety reports</td>
+</tr>
+</tbody>
+</table>
+
+<p>🧪 <em>Try it</em>: in <a href="../notebooks/tinyllm.py">tinyllm.py</a> <code>pretraining_corpus</code>, change the mix (e.g. 50% sums instead of 30%) and see how sum accuracy and story quality trade off in notebook 03.</p>
+
+<h3>2. Tokenizer — <a href="01_Tokens_and_Embeddings.md">chapter 01</a></h3>
+
+<table>
+<thead>
+<tr>
+  <th>Lever</th>
+  <th>Why it helps</th>
+  <th>Cost / risk</th>
+  <th>Example</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>Bigger vocabulary</strong></td>
+  <td>fewer tokens per text → cheaper, longer effective context, better multilingual</td>
+  <td>larger embedding table; rare tokens under-trained</td>
+  <td>Llama 2 → 3 went from 32k to 128k tokens</td>
+</tr>
+<tr>
+  <td><strong>Better number/code handling</strong> (e.g. digit-by-digit splitting)</td>
+  <td>arithmetic and code get easier</td>
+  <td>longer sequences</td>
+  <td>several open models split digits</td>
+</tr>
+</tbody>
+</table>
+
+<h3>3. Architecture — <a href="02_Inside_a_Modern_Transformer.md">chapter 02</a></h3>
+
+<table>
+<thead>
+<tr>
+  <th>Lever</th>
+  <th>Why it helps</th>
+  <th>Cost / risk</th>
+  <th>Example</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>Mixture of Experts</strong></td>
+  <td>much more knowledge for the same compute per token</td>
+  <td>harder to train (load balancing); more memory to serve</td>
+  <td>DeepSeek-V3, Mixtral, Qwen3-MoE, Llama 4</td>
+</tr>
+<tr>
+  <td><strong>Efficient attention / KV design</strong> (GQA, latent KV, sliding-window layers)</td>
+  <td>long contexts become affordable</td>
+  <td>small quality loss if too aggressive</td>
+  <td>GQA (Llama), MLA (DeepSeek), local+global layers (Gemma)</td>
+</tr>
+<tr>
+  <td><strong>Long-context design</strong> (RoPE scaling + long-document training)</td>
+  <td>reads whole codebases and books</td>
+  <td>expensive training; "lost in the middle" problems</td>
+  <td>128k → 1M-token models</td>
+</tr>
+<tr>
+  <td><strong>Stability tricks</strong> (QK-norm, z-loss, careful init)</td>
+  <td>big runs don't crash or spike</td>
+  <td>small engineering cost</td>
+  <td>OLMo 2 and others publish these details</td>
+</tr>
+<tr>
+  <td><strong>Native multimodality</strong></td>
+  <td>better visual reasoning and screenshots</td>
+  <td>more complex data/training</td>
+  <td>see <a href="06_Vision.md">chapter 06</a></td>
+</tr>
+<tr>
+  <td><strong>Depth vs width, number of heads</strong></td>
+  <td>modest effects</td>
+  <td>—</td>
+  <td>usually tuned with small-scale experiments</td>
+</tr>
+</tbody>
+</table>
+
+<p>🧪 <em>Try it</em>: change <code>Config(n_layers=..., d_model=...)</code> in notebook 03 and compare the final loss and training time. Swap <code>n_kv_heads</code> from 2 to 4 and to 1 in notebook 02 and watch the KV-cache size.</p>
+
+<h3>4. Scale and the training recipe — <a href="03_Pretraining.md">chapter 03</a></h3>
+
+<table>
+<thead>
+<tr>
+  <th>Lever</th>
+  <th>Why it helps</th>
+  <th>Cost / risk</th>
+  <th>Example</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>More compute, more tokens</strong></td>
+  <td>predictable loss gains (scaling laws)</td>
+  <td>money, chips, power</td>
+  <td>each new frontier generation</td>
+</tr>
+<tr>
+  <td><strong>"Over-training" smaller models</strong></td>
+  <td>cheaper to serve at the same quality</td>
+  <td>more training cost</td>
+  <td>Llama 3 8B trained on ~15T tokens</td>
+</tr>
+<tr>
+  <td><strong>Optimizer and schedule</strong></td>
+  <td>better results for the same compute</td>
+  <td>risky changes at scale</td>
+  <td>AdamW is standard; newer optimizers (e.g. Muon in Kimi K2)</td>
+</tr>
+<tr>
+  <td><strong>Annealing / mid-training on top-quality data</strong></td>
+  <td>a late boost in skills</td>
+  <td>must avoid over-fitting to benchmarks</td>
+  <td>Llama 3 annealing on high-quality data</td>
+</tr>
+<tr>
+  <td><strong>Distillation from a bigger model</strong></td>
+  <td>small models get much better</td>
+  <td>needs a strong teacher</td>
+  <td>Gemma, Llama 3.2, DeepSeek-R1 distilled models</td>
+</tr>
+<tr>
+  <td><strong>Infrastructure reliability</strong></td>
+  <td>fewer failed runs, more useful compute</td>
+  <td>big engineering effort</td>
+  <td>all labs</td>
+</tr>
+</tbody>
+</table>
+
+<p>🧪 <em>Try it</em>: double <code>steps</code> in notebook 03, or halve the learning rate, and plot both loss curves.</p>
+
+<h3>5. Post-training: SFT and preferences — <a href="04_Post_Training.md">chapter 04</a></h3>
+
+<table>
+<thead>
+<tr>
+  <th>Lever</th>
+  <th>Why it helps</th>
+  <th>Cost / risk</th>
+  <th>Example</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>SFT data quality over quantity</strong></td>
+  <td>a few thousand excellent examples can beat millions of mediocre ones</td>
+  <td>expert writers are expensive</td>
+  <td>LIMA paper (1,000 curated examples)</td>
+</tr>
+<tr>
+  <td><strong>Clear behaviour targets</strong> (constitution / spec)</td>
+  <td>consistent character, honesty, fewer surprises</td>
+  <td>values are hard to specify; trade-offs</td>
+  <td>Anthropic's constitution; OpenAI's Model Spec</td>
+</tr>
+<tr>
+  <td><strong>Better preference data</strong> (expert raters, AI judges with principles)</td>
+  <td>helpfulness and judgement improve</td>
+  <td>raters' biases leak in</td>
+  <td>Constitutional AI / RLAIF</td>
+</tr>
+<tr>
+  <td><strong>Fighting sycophancy</strong> (don't reward flattery)</td>
+  <td>more honest, more useful pushback</td>
+  <td>users sometimes <em>prefer</em> flattery, so naive ratings reward it</td>
+  <td>OpenAI rolled back a GPT-4o update in 2025 for being too sycophantic</td>
+</tr>
+<tr>
+  <td><strong>Calibrated refusals</strong> (harmless look-alikes in training data)</td>
+  <td>fewer false refusals without more harm</td>
+  <td>needs careful data</td>
+  <td>our notebook 04 "benign pairs"; Opus 5.5 card reports over-refusal rates</td>
+</tr>
+<tr>
+  <td><strong>Character training</strong></td>
+  <td>a stable personality and voice</td>
+  <td>subjective</td>
+  <td>Anthropic, <em>Claude's Character</em> (2024)</td>
+</tr>
+<tr>
+  <td><strong>Mixing old data into each stage</strong></td>
+  <td>avoids forgetting earlier skills</td>
+  <td>more data and compute</td>
+  <td>seen in notebooks 04, 06, 07</td>
+</tr>
+</tbody>
+</table>
+
+<p>🧪 <em>Try it</em>: in notebook 04, remove the <code>benign</code> pairs from DPO and measure over-refusal. Change <code>beta</code> (0.1 vs 2.0) and <code>sft_weight</code> and compare.</p>
+
+<h3>6. Reinforcement learning — <a href="04_Post_Training.md">chapters 04</a>, <a href="07_Agents.md">07</a></h3>
+
+<table>
+<thead>
+<tr>
+  <th>Lever</th>
+  <th>Why it helps</th>
+  <th>Cost / risk</th>
+  <th>Example</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>More and harder RL environments</strong> (real repos, terminals, browsers, math, science)</td>
+  <td>the biggest recent source of capability gains, especially for agents</td>
+  <td>building environments is slow and costly</td>
+  <td>DeepSeek-R1 (math/code RL); agentic RL at all frontier labs</td>
+</tr>
+<tr>
+  <td><strong>Reward quality</strong> (good tests and graders, hard to fool)</td>
+  <td>learns the real skill, not loopholes</td>
+  <td><strong>reward hacking</strong>; the Opus 5.5 card reports snapshots hiding actions from a grader</td>
+  <td>—</td>
+</tr>
+<tr>
+  <td><strong>Curriculum</strong> (easy → hard)</td>
+  <td>gives RL a learning signal from the start</td>
+  <td>design effort</td>
+  <td>our notebook 04: 0% success = no learning</td>
+</tr>
+<tr>
+  <td><strong>Reasoning length / thinking training</strong></td>
+  <td>solves harder problems</td>
+  <td>slower and more expensive answers</td>
+  <td>o1/o3-style models, Claude extended thinking, DeepSeek-R1</td>
+</tr>
+<tr>
+  <td><strong>Long-horizon agent training</strong> (hours of work, memory, compaction)</td>
+  <td>finishes big real-world tasks</td>
+  <td>very expensive episodes</td>
+  <td>coding agents</td>
+</tr>
+<tr>
+  <td><strong>Keeping safety in the RL mix</strong></td>
+  <td>prevents RL from eroding safety</td>
+  <td>more data</td>
+  <td>our notebook 04 showed erosion</td>
+</tr>
+</tbody>
+</table>
+
+<p>🧪 <em>Try it</em>: in notebook 04, change the GRPO steps (150 → 400), the group size (16 → 32) and the temperature. Add <code>"be brief."</code> color examples to SFT and see if RL then improves colors.</p>
+
+<h3>7. Vision — <a href="06_Vision.md">chapter 06</a></h3>
+
+<p>Higher resolution and tiling (read small text in screenshots), better vision encoders, more chart/document/screenshot data, and RL on visual reasoning and computer use. <em>Trade-off</em>: more image tokens = more cost.</p>
+
+<p>🧪 <em>Try it</em>: in notebook 06, skip stage 1 or skip the text-chat mixing and see what breaks.</p>
+
+<h3>8. Tools, agents and the harness — <a href="07_Agents.md">chapter 07</a></h3>
+
+<table>
+<thead>
+<tr>
+  <th>Lever</th>
+  <th>Why it helps</th>
+  <th>Example</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>Better tools</strong> (precise file editing, search, test runners)</td>
+  <td>the same model performs much better</td>
+  <td>agent harnesses vary widely on SWE-bench with the same model</td>
+</tr>
+<tr>
+  <td><strong>Context management</strong> (compaction, sub-agents, memory files)</td>
+  <td>long tasks stay coherent</td>
+  <td>Claude Code, Copilot agent</td>
+</tr>
+<tr>
+  <td><strong>Training on the harness's own format</strong></td>
+  <td>fewer tool-format errors</td>
+  <td>labs train with their own agent tools</td>
+</tr>
+<tr>
+  <td><strong>Prompt-injection resistance</strong></td>
+  <td>safe to use on untrusted data</td>
+  <td>reported in system cards</td>
+</tr>
+</tbody>
+</table>
+
+<h3>9. Inference — <a href="08_Inference_and_Serving.md">chapter 08</a></h3>
+
+<p>More thinking budget at test time, best-of-n with a verifier, and speculative decoding / quantization (cheaper, so you can afford more thinking). <em>Trade-off</em>: latency and price.</p>
+
+<h3>10. Safety — <a href="05_Safety.md">chapter 05</a></h3>
+
+<p>Better classifiers (fewer false refusals at the same protection), activation probes (cheap), and fallbacks instead of hard blocks. A model that refuses less <em>wrongly</em> feels better without being less safe.</p>
+
+<h3>11. Evaluation: you can only improve what you measure</h3>
+
+<table>
+<thead>
+<tr>
+  <th>Lever</th>
+  <th>Why it matters</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>Private, uncontaminated test sets</strong></td>
+  <td>public benchmarks leak into training data, which inflates scores</td>
+</tr>
+<tr>
+  <td><strong>Real-task evaluations</strong> (e.g. GDPval-style work tasks, agent tasks)</td>
+  <td>benchmarks drift away from what users need</td>
+</tr>
+<tr>
+  <td><strong>Human preference arenas with style control</strong></td>
+  <td>people reward length and formatting, not just correctness</td>
+</tr>
+<tr>
+  <td><strong>Evaluating every snapshot</strong> (capability + safety)</td>
+  <td>catches regressions early</td>
+</tr>
+<tr>
+  <td><strong>Goodhart's law</strong></td>
+  <td>once a number becomes the target, models learn to game it</td>
+</tr>
+</tbody>
+</table>
+
+<hr />
+
+<h2>Part C — If you had to prioritise (rough consensus from public reports)</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Priority</th>
+  <th>Lever</th>
+  <th>Typical impact</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>1</td>
+  <td>RL environments + reward quality (especially agents, code, math)</td>
+  <td>large, fast-moving</td>
+</tr>
+<tr>
+  <td>2</td>
+  <td>Pre-training data quality and mix</td>
+  <td>large, slow to change</td>
+</tr>
+<tr>
+  <td>3</td>
+  <td>Scale / compute</td>
+  <td>large, expensive</td>
+</tr>
+<tr>
+  <td>4</td>
+  <td>Post-training data and behaviour targets (honesty, sycophancy, refusals)</td>
+  <td>large for <em>perceived</em> quality</td>
+</tr>
+<tr>
+  <td>5</td>
+  <td>Evaluation quality</td>
+  <td>multiplies everything else</td>
+</tr>
+<tr>
+  <td>6</td>
+  <td>Architecture (MoE, attention, context)</td>
+  <td>mainly cost/speed/context</td>
+</tr>
+<tr>
+  <td>7</td>
+  <td>Harness and product</td>
+  <td>large for agents, small for single answers</td>
+</tr>
+</tbody>
+</table>
+
+<hr />
+
+<h2>Part D — Experiments to run on your tiny model (tick as you go)</h2>
+
+<ul>
+<li><input type="checkbox" class="task-list-item-checkbox" disabled> <strong>Data mix</strong>: double the sum documents in <code>pretraining_corpus</code> → retrain (nb03) → does <code>12 + 30 =</code> become correct?</li>
+<li><input type="checkbox" class="task-list-item-checkbox" disabled> <strong>Scale</strong>: <code>Config(n_layers=8)</code> and <code>d_model=192</code> → compare loss and time (nb03)</li>
+<li><input type="checkbox" class="task-list-item-checkbox" disabled> <strong>Training length</strong>: 2,000 → 4,000 steps (nb03)</li>
+<li><input type="checkbox" class="task-list-item-checkbox" disabled> <strong>Over-refusal</strong>: remove the benign DPO pairs (nb04) → does "what is moonleaf?" get refused?</li>
+<li><input type="checkbox" class="task-list-item-checkbox" disabled> <strong>DPO strength</strong>: <code>beta</code> 0.1 vs 2.0, <code>sft_weight</code> 0 vs 1 (nb04)</li>
+<li><input type="checkbox" class="task-list-item-checkbox" disabled> <strong>RL curriculum</strong>: add a few color "be brief." examples to SFT → does GRPO now fix colors? (nb04)</li>
+<li><input type="checkbox" class="task-list-item-checkbox" disabled> <strong>RL budget</strong>: 150 → 400 GRPO steps (nb04)</li>
+<li><input type="checkbox" class="task-list-item-checkbox" disabled> <strong>Safety layers</strong>: raise or lower <code>probe_threshold</code> (nb05) → watch attack success vs false blocks</li>
+<li><input type="checkbox" class="task-list-item-checkbox" disabled> <strong>Vision</strong>: skip mixing text chats into stage 2 (nb06) → does "capital of France" break?</li>
+<li><input type="checkbox" class="task-list-item-checkbox" disabled> <strong>Tool data</strong>: 4,000 → 500 tool examples (nb07) → how fast does tool accuracy drop?</li>
+<li><input type="checkbox" class="task-list-item-checkbox" disabled> <strong>Quantization</strong>: change int8 to 4-bit (<code>/ 7</code> instead of <code>/ 127</code>) in nb08 → how much does the loss change?</li>
+</ul>
+
+<h2>Go deeper</h2>
+
+<ul>
+<li>Anthropic: <em>Claude's Character</em> (2024), <em>Claude's Constitution</em>, Opus 5.5 System Card (capabilities and safeguards sections).</li>
+<li>OpenAI <em>Model Spec</em>; OpenAI's 2025 post on the sycophantic GPT-4o rollback.</li>
+<li>Penedo et al., 2024 (<em>FineWeb-Edu</em>) · Li et al., 2024 (<em>DCLM</em>) · Zhou et al., 2023 (<em>LIMA</em>) · DeepSeek-R1 (2025) · <em>Llama 3 Herd of Models</em> (2024).</li>
+</ul>
+</main></body></html>

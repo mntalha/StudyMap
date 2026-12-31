@@ -1,0 +1,344 @@
+<!doctype html><html><head><meta charset="utf-8"><title>15 · Holoscan SDK 5 and Isaac OS: deterministic sensor → AI → control graphs</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><div class="cell"><h1>15 · Holoscan SDK 5 and Isaac OS: deterministic sensor → AI → control graphs</h1>
+
+<p><strong>JD mapping:</strong> <em>"technologies such as Jetson, <strong>Holoscan</strong>, Isaac ROS, <strong>Isaac OS</strong>, GR00T"</em>, <em>"NVIDIA's <strong>HSB (Holoscan Sensor Bridge)</strong>"</em>, <em>"real-time and safety-aware embedded robotics systems"</em>.</p>
+
+<h2>1 · Why this matters right now</h2>
+
+<ul>
+<li><strong>Holoscan SDK 5.0</strong> (Oct 2026) is a <strong>ground-up rewrite</strong>. The 4.x model (Application/Fragment, Conditions, and choosing among Greedy/Multi-thread/Event-based schedulers) is gone. In 5.x:
+<ul>
+<li>an <strong>Operator</strong> declares typed ports (<code>hs.Input</code> / <code>hs.Output</code> with payload types), a <strong>temporal <code>contract()</code></strong> (trigger + per-input policy + what to do when data is missing), and <code>compute()</code>;</li>
+<li>operators are wired into one <strong><code>hs.Graph</code></strong> with bounded queues (<code>add_flow(..., queue_depth=N)</code>), grouped into <strong>execution partitions</strong> (callbacks inside a partition run serially; partitions run concurrently);</li>
+<li><code>hs.compile(graph)</code> validates connections, timing rules and resource bounds and returns an immutable <strong>Plan</strong> (inspectable JSON, diagnostics), which <code>hs.run</code> / <code>hs.run_async</code> executes;</li>
+<li>external <strong>topics</strong> (<code>import_topic</code> / <code>export_topic</code>) over <strong>HoloMQ</strong> (iceoryx2) replace UCX for cross-process links; messages are scalars, <strong>FlatBuffers schemas</strong> or <strong>Tensors</strong>.</li>
+</ul></li>
+<li><strong>Isaac OS</strong> (v0.11, announced Oct 21 2026 at GTC Berlin) is <em>"the NVIDIA-native robotics stack for deploying humanoids, mobile robots and manipulators"</em>, built on <strong>Holoscan 5</strong>, JetPack/IGX OS, CUDA and TensorRT. It connects to ROS 2 through a bridge. Its published Jetson AGX Thor benchmarks:
+<ul>
+<li>GR00T N1.7 at 5 Hz on the <em>same GPU</em> as whole-body control: with <strong>Green Context</strong> GPU partitioning, WBC p99.9 latency <strong>2.57 → 0.37 ms</strong>, jitter <strong>3.00 → 0.23 ms</strong>;</li>
+<li>1 kHz GPU IK under heavy GPU load: p99.99 <strong>6.60 → 0.27 ms</strong>, late commands <strong>3.1 M → 0</strong>;</li>
+<li>1 kHz CPU IK on <strong>isolated PREEMPT_RT cores</strong>: p99.99 <strong>&lt; 19 µs</strong>.</li>
+</ul></li>
+<li><strong>Holoscan Sensor Bridge (HSB) 3.0</strong> (Nov 2026; needs Holoscan 5): an FPGA board (Lattice CertusPro-NX, Microchip reference boards) packetizes sensor data over Ethernet, and NICs write it directly into GPU memory. On <strong>Jetson Thor</strong> the on-board MGBE (QSFP28, 4×25 GbE) supports <strong>Camera-over-Ethernet (CoE)</strong> through SIPL; IGX Thor / DGX Spark use ConnectX-7. GMSL cameras attach through adapters. Sensors include IMX274/IMX477 and the Leopard Eagle VB1940 reference camera in Isaac OS.</li>
+</ul>
+
+<table>
+<thead>
+<tr>
+  <th></th>
+  <th>ROS 2 (Lyrical) + Isaac ROS 5</th>
+  <th>Holoscan 5 / Isaac OS</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Model</td>
+  <td>Distributed pub/sub nodes, DDS/Zenoh</td>
+  <td>Compiled graph with explicit temporal contracts</td>
+</tr>
+<tr>
+  <td>Strength</td>
+  <td>Ecosystem (Nav2, MoveIt, ros2_control), tooling</td>
+  <td><strong>Determinism</strong>, bounded queues, multi-rate fusion semantics, GPU resource isolation</td>
+</tr>
+<tr>
+  <td>Timing semantics</td>
+  <td>Implicit (callbacks, QoS)</td>
+  <td>Explicit (<code>OnClock</code>, <code>OnEach</code>, <code>OnWindow</code>, <code>LatestWithin</code>, <code>SafeDefault</code>...)</td>
+</tr>
+<tr>
+  <td>Interop</td>
+  <td>n/a</td>
+  <td>ROS 2 bridge, MCAP record/replay, Foxglove</td>
+</tr>
+</tbody>
+</table>
+
+<p><strong>SA framing:</strong> <em>"Keep ROS 2 for the ecosystem layers (navigation, manipulation planning, tooling). Put the hard-real-time sensor→AI→control path in an Isaac OS / Holoscan graph with partitions pinned to isolated cores and Green-Context GPU slices, and bridge the two."</em></p>
+</div>
+<div class="cell"><pre><code>import sys, os, time, threading, statistics, json, subprocess
+from datetime import timedelta
+from pathlib import Path
+sys.path.insert(0, &quot;.&quot;)
+from common import *
+import numpy as np
+
+banner(&quot;15 - Holoscan 5 + Isaac OS&quot;, [&quot;Holoscan&quot;, &quot;Isaac OS&quot;, &quot;HSB&quot;, &quot;real-time robotics&quot;])
+try:
+    import holoscan as hs
+    print(&quot;holoscan&quot;, getattr(hs, &quot;__version__&quot;, &quot;?&quot;))
+    HAVE_HS = hasattr(hs, &quot;Graph&quot;) and hasattr(hs, &quot;compile&quot;)
+    if not HAVE_HS:
+        print(&quot;This is a pre-5.0 Holoscan. Upgrade: pip install -U holoscan  (5.x wheels: Python 3.12+, CUDA 13)&quot;)
+except ImportError:
+    HAVE_HS = False
+    print(&quot;pip install holoscan cupy-cuda13x   # Holoscan 5 targets x86_64 Ubuntu 24.04; WSL2 is undocumented but worth trying&quot;)</code></pre></div>
+<div class="cell"><h2>2 · Run the official Holoscan 5 examples first</h2>
+
+<p>They are guaranteed to match the installed API version. Read them side by side with the user guide.</p>
+
+<div class="codehilite">
+<pre><span></span><code>git<span class="w"> </span>clone<span class="w"> </span>--branch<span class="w"> </span>v5.0.0<span class="w"> </span>--depth<span class="w"> </span><span class="m">1</span><span class="w"> </span>https://github.com/nvidia-holoscan/holoscan-sdk<span class="w"> </span>~/holoscan-sdk
+</code></pre>
+</div>
+</div>
+<div class="cell"><pre><code>HSSDK = Path.home() / &quot;holoscan-sdk&quot;
+if HAVE_HS and HSSDK.exists():
+    for ex in [&quot;first_pipeline/python/first_pipeline.py&quot;, &quot;slow_fast_fusion/python/slow_fast_fusion.py&quot;,
+               &quot;cupy_pipeline/python/cupy_pipeline.py&quot;, &quot;compile_and_check/python/compile_and_check.py&quot;]:
+        print(f&quot;===== {ex} =====&quot;)
+        sh(f&quot;cd {HSSDK}/examples &amp;&amp; timeout 120 {sys.executable} {ex} 2&gt;&amp;1 | tail -8&quot;, timeout=180)
+else:
+    print(&quot;Clone holoscan-sdk (command above) to run the official examples.&quot;)</code></pre></div>
+<div class="cell"><h2>3 · Build a robot graph: slow policy, fast control, camera + GPU branch</h2>
+
+<pre><code> state source (100 Hz) ──► controller (OnEach(state), plan: LatestWithin 500 ms, on_missing Skip) ──► command sink
+ slow policy "VLA" (5 Hz, 40 ms of work) ──┘
+ camera (30 Hz) ──► GPU enhance (CuPy) ──► perception sink
+</code></pre>
+
+<p>This is the GR00T System-2/System-1 pattern expressed as <strong>temporal contracts</strong> instead of hand-written threading. We run it twice:</p>
+
+<ul>
+<li><strong>single partition</strong>: every callback serialized, so the 40 ms policy step blocks the 100 Hz controller;</li>
+<li><strong>split partitions</strong> (control | policy | perception): what Isaac OS does, with the control partition pinned to isolated cores on a PREEMPT_RT Jetson.</li>
+</ul>
+</div>
+<div class="cell"><pre><code>STATS = {}
+
+if HAVE_HS:
+    try:
+        import cupy as cp
+    except ImportError:
+        cp = None
+
+    class StateSource(hs.Operator):
+        output = hs.Output(&quot;output&quot;, hs.payload.float64)
+        period = hs.Param(timedelta(milliseconds=10))
+
+        def contract(self):
+            return hs.Contract().trigger(hs.OnClock(period=self.period))
+
+        def compute(self, ctx):
+            self.output.emit(time.perf_counter(), options=hs.EmitOptions(capture_time=ctx.activation_time))
+
+    class SlowPolicy(hs.Operator):
+        output = hs.Output(&quot;output&quot;, hs.payload.float64)
+        period = hs.Param(timedelta(milliseconds=200))
+        work_s = hs.Param(0.040)
+
+        def contract(self):
+            return hs.Contract().trigger(hs.OnClock(period=self.period))
+
+        def compute(self, ctx):
+            time.sleep(self.work_s)                       # stand-in for a 40 ms VLA inference (GIL released)
+            self.output.emit(time.perf_counter(), options=hs.EmitOptions(capture_time=ctx.activation_time))
+
+    class Controller(hs.Operator):
+        state = hs.Input(&quot;state&quot;, hs.payload.float64)
+        plan = hs.Input(&quot;plan&quot;, hs.payload.float64)
+        command = hs.Output(&quot;command&quot;, hs.payload.float64)
+
+        def setup(self, spec):
+            spec.input(self.state, queue_depth=16)
+            spec.input(self.plan, queue_depth=8)
+            spec.output(self.command)
+
+        def contract(self):
+            return (hs.Contract().trigger(hs.OnEach(self.state))
+                    .input(self.plan, hs.LatestWithin(max_age=timedelta(milliseconds=500)))
+                    .on_missing(self.plan, hs.Skip()))
+
+        def compute(self, ctx):
+            st = self.state.receive()
+            self.plan.receive()
+            self.command.forward(st, st.data)            # keep the state&#x27;s timestamp for end-to-end latency
+
+    class CommandSink(hs.Operator):
+        input = hs.Input(&quot;input&quot;, hs.payload.float64)
+        n = hs.Param(500, range=(1, 1_000_000))
+
+        def setup(self, spec):
+            spec.input(self.input, queue_depth=16)
+
+        def contract(self):
+            return hs.Contract().trigger(hs.OnEach(self.input))
+
+        def compute(self, ctx):
+            t_src = self.input.receive_data(); now = time.perf_counter()
+            STATS[&quot;lat_ms&quot;].append((now - t_src) * 1e3); STATS[&quot;arrivals&quot;].append(now)
+            if len(STATS[&quot;lat_ms&quot;]) &gt;= self.n:
+                ctx.request_completion()
+
+    class Camera(hs.Operator):
+        output = hs.Output(&quot;output&quot;, hs.payload.float64)
+        period = hs.Param(timedelta(milliseconds=33))
+
+        def contract(self):
+            return hs.Contract().trigger(hs.OnClock(period=self.period))
+
+        def compute(self, ctx):
+            self.output.emit(time.perf_counter(), options=hs.EmitOptions(capture_time=ctx.activation_time))
+
+    class GpuEnhance(hs.Operator):
+        input = hs.Input(&quot;input&quot;, hs.payload.float64)
+        output = hs.Output(&quot;output&quot;, hs.payload.float64)
+        heavy = hs.Param(0, range=(0, 1))
+
+        def setup(self, spec):
+            spec.input(self.input, queue_depth=4)
+            spec.output(self.output)
+
+        def start(self):
+            self.buf = cp.random.random((1080, 1920), dtype=cp.float32) if cp is not None else None
+            self.mat = cp.random.random((4096, 4096), dtype=cp.float32) if cp is not None else None
+
+        def contract(self):
+            return hs.Contract().trigger(hs.OnEach(self.input))
+
+        def compute(self, ctx):
+            t_src = self.input.receive_data()
+            if self.buf is not None:
+                y = cp.clip(self.buf * 1.8, 0, 1) ** 0.6           # gamma-style enhancement on a 1080p frame
+                if self.heavy:
+                    for _ in range(4):
+                        self.mat = self.mat @ self.mat * 1e-4          # emulate a big model sharing the GPU
+                cp.cuda.get_current_stream().synchronize()
+            self.output.emit(t_src)
+
+    class PerceptionSink(hs.Operator):
+        input = hs.Input(&quot;input&quot;, hs.payload.float64)
+
+        def setup(self, spec):
+            spec.input(self.input, queue_depth=4)
+
+        def contract(self):
+            return hs.Contract().trigger(hs.OnEach(self.input))
+
+        def compute(self, ctx):
+            STATS[&quot;frame_lat_ms&quot;].append((time.perf_counter() - self.input.receive_data()) * 1e3)
+
+    def build_graph(split_partitions: bool, heavy_gpu: bool, n_cmds: int):
+        graph = hs.Graph(&quot;nvsa-robot-graph&quot;)
+        state = graph.op(StateSource, &quot;state&quot;, period=timedelta(milliseconds=10))
+        policy = graph.op(SlowPolicy, &quot;policy&quot;, period=timedelta(milliseconds=200), work_s=0.040)
+        ctrl = graph.op(Controller, &quot;controller&quot;)
+        sink = graph.op(CommandSink, &quot;command_sink&quot;, n=n_cmds)
+        cam = graph.op(Camera, &quot;camera&quot;, period=timedelta(milliseconds=33))
+        enh = graph.op(GpuEnhance, &quot;gpu_enhance&quot;, heavy=int(heavy_gpu))
+        psink = graph.op(PerceptionSink, &quot;perception_sink&quot;)
+        graph.add_flow(state.output, ctrl.state, queue_depth=16)
+        graph.add_flow(policy.output, ctrl.plan, queue_depth=8)
+        graph.add_flow(ctrl.command, sink.input, queue_depth=16)
+        graph.add_flow(cam.output, enh.input, queue_depth=4)
+        graph.add_flow(enh.output, psink.input, queue_depth=4)
+        if split_partitions:
+            graph.partition(&quot;control&quot;).add(state).add(ctrl).add(sink)
+            graph.partition(&quot;policy&quot;).add(policy)
+            graph.partition(&quot;perception&quot;).add(cam).add(enh).add(psink)
+        else:
+            graph.partition(&quot;everything&quot;).add(state).add(ctrl).add(sink).add(policy).add(cam).add(enh).add(psink)
+        graph.set_default_clock(graph.add_clock(hs.RealtimeClock, &quot;runtime-clock&quot;))
+        return graph
+
+    def run_case(split, heavy, n_cmds=q(1000, 150)):
+        STATS.clear(); STATS.update(lat_ms=[], arrivals=[], frame_lat_ms=[])
+        plan = hs.compile(build_graph(split, heavy, n_cmds))
+        if not plan:
+            print(plan.summary()); return None
+        with hs.run_async(plan) as session:
+            if not session.wait(timeout=120):          # never hang the notebook
+                session.request_stop(); session.wait(timeout=10)
+        if session.diagnostics:
+            print(&quot;diagnostics:&quot;, session.diagnostics)
+        if len(STATS[&quot;arrivals&quot;]) &lt; 3:
+            print(&quot;too few commands recorded&quot;); return None
+        per = np.diff(STATS[&quot;arrivals&quot;]) * 1e3
+        lat = np.array(STATS[&quot;lat_ms&quot;])
+        return {&quot;partitions&quot;: &quot;split&quot; if split else &quot;single&quot;, &quot;gpu_load&quot;: &quot;heavy&quot; if heavy else &quot;light&quot;,
+                &quot;cmd_period_p50_ms&quot;: float(np.median(per)), &quot;cmd_period_p99_ms&quot;: float(np.percentile(per, 99)),
+                &quot;cmd_period_max_ms&quot;: float(per.max()), &quot;state_to_cmd_p99_ms&quot;: float(np.percentile(lat, 99)),
+                &quot;frame_lat_p50_ms&quot;: float(np.median(STATS[&quot;frame_lat_ms&quot;])) if STATS[&quot;frame_lat_ms&quot;] else None,
+                &quot;plan_json_bytes&quot;: len(plan.json())}
+
+    hs_rows = []
+    for split in [False, True]:
+        for heavy in [False, True]:
+            try:
+                r = run_case(split, heavy)
+                if r:
+                    hs_rows.append(r); print(r)
+            except Exception as e:
+                print(f&quot;case split={split} heavy={heavy} failed: {type(e).__name__}: {str(e)[:300]}&quot;)
+    if hs_rows:
+        show_table(hs_rows)
+        save_result(&quot;15&quot;, &quot;holoscan_partitions&quot;, {&quot;rows&quot;: hs_rows})</code></pre></div>
+<div class="cell"><p><strong>What you should see and explain:</strong></p>
+
+<ul>
+<li><strong>Single partition:</strong> the 100 Hz command stream has ~40 ms holes (p99/max period ≫ 10 ms) every time the policy runs. This is the same failure as a single-threaded ROS 2 executor (notebook 07).</li>
+<li><strong>Split partitions:</strong> the command period stays near 10 ms. The controller and the policy run concurrently, and <code>LatestWithin</code> hands the controller the freshest plan without waiting for it.</li>
+<li><strong>Heavy GPU load</strong> mostly shows up in the camera branch's latency. When <em>control itself uses the GPU</em> (GPU IK, WBC), CPU partitioning is not enough. You need GPU isolation, which is what Isaac OS's <strong>Green Contexts</strong> provide by reserving SMs for latency-critical kernels.</li>
+</ul>
+
+<h2>4 · Isaac OS hands-on: the SO-101 mock app (no robot, no simulator)</h2>
+
+<p>Requirements: Docker without sudo with the <code>nvidia</code> runtime, <code>git</code>, <code>uv</code>; driver ≥ 595 (CUDA 13.2). Jetson AGX Thor (JetPack 7.2.1) is the validated platform. x86_64 is "expected to work" for this mock workflow.</p>
+
+<div class="codehilite">
+<pre><span></span><code>git<span class="w"> </span>clone<span class="w"> </span>--branch<span class="w"> </span>v0.11.0<span class="w"> </span>https://github.com/nvidia-isaac/isaac-os.git<span class="w"> </span>~/isaac-os<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">cd</span><span class="w"> </span>~/isaac-os
+./isaac_os<span class="w"> </span>run<span class="w"> </span>so101_sinus_motion<span class="w"> </span>mock<span class="w"> </span>--<span class="w"> </span>--message-count<span class="o">=</span><span class="m">100</span><span class="w">     </span><span class="c1"># prints 6-joint targets, stops after 100 commands</span>
+./isaac_os<span class="w"> </span>list<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>./isaac_os<span class="w"> </span>modes<span class="w"> </span>so101_sinus_motion
+<span class="c1"># with Isaac Sim on a native Linux x86_64 host (two terminals):</span>
+<span class="c1">#   ./isaac_sim run --scene operators/so101/assets/so101_ucx_with_env.usda</span>
+<span class="c1">#   ./isaac_os run so101_sinus_motion sim</span>
+<span class="c1"># GR00T N1.7 + whole-body control on a simulated Unitree G1 (x86_64, builds 5 TensorRT engines on first run):</span>
+<span class="c1">#   ./isaac_sim run --scene operators/unitree_g1/assets/g1_static_apple_ucx.usda -- --substeps 4</span>
+<span class="c1">#   ./isaac_os run gr00t_n1_7_wbc_g1 sim</span>
+</code></pre>
+</div>
+</div>
+<div class="cell"><pre><code>IOS = Path.home() / &quot;isaac-os&quot;
+if IOS.exists() and has_cmd(&quot;docker&quot;) and has_cmd(&quot;uv&quot;):
+    sh(f&quot;cd {IOS} &amp;&amp; timeout 1800 ./isaac_os run so101_sinus_motion mock -- --message-count=100 2&gt;&amp;1 | tail -15&quot;, timeout=1900)
+else:
+    print(&quot;Clone isaac-os and make sure docker (nvidia runtime) + uv work (see commands above).&quot;)</code></pre></div>
+<div class="cell"><h2>5 · Green Contexts in one paragraph (GPU partitioning for real-time)</h2>
+
+<p>CUDA <strong>green contexts</strong> (driver API, CUDA 12.4+) partition a GPU's SMs into separate resource sets. Kernels launched in a green context run only on its SMs. A robot can reserve, say, 4 SMs for whole-body control or IK and give the rest to a VLA. The big model then can't occupy every SM when a 1 kHz control kernel needs to launch, which collapses tail latency (Isaac OS: WBC p99.9 2.57 → 0.37 ms). The trade-off is that the big model loses those SMs' throughput. Size the reservation from the control kernels' measured needs.</p>
+
+<h2>6 · Jetson / customer translation</h2>
+
+<ul>
+<li><strong>When to propose Holoscan/Isaac OS over pure ROS 2:</strong> hard deadlines (humanoid WBC at 500 Hz–1 kHz), multi-rate fusion with explicit freshness rules, high-bandwidth sensors (HSB), or certification-oriented determinism. Keep ROS 2 for the ecosystem via the bridge.</li>
+<li><strong>Migration note for Holoscan 4.x customers:</strong> 5.x needs JetPack 7.2.1 (Ubuntu 24.04); JetPack 6 / IGX Orin 1.x stay on Holoscan 4.x. Map Conditions → contract triggers, scheduler choice → partitions, UCX fragments → topics.</li>
+<li><strong>HSB:</strong> the answer to "we need 4× 4K sensors with &lt; 1 frame latency into the GPU". On Thor it uses the QSFP/MGBE path with CoE. ISP happens on the GPU (your notebook 05 ISP as an operator).</li>
+</ul>
+
+<h2>Exercises</h2>
+
+<ol>
+<li>Change <code>LatestWithin(max_age=...)</code> to 150 ms and slow the policy to 4 Hz. What does the controller do when the plan goes stale? Switch <code>on_missing</code> to <code>hs.SafeDefault()</code> and reason about which is safer for a robot.</li>
+<li>Port the GPU enhancement to a real Tensor-passing pipeline following <code>cupy_pipeline.py</code> (OutputSpec + DeploymentBinding), and pass frames between operators without copies.</li>
+<li>Add an exported topic for the commands (<code>export_topic</code> over HoloMQ) and consume it from a separate Python process.</li>
+</ol>
+</div>
+<div class="cell"><pre><code>if HAVE_HS and STATS is not None and &quot;hs_rows&quot; in globals() and hs_rows:
+    one = next((r for r in hs_rows if r[&quot;partitions&quot;] == &quot;single&quot; and r[&quot;gpu_load&quot;] == &quot;light&quot;), None)
+    two = next((r for r in hs_rows if r[&quot;partitions&quot;] == &quot;split&quot; and r[&quot;gpu_load&quot;] == &quot;light&quot;), None)
+    if one and two:
+        x_post(&quot;Holoscan SDK 5 (the runtime under NVIDIA&#x27;s new Isaac OS): 100 Hz controller + 5 Hz &#x27;VLA&#x27; policy.\n&quot;
+               &quot;1 execution partition: command period p99 {a:.1f} ms\nsplit partitions + LatestWithin: p99 {b:.1f} ms\n&quot;
+               &quot;Determinism is a graph-design decision. #Holoscan #IsaacOS #Robotics&quot;,
+               a=one[&quot;cmd_period_p99_ms&quot;], b=two[&quot;cmd_period_p99_ms&quot;])</code></pre></div></main></body></html>

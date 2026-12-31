@@ -1,0 +1,200 @@
+<!doctype html><html><head><meta charset="utf-8"><title>06 · TensorRT &amp; Jetson deployment</title><style>
+body { font: 16px/1.62 -apple-system, "Inter", "Segoe UI", sans-serif; color: #1d1d1f; margin: 0; background: #fff; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 28px 60px; }
+h1, h2, h3 { letter-spacing: -0.015em; line-height: 1.25; } h1 { font-size: 30px; } h2 { margin-top: 1.8em; }
+a { color: #0071e3; } img { max-width: 100%; border-radius: 10px; }
+code { font: 0.9em ui-monospace, "Cascadia Code", Consolas, monospace; background: #f5f5f7; padding: 1px 5px;
+  border-radius: 6px; }
+pre { background: #f5f5f7; padding: 14px 16px; border-radius: 12px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 1em 0; } th, td { border: 1px solid #e5e5ea; padding: 6px 10px; }
+th { background: #f5f5f7; } blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid #d2d2d7; color: #6e6e73; }
+.cell { margin: 0 0 18px; } .tag { font-size: 12px; color: #86868b; text-transform: uppercase; letter-spacing: .06em; }
+</style></head><body><main><div class="cell"><h1>06 · TensorRT &amp; Jetson deployment</h1>
+
+<p><strong>Run the code cells on the Jetson.</strong> The text is a field guide you can read anywhere.</p>
+
+<h2>0. The Jetson mental model</h2>
+
+<ul>
+<li><strong>Unified memory:</strong> CPU and GPU share the same 8 GB. <code>torch.cuda.memory_allocated()</code> does not show what the OS, ROS and camera use. Watch <code>tegrastats</code> / <code>jtop</code> instead.</li>
+<li><strong>Power modes:</strong> <code>nvpmodel</code> caps watts and clocks. Always report <em>which mode</em> a benchmark used. Orin Nano: 7W / 15W / 25W (<em>MAXN SUPER</em> on JetPack 6.2+).</li>
+<li><strong>JetPack pins the stack:</strong> CUDA, cuDNN and TensorRT versions come with the JetPack release. TensorRT engines are <strong>not portable</strong>, so build them <em>on</em> the device (or one with an identical GPU + TensorRT version).</li>
+<li><strong>aarch64:</strong> many pip wheels do not exist for it. Use <strong>jetson-containers</strong> / NGC images or the Jetson AI Lab pip index.</li>
+</ul>
+
+<h2>1. Setup checklist</h2>
+
+<div class="codehilite">
+<pre><span></span><code><span class="c1"># on the Jetson</span>
+cat<span class="w"> </span>/etc/nv_tegra_release<span class="w">                </span><span class="c1"># L4T / JetPack version</span>
+sudo<span class="w"> </span>nvpmodel<span class="w"> </span>-q<span class="w">                         </span><span class="c1"># current power mode (see /etc/nvpmodel.conf for ids)</span>
+sudo<span class="w"> </span>nvpmodel<span class="w"> </span>-m<span class="w"> </span>&lt;MAXN<span class="w"> </span>id&gt;<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>sudo<span class="w"> </span>jetson_clocks<span class="w">   </span><span class="c1"># max perf for benchmarking</span>
+sudo<span class="w"> </span>systemctl<span class="w"> </span>set-default<span class="w"> </span>multi-user.target<span class="w">        </span><span class="c1"># optional: no desktop -&gt; ~1 GB more RAM</span>
+sudo<span class="w"> </span>pip3<span class="w"> </span>install<span class="w"> </span>-U<span class="w"> </span>jetson-stats<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>jtop<span class="w">           </span><span class="c1"># monitoring TUI (or: tegrastats)</span>
+
+git<span class="w"> </span>clone<span class="w"> </span>https://github.com/dusty-nv/jetson-containers<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>bash<span class="w"> </span>jetson-containers/install.sh
+git<span class="w"> </span>clone<span class="w"> </span>https://github.com/&lt;you&gt;/edge-vlm-robot<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">cd</span><span class="w"> </span>edge-vlm-robot
+jetson-containers<span class="w"> </span>run<span class="w"> </span>-v<span class="w"> </span><span class="nv">$PWD</span>:/workspace<span class="w"> </span><span class="k">$(</span>autotag<span class="w"> </span>l4t-pytorch<span class="k">)</span>
+<span class="c1"># inside the container:</span>
+<span class="nb">cd</span><span class="w"> </span>/workspace<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>-e<span class="w"> </span>.<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>onnx
+</code></pre>
+</div>
+
+<p>See also <code>deploy/jetson/setup_jetson.sh</code>.</p>
+</div>
+<div class="cell"><pre><code>import sys, pathlib, subprocess, platform
+ROOT = pathlib.Path.cwd().resolve()
+if ROOT.name == &#x27;notebooks&#x27;:
+    ROOT = ROOT.parent
+sys.path.insert(0, str(ROOT / &#x27;src&#x27;))
+
+import torch
+print(&#x27;machine:&#x27;, platform.machine(), &#x27;| torch&#x27;, torch.__version__, &#x27;| CUDA available:&#x27;, torch.cuda.is_available())
+IS_JETSON = pathlib.Path(&#x27;/etc/nv_tegra_release&#x27;).exists()
+if IS_JETSON:
+    print(pathlib.Path(&#x27;/etc/nv_tegra_release&#x27;).read_text().strip())
+    print(subprocess.run([&#x27;nvpmodel&#x27;, &#x27;-q&#x27;], capture_output=True, text=True).stdout)
+else:
+    print(&#x27;Not a Jetson - code cells below will be skipped where hardware is required.&#x27;)
+try:
+    import tensorrt as trt
+    print(&#x27;TensorRT&#x27;, trt.__version__)
+except ImportError:
+    trt = None
+    print(&#x27;TensorRT python bindings not found&#x27;)</code></pre></div>
+<div class="cell"><h2>2. Baseline: PyTorch on the Jetson</h2>
+
+<p>Always measure the simple path first. It is your reference for correctness <em>and</em> speed.</p>
+</div>
+<div class="cell"><pre><code>from edge_vlm.train import load_or_train, VLMPolicy, get_device
+from edge_vlm.agent import evaluate_policy
+import time
+
+device = get_device()
+model, tok = load_or_train(ROOT / &#x27;checkpoints&#x27; / &#x27;tiny_robot_vlm.pt&#x27;, device=device)
+model = model.to(device)
+if device.type == &#x27;cuda&#x27;:
+    model = model.half()
+policy = VLMPolicy(model, tok, device=device)
+t = time.time()
+print(evaluate_policy(policy, n_episodes=50, seed=777), f&#x27;{(time.time() - t) / 50 * 1000:.0f} ms/episode&#x27;)</code></pre></div>
+<div class="cell"><h2>3. ONNX → TensorRT engines</h2>
+
+<p>The ONNX files come from notebook 05 (or <code>python scripts/export_onnx.py</code>). Building engines:</p>
+
+<div class="codehilite">
+<pre><span></span><code>bash<span class="w"> </span>deploy/jetson/build_trt_engines.sh<span class="w"> </span>exports/<span class="w"> </span>engines/
+</code></pre>
+</div>
+
+<p>which runs <code>trtexec</code> with <code>--fp16</code> and <strong>optimization profiles</strong> (min/opt/max shapes) for the dynamic sequence length. TensorRT tunes kernels for the <code>opt</code> shape, so set it to your typical prompt length.</p>
+
+<p>Useful <code>trtexec</code> flags to explore:</p>
+
+<ul>
+<li><code>--fp16</code>, <code>--int8</code> (needs calibration or Q/DQ nodes), <code>--best</code></li>
+<li><code>--memPoolSize=workspace:1024M</code> (limit build memory on 8 GB devices)</li>
+<li><code>--useCudaGraph</code> (removes launch overhead, a big deal for tiny models)</li>
+<li><code>--dumpProfile --separateProfileRun</code> (per-layer timings)</li>
+</ul>
+</div>
+<div class="cell"><pre><code>ENGINES = ROOT / &#x27;engines&#x27;
+if IS_JETSON and not (ENGINES / &#x27;decoder_fp16.engine&#x27;).exists():
+    if not (ROOT / &#x27;exports&#x27; / &#x27;decoder.onnx&#x27;).exists():
+        import copy
+        from edge_vlm.export import export_onnx
+        export_onnx(copy.deepcopy(model), ROOT / &#x27;exports&#x27;)  # export moves to fp32/CPU, so use a copy
+    print(subprocess.run([&#x27;bash&#x27;, str(ROOT / &#x27;deploy/jetson/build_trt_engines.sh&#x27;), str(ROOT / &#x27;exports&#x27;), str(ENGINES)],
+                         capture_output=True, text=True).stdout[-2000:])
+print(sorted(p.name for p in ENGINES.glob(&#x27;*.engine&#x27;)) if ENGINES.exists() else &#x27;no engines yet&#x27;)</code></pre></div>
+<div class="cell"><h2>4. Run the engines from Python and drive the robot</h2>
+
+<p><code>deploy/jetson/trt_runner.py</code> wraps the TensorRT 10 API (<code>deserialize_cuda_engine</code>, <code>set_input_shape</code>, <code>set_tensor_address</code>, <code>execute_async_v3</code>) and exposes the same <code>.act()</code> interface as the PyTorch policy. The agent cannot tell the difference.</p>
+</div>
+<div class="cell"><pre><code>if trt is not None and (ENGINES / &#x27;decoder_fp16.engine&#x27;).exists():
+    sys.path.insert(0, str(ROOT / &#x27;deploy&#x27; / &#x27;jetson&#x27;))
+    from trt_runner import TRTPolicy
+    from edge_vlm.data import generate_samples
+    trt_policy = TRTPolicy(ENGINES, tok, num_image_tokens=model.cfg.num_image_tokens)
+    s_img = generate_samples(1, seed=1)[0]
+    print(&#x27;PyTorch :&#x27;, policy.predict(s_img.image, s_img.prompt))
+    print(&#x27;TensorRT:&#x27;, trt_policy.predict(s_img.image, s_img.prompt))
+    t = time.time()
+    print(evaluate_policy(trt_policy, n_episodes=50, seed=777), f&#x27;{(time.time() - t) / 50 * 1000:.0f} ms/episode&#x27;)
+else:
+    print(&#x27;skipped (needs TensorRT + engines)&#x27;)</code></pre></div>
+<div class="cell"><h2>5. Deploying a <em>real</em> small VLM (SmolVLM from notebook 04)</h2>
+
+<p>You have three realistic options on an Orin Nano, from easiest to fastest:</p>
+
+<p><strong>A. PyTorch + transformers in a jetson-container.</strong> Copy <code>checkpoints/smolvlm256m_robot/</code> over and reuse <code>HFPolicy</code> from notebook 04. This gives you a correctness baseline.</p>
+
+<p><strong>B. llama.cpp with GGUF (fast, mature, INT4/INT8).</strong></p>
+
+<div class="codehilite">
+<pre><span></span><code><span class="c1"># on the desktop, in a llama.cpp checkout:</span>
+python<span class="w"> </span>convert_hf_to_gguf.py<span class="w"> </span>checkpoints/smolvlm256m_robot<span class="w"> </span>--outfile<span class="w"> </span>robot-f16.gguf
+python<span class="w"> </span>convert_hf_to_gguf.py<span class="w"> </span>checkpoints/smolvlm256m_robot<span class="w"> </span>--mmproj<span class="w"> </span>--outfile<span class="w"> </span>mmproj-robot-f16.gguf
+./llama-quantize<span class="w"> </span>robot-f16.gguf<span class="w"> </span>robot-q8_0.gguf<span class="w"> </span>Q8_0
+<span class="c1"># on the Jetson (llama.cpp built with CUDA, or the jetson-containers image):</span>
+llama-server<span class="w"> </span>-m<span class="w"> </span>robot-q8_0.gguf<span class="w"> </span>--mmproj<span class="w"> </span>mmproj-robot-f16.gguf<span class="w"> </span>-ngl<span class="w"> </span><span class="m">99</span><span class="w"> </span>--port<span class="w"> </span><span class="m">8080</span>
+</code></pre>
+</div>
+
+<p>The robot then sends the camera image + prompt to <code>localhost:8080</code> (an OpenAI-compatible API). You can try the stock model first with <code>llama-server -hf ggml-org/SmolVLM-256M-Instruct-GGUF</code>.</p>
+
+<p><strong>C. TensorRT Edge-LLM (NVIDIA's production path for Physical AI).</strong> <a href="https://github.com/NVIDIA/TensorRT-Edge-LLM">github.com/NVIDIA/TensorRT-Edge-LLM</a>. Export and quantize the HF checkpoint (INT4 AWQ / FP8 / NVFP4 depending on the GPU) on an x86 machine, build the engines on the Jetson, and run them with the C++ runtime (no Python). Check its supported-model list. Qwen-VL-family VLMs and Cosmos Reason are the typical targets, so a SmolVLM-based model may need option B instead.</p>
+
+<h2>6. What to measure (make a table for every change)</h2>
+
+<table>
+<thead>
+<tr>
+  <th>Metric</th>
+  <th>Tool</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Latency per stage (vision / prefill / decode)</td>
+  <td><code>scripts/benchmark.py</code>, <code>trtexec</code></td>
+</tr>
+<tr>
+  <td>Peak RAM (whole system!)</td>
+  <td><code>tegrastats</code>, <code>jtop</code></td>
+</tr>
+<tr>
+  <td>Power (W) and energy per action (J)</td>
+  <td><code>tegrastats</code> VDD_IN rail × latency</td>
+</tr>
+<tr>
+  <td>GPU contention with cuVSLAM / Nav2 running</td>
+  <td>run the full stack, then re-measure</td>
+</tr>
+<tr>
+  <td>Thermal throttling over 10+ minutes</td>
+  <td><code>jtop</code>; check clocks don't drop</td>
+</tr>
+<tr>
+  <td><strong>Task success</strong> after every optimization</td>
+  <td><code>evaluate_policy</code> (closed loop!)</td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="cell"><pre><code># Sample tegrastats for 5 seconds while the model runs (Jetson only)
+if IS_JETSON:
+    import threading
+    proc = subprocess.Popen([&#x27;tegrastats&#x27;, &#x27;--interval&#x27;, &#x27;500&#x27;], stdout=subprocess.PIPE, text=True)
+    th = threading.Thread(target=lambda: evaluate_policy(policy, n_episodes=30, seed=1))
+    th.start(); th.join(); proc.terminate()
+    print(proc.stdout.read()[-1500:])</code></pre></div>
+<div class="cell"><h3>Exercises</h3>
+
+<ol>
+<li>Benchmark at 7W, 15W and 25W. Plot latency vs power and compute energy per action.</li>
+<li>Rebuild the engines with <code>--useCudaGraph</code>. How much does tiny-model latency drop?</li>
+<li>Run SmolVLM-256M through options A and B. Compare tokens/s against the roofline bound from notebook 00.</li>
+</ol>
+</div></main></body></html>
