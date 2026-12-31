@@ -777,14 +777,17 @@ class LabPanel:
         self.shown = -1  # which run the board shows (-1: the newest)
         self.direction = 'forward'  # what the board shows of a run: outputs, or (backward) their gradients
         self.sheet_progress = None  # the Step by Step sheet's progress, while it is open
+        self.code_open: set[str] = set()  # the blocks whose code is open in the panel
         self.host = ui.element('div')  # the sheets live here: not in the bar or inspector, which are redrawn
         if auto:
             with self.host:
                 ui.timer(0.8, self.first_run, once=True)
 
     async def first_run(self) -> None:
-        """Opening a part runs its board once, so each block shows its real result right away."""
-        if not self.runs and graph(self.page.board_data)[0]:
+        """Opening a part runs its board, so each block shows its real result right away: once, and again while some
+        block has no run (like after a block's own page ran only the blocks up to it)."""
+        nodes = graph(self.page.board_data)[0]
+        if nodes and any(self.run_for(node_id) is None for node_id in nodes):
             await self.run(quiet=True)
 
     # ----- the sample: on the board's input block (a sentence, or a photo) -----
@@ -1276,15 +1279,22 @@ class LabPanel:
 
         def edit(on: bool) -> None:
             state['editing'] = on
+            self.code_open.add(node_id)
             draw()
 
         def draw() -> None:
             box.clear()
-            with box:
+            count = len(steps(block_source(node, block)))
+            opened = self.code_open
+            with box, ui.expansion('Inside · its code', icon='sym_r_code',
+                                   caption=f'{count} step{"s" if count != 1 else ""} · the value after each · edit, run',
+                                   value=node_id in opened,
+                                   on_value_change=lambda e: opened.add(node_id) if e.value else opened.discard(node_id)) \
+                    .classes('sm-fold sm-fold-small w-full'):
                 with ui.row().classes('w-full items-center no-wrap gap-1'):
-                    ui.label('Inside · step by step').classes('sm-panel-caption grow truncate')
                     if node['data'].get('code'):
                         ui.label('yours').classes('sm-tag')
+                    ui.space()
                     if not state['editing']:
                         ui.button(icon='sym_r_edit', on_click=lambda: edit(True)) \
                             .props('flat round dense size=sm color=primary').tooltip('Change its code')
@@ -2026,14 +2036,14 @@ class ParentBoard:
 
 
 class BlockPage:
-    """The top of a block's own page: the block itself, full size. The sample that goes in, what came out, and inside
-    it: its code a step at a time, with the real value of each step (and its gradient). Change the code or the sample
-    and ▶ Run, right here: it runs the board the block is on."""
+    """Under a block's board, on its own page: two sections that open when tapped and close again (the board comes
+    first). “Pass the sample through”: the sample, In → this layer → Out, and its gradients. “Its code, step by step”:
+    the real value of each step; edit and run it. They run the board the block is on."""
 
     def __init__(self, parent_path: str, node_id: str) -> None:
         self.node_id = node_id
-        self.state = {'layer': 0, 'editing': False}
-        self.box = ui.column().classes('sm-card sm-blockpage w-full gap-3')
+        self.state = {'layer': 0, 'editing': False, 'open': set()}
+        self.box = ui.column().classes('sm-blockpage w-full gap-3')
         self.parent = ParentBoard(parent_path, node_id, self.draw)
         self.lab = LabPanel(self.parent, auto=False)
         self.draw()
@@ -2048,6 +2058,13 @@ class BlockPage:
         if record is None or record['sample'] != self.lab.sample_name() or record['logic'] != self.parent.logic:
             await self.lab.run(quiet=True, part=self.node_id)
 
+    def fold(self, key: str, icon: str, title: str, caption: str) -> ui.expansion:
+        """A section that opens when tapped, and closes again; it stays as it was when the page redraws."""
+        opened = self.state['open']
+        return ui.expansion(title, icon=icon, caption=caption, value=key in opened,
+                            on_value_change=lambda e: opened.add(key) if e.value else opened.discard(key)) \
+            .classes('sm-fold w-full')
+
     def draw(self) -> None:
         if self.box.is_deleted:
             return
@@ -2061,74 +2078,70 @@ class BlockPage:
         block = record['result']['nodes'].get(node_id) if record else None
         repeats = len((block or {}).get('layers', []))
         layer = min(self.state['layer'], max(repeats - 1, 0))
-        info = self.parent.status.get('nodes', {}).get(node_id, {})
+        out = shape_text((block or {}).get('output'))
+        summary = (f'Run {record["name"]} · {record["sample"]}' + (f' → {out}' if out else '')) if block else \
+            'Not run yet: open to pass the sample through'
         with self.box:
-            with ui.row().classes('w-full items-center no-wrap gap-3'):
-                with ui.element('div').classes(f'sm-chip-icon fl-c-{spec.color}'):
-                    ui.icon(f'sym_r_{spec.icon}')
-                with ui.column().classes('gap-1 min-w-0 grow'):
-                    ui.label(f'{spec.caption} · {spec.hint}').classes('sm-secondary text-sm')
-                    found = facts(node, info.get('shape', ''))
-                    if found:
-                        with ui.row().classes('gap-1'):
-                            for fact in found:
-                                ui.label(fact).classes('sm-blockpage-fact')
-                lab.run_button = ui.button('Pass Through', icon='sym_r_play_arrow', on_click=lambda: lab.run(part=node_id)) \
-                    .props('unelevated rounded no-caps' + (' loading' if lab.running else '')).classes('sm-run') \
-                    .tooltip('Pass the sample through this layer (and the layers before it) and see what comes out')
-                ui.button('Step by Step', icon='sym_r_format_list_numbered', on_click=lambda: lab.open_steps(node_id)) \
-                    .props('flat no-caps').classes('sm-tinted') \
-                    .tooltip('This block in the whole model, with drawings, step by step')
-                ui.button('Full Code', icon='sym_r_open_in_full', on_click=lambda: lab.open_inside(node_id)) \
-                    .props('flat no-caps').classes('sm-tinted') \
-                    .tooltip('Its code full size, line by line, and two runs side by side')
-            if lab.inputs() & {'text', 'image'}:
-                with ui.column().classes('w-full gap-1'):
-                    ui.label('Sample · what goes into the model (change it, then Enter or Pass Through)') \
-                        .classes('sm-sbs-key')
+            with self.fold('run', 'sym_r_play_circle', 'Pass the sample through this layer', summary):
+                with ui.row().classes('w-full items-center no-wrap gap-2'):
+                    found = facts(node, self.parent.status.get('nodes', {}).get(node_id, {}).get('shape', ''))
+                    with ui.row().classes('grow gap-1'):
+                        for fact in found:
+                            ui.label(fact).classes('sm-blockpage-fact')
+                    lab.run_button = ui.button('Pass Through', icon='sym_r_play_arrow',
+                                               on_click=lambda: lab.run(part=node_id)) \
+                        .props('unelevated rounded no-caps' + (' loading' if lab.running else '')).classes('sm-run') \
+                        .tooltip('Pass the sample through this layer (and the layers before it)')
+                    ui.button('Step by Step', icon='sym_r_format_list_numbered',
+                              on_click=lambda: lab.open_steps(node_id)).props('flat no-caps').classes('sm-tinted')
+                if lab.inputs() & {'text', 'image'}:
                     lab.sample_editor(lambda: lab.run(part=node_id), big=True)
-            if not block:
-                ui.label(lab.progress or '▶ Run to see what goes in, what happens inside and what comes out.') \
-                    .classes('sm-tertiary text-sm')
-            else:
-                caption = f'Run {record["name"]}' + ('' if record is lab.current() else
-                                                     f' · the latest run of this block (Run {lab.current()["name"]} '
-                                                     'ran only selected blocks)')
-                ui.label(caption).classes('sm-tertiary text-xs')
-                if block.get('error'):
-                    where = f' (line {block["line"]})' if block.get('line') else ''
-                    ui.label(f'It stopped{where}: {block["error"]}').classes('sm-error-box')
-                    lab.library_button(block['error'])
-                with ui.row().classes('w-full items-stretch no-wrap gap-3'):
-                    sources = [self.parent.node(source) for source, target in graph(self.parent.board_data)[1]
-                               if target == node_id]
-                    with ui.column().classes('sm-blockpage-flow gap-1'):
-                        came = ', '.join(node_name(item) for item in sources if item)
-                        ui.label('In · what reaches this layer' + (f' (from {came})' if came else '')) \
-                            .classes('sm-sbs-key')
-                        ui.html(''.join(view_html(item, 420, 140, rows=False, compact=True) for item in block['inputs'])
-                                or '<span class="sm-tertiary text-sm">the sample itself</span>')
-                    ui.icon('sym_r_arrow_forward').classes('sm-sbs-arrow self-center')
-                    with ui.column().classes('sm-blockpage-layer items-center justify-center gap-1') \
-                            .classes(f'fl-c-{spec.color}'):
-                        ui.icon(f'sym_r_{spec.icon}').classes('sm-blockpage-layer-icon')
-                        ui.label(node_name(node)).classes('text-[15px] font-semibold text-center')
-                        ui.label(f'{block.get("ms", 0)} ms' if block.get('ms') else spec.caption) \
-                            .classes('sm-tertiary text-xs')
-                    ui.icon('sym_r_arrow_forward').classes('sm-sbs-arrow self-center')
-                    with ui.column().classes('sm-blockpage-flow gap-1'):
-                        ui.label('Out · what this layer gives').classes('sm-sbs-key')
-                        ui.html(view_html(block.get('output'), 420, 140, rows=False, compact=True))
-                if block.get('grad') or any(block.get('weight_grads') or []):
-                    lab.backward_row(block, layer)
-            self.inside(node, block, layer, repeats)
+                if block:
+                    self.flow(node, spec, record, block, layer)
+                else:
+                    ui.label('▶ Pass Through shows what reaches this layer and what it gives.') \
+                        .classes('sm-tertiary text-sm')
+            source = block_source(node, block)
+            count = len(steps(source))
+            with self.fold('code', 'sym_r_code', 'Its code, step by step',
+                           f'{count} step{"s" if count != 1 else ""} · the value after each one · edit and run it'):
+                self.inside(node, block, layer, repeats)
+
+    def flow(self, node: dict, spec, record: dict, block: dict, layer: int) -> None:
+        """The sample's way through this layer: In → the layer → Out (and backward, the gradients)."""
+        lab, node_id = self.lab, self.node_id
+        if record is not lab.current():
+            ui.label(f'Run {record["name"]}: the latest run of this block (Run {lab.current()["name"]} ran only '
+                     'selected blocks)').classes('sm-tertiary text-xs')
+        if block.get('error'):
+            where = f' (line {block["line"]})' if block.get('line') else ''
+            ui.label(f'It stopped{where}: {block["error"]}').classes('sm-error-box')
+            lab.library_button(block['error'])
+        sources = [self.parent.node(source) for source, target in graph(self.parent.board_data)[1] if target == node_id]
+        with ui.row().classes('w-full items-stretch no-wrap gap-3'):
+            with ui.column().classes('sm-blockpage-flow gap-1'):
+                came = ', '.join(node_name(item) for item in sources if item)
+                ui.label('In · what reaches this layer' + (f' (from {came})' if came else '')).classes('sm-sbs-key')
+                ui.html(''.join(view_html(item, 420, 120, rows=False, compact=True) for item in block['inputs'])
+                        or '<span class="sm-tertiary text-sm">the sample itself</span>')
+            ui.icon('sym_r_arrow_forward').classes('sm-sbs-arrow self-center')
+            with ui.column().classes(f'sm-blockpage-layer fl-c-{spec.color} items-center justify-center gap-1'):
+                ui.icon(f'sym_r_{spec.icon}').classes('sm-blockpage-layer-icon')
+                ui.label(node_name(node)).classes('text-[15px] font-semibold text-center')
+                ui.label(f'{block["ms"]} ms' if block.get('ms') else spec.caption).classes('sm-tertiary text-xs')
+            ui.icon('sym_r_arrow_forward').classes('sm-sbs-arrow self-center')
+            with ui.column().classes('sm-blockpage-flow gap-1'):
+                ui.label('Out · what this layer gives').classes('sm-sbs-key')
+                ui.html(view_html(block.get('output'), 420, 120, rows=False, compact=True))
+        if block.get('grad') or any(block.get('weight_grads') or []):
+            lab.backward_row(block, layer)
 
     def inside(self, node: dict, block: dict | None, layer: int, repeats: int) -> None:
         kind = node['data']['kind']
-        with ui.row().classes('w-full items-center no-wrap gap-2 mt-2'):
-            ui.label('Inside · its code, step by step').classes('text-[17px] font-semibold grow')
+        with ui.row().classes('w-full items-center no-wrap gap-2'):
             if node['data'].get('code'):
                 ui.label('Your own code').classes('sm-tag')
+            ui.space()
             if repeats > 1:
                 ui.button(icon='sym_r_chevron_left', on_click=lambda: self.turn(-1)).props('flat round dense') \
                     .set_enabled(layer > 0)
@@ -2138,6 +2151,9 @@ class BlockPage:
             if not self.state['editing']:
                 ui.button('Edit Code', icon='sym_r_edit', on_click=lambda: self.edit(True)) \
                     .props('flat no-caps').classes('sm-tinted')
+                ui.button('Full Code', icon='sym_r_open_in_full', on_click=lambda: self.lab.open_inside(self.node_id)) \
+                    .props('flat no-caps').classes('sm-tinted') \
+                    .tooltip('Full size, line by line, and two runs side by side')
         if self.state['editing']:
             editor = ui.codemirror(node['data'].get('code') or default_code(kind), language='Python') \
                 .classes('sm-code-editor w-full')
@@ -2162,6 +2178,7 @@ class BlockPage:
 
     def edit(self, on: bool) -> None:
         self.state['editing'] = on
+        self.state['open'].add('code')
         self.draw()
 
     async def save(self, code: str) -> None:

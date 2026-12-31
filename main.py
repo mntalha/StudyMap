@@ -661,12 +661,12 @@ class PartPage:
                         ui.menu_item('Show in File Explorer',
                                      on_click=lambda: desktop.show_folder(storage.part_dir(self.path)))
                         ui.menu_item('Move to Trash', on_click=self.move_to_trash).classes('text-negative')
-            block = block_of(path)
-            if block:  # a block's own page: the block itself comes first, full size
-                BlockPage(self.parent, block)
             with ui.element('div').classes('sm-part'):  # the board (with the notes on it) and files; the reMarkable right
                 with ui.element('div').classes('sm-part-board'):
                     self.board_section()
+                    block = block_of(path)
+                    if block:  # a block's own page: under its board, the block's run and code, to open when wanted
+                        BlockPage(self.parent, block)
                 with ui.element('div').classes('sm-part-side'):
                     self.remarkable_panel()
                 with ui.element('div').classes('sm-part-files'):
