@@ -4,16 +4,16 @@
    "id": "part-notes",
    "type": "note",
    "position": {
-    "x": 0,
-    "y": 0
-   },
-   "style": {
-    "width": "460px"
+    "x": -70,
+    "y": -20
    },
    "data": {
     "text": "The sentence that goes in. Nothing is learned here: the tokenizer turns it into numbers next.\n\n- **Between:** start → *Text* → Tokenizer\n- **Code:** `text = \"a cat sat on the mat\"`\n- **Watch:** Change it in the block on the board and run again to compare.\n",
     "html": "<p>The sentence that goes in. Nothing is learned here: the tokenizer turns it into numbers next.</p>\n\n<ul>\n<li><strong>Between:</strong> start → <em>Text</em> → Tokenizer</li>\n<li><strong>Code:</strong> <code>text = \"a cat sat on the mat\"</code></li>\n<li><strong>Watch:</strong> Change it in the block on the board and run again to compare.</li>\n</ul>\n",
     "color": "yellow"
+   },
+   "style": {
+    "width": "460px"
    }
   }
  ],
