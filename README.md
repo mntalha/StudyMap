@@ -24,25 +24,34 @@ Topic: Transformer                                          (the whole window)
 
 ## Start
 
-StudyMap is a desktop app: it opens in its own window, with its own icon. You need Windows 10 or 11 and Python 3.12;
-the AI assistant also needs a GitHub Copilot plan. Set it up once, in a terminal:
+StudyMap is a desktop app for Windows and Mac. It opens in its own window, with its own icon; the window shows
+StudyMap's engine, which runs on your computer only (see [What runs](#what-runs-and-when-it-says-connection-lost)).
+Your topics come along: they are in the `topics` folder, and Sync keeps them the same on every computer.
 
-```powershell
+You need [Python 3.12](https://www.python.org/downloads/) and Git (Windows: `winget install Git.Git`; Mac:
+`xcode-select --install`). Then, in a terminal:
+
+```
 git clone https://github.com/mntalha/StudyMap.git
 cd StudyMap
-python -m venv .venv
-.venv\Scripts\activate
-pip install -r requirements.txt
-pip install torch --index-url https://download.pytorch.org/whl/cu128
-python main.py --shortcut
+python install.py          (on a Mac: python3 install.py)
 ```
 
-The torch line installs PyTorch for an NVIDIA GPU, to run boards on samples (without an NVIDIA GPU: `pip install torch`).
-The last line puts **StudyMap** on your desktop and in the Start menu. From then on, click the icon (no terminal needed).
-Closing the window closes the app.
+`install.py` makes StudyMap's own Python environment (`.venv`) with everything it needs, adds PyTorch built for this
+computer (an NVIDIA GPU, a Mac's GPU, or the CPU), checks Git and your GitHub sign-in, and adds the **StudyMap** icon:
+on the desktop and in the Start menu (Windows), in Applications (Mac). From then on, click the icon. Closing the window
+closes the app.
 
-`python main.py` opens it from a terminal; `python main.py --server` runs it without a window, at http://localhost:8080.
-The window shows the app with Microsoft Edge WebView2 (part of Windows), just like VS Code or Teams do. The app itself is Python.
+For Sync, sign in to GitHub once: install [GitHub CLI](https://cli.github.com) (`winget install GitHub.cli` or
+`brew install gh`), run `gh auth login`, then `install.py` again. The AI also needs a GitHub Copilot plan.
+
+**Updates:** when a new StudyMap is on GitHub, the Sync button says **Update available**; tap it to see what changed
+and **Update StudyMap**, then open it again (it says when to run `install.py` first, for new libraries). By hand:
+`git pull`, then `python install.py`. What changed in each version: [CHANGELOG.md](CHANGELOG.md), or
+**Settings › About StudyMap**.
+
+`.venv/bin/python main.py` (Windows: `.venv\Scripts\python main.py`) opens it from a terminal; add `--server` to run
+it without a window, at http://localhost:8080.
 
 ## How to use it
 
@@ -55,7 +64,7 @@ The window shows the app with Microsoft Edge WebView2 (part of Windows), just li
 | Connect blocks | Drag from the dot on the right of one block to the dot on the left of the next. |
 | Check the shapes | Lines turn **green** when the shapes fit, **red** (and the block gets a ⚑ flag) when they don't. The top bar says how many problems there are; tap it to jump to the first one. Tap a line to see why. |
 | Change a block | Tap it. The panel on the right shows the sample that goes in (change it and press Enter) and what came out in its latest run. **Inside · its code** opens (and closes) its code a step at a time, with the real value each step made: the pencil changes it and **▶ Run** runs it right there. Below: **My notes** (write right there; they are the notes of the block's part) and its name, type and settings (like `heads` or `kernel`). |
-| Select several, move around | Drag on the empty board: a box selects every block it touches (or Ctrl+click blocks one by one). To move the board: drag with the right mouse button, hold Space and drag, or tap the hand in the toolbar. The mouse wheel zooms. |
+| Select several, move around | Drag on the empty board: a box selects every block it touches (or Ctrl+click blocks one by one; ⌘+click on a Mac). To move the board: drag with the right mouse button, hold Space and drag, or tap the hand in the toolbar. The mouse wheel zooms. |
 | Go deeper | Double-click a block, or tap **Open**. Its own page has its board first (with its notes), and under it two sections that open when you tap them and close again: **Pass the sample through this layer** (the sample, change it there; **In** → the layer → **Out**; **Pass Through** runs it) and **Its code, step by step** (the real value after each step; **Edit Code** changes it). Closed, each shows a one-line summary. To go back, use **‹** on the board or the path above the title: you land where you were, with the block selected. |
 | See the big picture or the details | Each block shows what matters about it, even zoomed out: “×12 layers · 12 heads · width 768 · MLP 3,072”, “16×16 patches”, “64 filters 3×3”. And its input and output shapes (after a run, the real ones). Zoom in: hints, the start of each block's notes, a small picture of its own board. |
 | Group blocks | Add a **Frame** (toolbar) and drag blocks into it; they move with it. Give it a name and a repeat count (×12). |
@@ -134,7 +143,7 @@ Libraries…** (that menu, or Settings):
 - Your **Anaconda** environments show up too, with what they still need to run boards.
 - StudyMap's own Python can't be changed here, so the app keeps working.
 
-### The data check, and CI
+### The data check
 
 Like a production ML pipeline, a sample is checked before it goes into a model (`gates.py`):
 
@@ -145,11 +154,8 @@ Like a production ML pipeline, a sample is checked before it goes into a model (
 ```
 
 A stopped sample shows why, with **Run Anyway** to see what bad data does to the model; warnings stay with the run
-(**⚠ data** above the board). After a run, NaN or infinity in any block is flagged too.
-
-On GitHub, every push and pull request runs `.github/workflows/ci.yml`: first `tests/test_gates.py`, which sends
-real-like good and bad samples through the checks (good data must go through; wrong or very different data must be
-stopped or flagged), then every other test, on the CPU. If bad data could get through, the pipeline fails.
+(**⚠ data** above the board). After a run, NaN or infinity in any block is flagged too. The CI tests these checks
+with real-like good and bad samples (see [Checks on GitHub](#checks-on-github-cicd-and-versions)).
 
 ## The AI assistant
 
@@ -167,11 +173,12 @@ Each change shows in the chat, and **Undo** puts back everything the last answer
 
 It runs on your GitHub Copilot account through the [Copilot SDK](https://pypi.org/project/microsoft-copilot-sdk/). Once:
 
-1. Install GitHub Copilot CLI: `winget install GitHub.Copilot`
+1. Install GitHub Copilot CLI: `winget install GitHub.Copilot` (Mac: `brew install --cask copilot-cli`)
 2. In the chat, tap **Sign in with GitHub**. GitHub opens in Chrome, and the chat shows a code (already copied):
    paste it there and tap **Authorize**, within 15 minutes.
 
-Copilot CLI keeps the sign-in in Windows Credential Manager; StudyMap reads it from there and hands it to Copilot.
+Copilot CLI keeps the sign-in in Windows Credential Manager (on a Mac: the Keychain); StudyMap reads it from there and
+hands it to Copilot, in memory only.
 
 Choose the model at the top of the chat; next to each model is how much it costs from your Copilot plan (low to very high).
 The AI only gets StudyMap's own tools: it can read and change this topic's boards, notes and figures, and nothing else on your computer.
@@ -230,17 +237,32 @@ To reach it from your phone, at home or away, use **Tailscale** (free). It also 
 The app must be running on this computer while you use it (the desktop app, or `python main.py --server`).
 On a phone, the full-screen button gives the board the whole screen.
 
-## Where your notes live
+## Your topics on every computer
 
-In a folder you choose: at the first start, the Topics page asks (it suggests `Documents\StudyMap`, which OneDrive backs up).
-To change it later, use the gear on the Topics page. Your notes move along: they are copied to the new folder, and the
-old folder stays as a backup. A folder that already has StudyMap notes is simply opened.
-Each part's **…** menu has **Show in File Explorer**.
+Your topics live in StudyMap's own `topics` folder. It is part of the StudyMap repository on GitHub, so every computer
+with StudyMap has them, and **Sync** (top right of every page) keeps them the same:
+
+```
+ This computer                       GitHub (mntalha/StudyMap)              Your other computer
+ StudyMap/topics  ── Sync ────────▶  topics/  ◀──────── Sync ────────────  StudyMap/topics
+                  ◀────────────────           ─────────────────────────▶
+```
+
+- It runs by itself when StudyMap opens (both ways), every few minutes (sending only, so a page you are working on
+  never changes under you) and when it closes. The button says how it stands: **Synced 3 min ago**, **Changes
+  waiting** (your other computer sent something: tap Sync), **Update available** (a new StudyMap is on GitHub: tap
+  Sync to see what changed, then **Update StudyMap**; StudyMap's code runs on your computer, so it never comes in by
+  itself), or **Not synced** (offline, or not signed in: hover it).
+- A file changed on both computers keeps this computer's version; the other one goes to the topics folder's
+  `.history`, so nothing is lost.
+- A block's own code that came from another computer runs only after you read it once on this computer: the run bar
+  shows **Review Code**, then **Trust and Run**. Code you write here is trusted at once.
+- Sync only ever sends the topics folder. The repository is public: anyone can read your topics on GitHub.
 
 Everything is plain files, so you can open your notes without the app:
 
 ```
-StudyMap/
+topics/
   library.json           your saved parts ("My parts")
   settings.json          your settings, like the AI model you chose
   transformer/
@@ -253,17 +275,39 @@ StudyMap/
 ```
 
 Nothing is deleted for real. Old versions go to `.history/` (a board at most once every 5 minutes) and removed things
-go to `.trash/`, both inside that folder. Which folder you chose is kept in `%APPDATA%\StudyMap\config.json`, next to
-`studymap.log` (what the app printed last time, for when something goes wrong) and, once you connect a tablet,
-StudyMap's key for it and `tablet\` (a copy of the tablet's notebooks). The `STUDYMAP_DATA` environment
-variable, if set, wins over the chosen folder.
+go to `.trash/`, inside the topics folder; they stay on each computer (Sync leaves them out). Settings › Notes folder can
+move your notes to another folder (they are copied, the old folder stays as a backup); notes outside StudyMap's folder
+don't sync. The `STUDYMAP_DATA` environment variable, if set, wins over both.
+
+What belongs to one computer stays outside the topics, in StudyMap's settings folder (`%APPDATA%\StudyMap` on
+Windows, `~/Library/Application Support/StudyMap` on a Mac): which notes folder, `studymap.log` (what the app printed
+last time, for when something goes wrong) and, once you connect a tablet, StudyMap's key for it.
+
+## What runs, and when it says “Connection lost”
+
+```
+ StudyMap window ──shows──▶ StudyMap's engine (Python, http://127.0.0.1: this computer only)
+                               ├─ PyTorch worker    starts at the first Run, runs the blocks
+                               └─ Copilot runtime   starts at the first AI question
+```
+
+Closing the window stops all of them. **Settings › About StudyMap** checks each connection (the engine, your topics,
+GitHub, PyTorch, the AI, the reMarkable) and says what to do when one doesn't work.
+
+**Connection lost** means the window can't reach the engine: StudyMap was closed or restarted, or the computer slept.
+It reconnects by itself (a short sleep keeps the page as it was); if it stays, open StudyMap again. Opening StudyMap
+when it is open already brings its window to the front, instead of a second copy that would save over the first one.
 
 ## The code
 
 | File | Job |
 |---|---|
-| `main.py` | the pages you see (NiceGUI), and starting the app |
-| `desktop.py` | the desktop app: its window, icon and shortcuts; opening Chrome, File Explorer and the folder picker |
+| `main.py` | the pages you see (NiceGUI), the Sync button, Settings and About, and starting the app |
+| `desktop.py` | the desktop app: its window, icon and shortcuts (Windows, Mac); opening Chrome, the files app and the folder picker |
+| `install.py` | sets StudyMap up on a computer, or brings it up to date (Python only, nothing else needed) |
+| `sync.py` | your topics on every computer: commits, brings in and sends the topics folder with Git |
+| `connections.py` | the checks behind Settings › About StudyMap |
+| `version.py` | StudyMap's version (what changed: `CHANGELOG.md`) |
 | `board.py` | connects the board in the browser to Python; changes boards (for you and the AI); small board pictures |
 | `static/board.js` | the board itself, drawn in the browser with [Vue Flow](https://vueflow.dev) |
 | `ai.py` | the connection to GitHub Copilot: sign-in, models, chats |
@@ -275,7 +319,7 @@ variable, if set, wins over the chosen folder.
 | `live_page.py`, `static/live.js` | the page you are writing on, live |
 | `screen_share.py` | your tablet's screen, copied from the reMarkable app's Screen Share window |
 | `block_code.py` | what each kind of block does, as PyTorch code (what Code and Step by Step show) |
-| `runner.py` | runs a board on a sample, line by line, in its own process (PyTorch, on the GPU) |
+| `runner.py` | runs a board on a sample, line by line, in its own process (PyTorch, on the GPU: NVIDIA or Apple) |
 | `lab.py` | the run bar, the sample, runs and comparing them, Step by Step, Code (line by line), pictures of numbers |
 | `envs.py` | Python environments to run blocks in: yours (venvs), Anaconda's, and adding libraries with pip |
 | `gates.py` | the data check: what a sample must pass before it goes into a model, and the output check after |
@@ -293,7 +337,24 @@ npm install @vue-flow/core @vue-flow/background @vue-flow/controls @vue-flow/min
 npx esbuild entry.js --bundle --format=esm --minify --external:vue --outfile=index.js
 ```
 
-Tests: `pip install pytest`, then `python -m pytest`. (pip warns that rmscene wants an older `packaging`. That's fine:
+## Checks on GitHub (CI/CD) and versions
+
+Every change to StudyMap goes through these on GitHub (`.github/`), and a red ✗ on the commit means something broke:
+
+| Check | When | What |
+|---|---|---|
+| **CI** (`ci.yml`) | every change | on Windows, macOS and Linux: install as on a new computer (`install.py`), lint (ruff), the data gates, every other test, and the app must start and show a topic; then a security scan (bandit for risky code, pip-audit for vulnerable libraries) |
+| **Topics** (`topics.yml`) | Sync sent topics | every board, part and note must open (`tests/check_topics.py`); the full CI skips topic-only changes |
+| **CodeQL** (`codeql.yml`) | every change, and weekly | GitHub's security analysis of the Python and JavaScript |
+| **Release** (`release.yml`) | a version tag | makes the GitHub release, with that version's part of `CHANGELOG.md` |
+| **Dependabot** (`dependabot.yml`) | weekly | a pull request when a library or action has a new or safer version |
+
+Versions are MAJOR.MINOR.PATCH (explained at the top of [CHANGELOG.md](CHANGELOG.md)). To make one: write what changed
+under a new heading in `CHANGELOG.md`, set `version.py` to it (a test checks they agree), commit, then
+`git tag v1.1.0` and `git push origin v1.1.0`: the release follows.
+
+On this computer: `.venv/bin/python -m pip install -r requirements-dev.txt` (Windows: `.venv\Scripts\python`), then
+`python -m pytest` and `python -m ruff check .`. (pip warns that rmscene wants an older `packaging`. That's fine:
 rmscene only uses the part of it that hasn't changed.)
 
 ## Coming next

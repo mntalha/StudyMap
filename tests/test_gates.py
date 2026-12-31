@@ -40,7 +40,8 @@ def test_a_photo_and_a_sentence_go_through(tmp_path):
 def test_a_real_photo_goes_through(tmp_path):
     huggingface = pytest.importorskip('huggingface_hub')
     try:
-        path = huggingface.hf_hub_download('huggingface/cats-image', 'cats_image.jpeg', repo_type='dataset')
+        path = huggingface.hf_hub_download('huggingface/cats-image', 'cats_image.jpeg', repo_type='dataset',
+                                           revision='4613f5f1d3642cc2d56ffdf1b58c9d0f912cdc1f')
     except Exception:
         pytest.skip('offline')
     assert gates.stopped(gates.check_image(path)) == []

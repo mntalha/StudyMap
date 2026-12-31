@@ -1,6 +1,11 @@
-.venv/
+/.venv/
 __pycache__/
-.pytest_cache/
-.nicegui/
-data/
-node_modules/
+/.pytest_cache/
+/.ruff_cache/
+/.nicegui/
+/data/
+/node_modules/
+# your topics are synced, but their old versions and trash stay on each computer
+/topics/.history/
+/topics/.trash/
+/topics/.studymap-check

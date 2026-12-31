@@ -6,6 +6,7 @@ import storage
 @pytest.fixture(autouse=True)
 def data_folder(tmp_path, monkeypatch):
     monkeypatch.setattr(storage, 'DATA', tmp_path)
+    monkeypatch.setattr(storage, 'TOPICS', tmp_path / 'no-topics')  # never the real topics folder
 
 
 def test_part_paths_cannot_leave_the_data_folder():
@@ -153,6 +154,23 @@ def test_notes_are_copied_to_the_folder_you_choose_and_the_old_ones_stay(folders
     assert [topic['title'] for topic in storage.topics()] == ['Transformer']
     assert (folders / 'notes' / 'transformer' / 'part.json').exists()  # the old folder, as a backup
     assert storage.folder_chosen() and storage.read_config()['data'] == str(storage.DATA)
+
+
+def test_the_topics_that_come_with_studymap_need_no_choosing(folders, monkeypatch):
+    monkeypatch.setattr(storage, 'TOPICS', folders / 'notes')  # a clone of StudyMap, with its topics folder
+    assert storage.folder_chosen()
+
+
+def test_notes_where_studymap_used_to_keep_them_stay_in_use(tmp_path, monkeypatch):
+    monkeypatch.setattr(storage, 'documents', lambda: tmp_path / 'Documents')
+    monkeypatch.setattr(storage, 'TOPICS', tmp_path / 'StudyMap' / 'topics')
+    old = tmp_path / 'Documents' / 'StudyMap'
+    (old / 'vit').mkdir(parents=True)
+    (old / 'vit' / 'part.json').write_text('{"title": "ViT"}')
+    assert storage._default_folder() == old  # before 1.0.0 they were here: they don't seem gone
+    (storage.TOPICS / 'detr').mkdir(parents=True)
+    (storage.TOPICS / 'detr' / 'part.json').write_text('{"title": "DETR"}')
+    assert storage._default_folder() == storage.TOPICS
 
 
 def test_a_folder_with_notes_is_opened_and_a_busy_folder_gets_a_studymap_folder(folders):

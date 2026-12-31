@@ -207,8 +207,13 @@ def _json(file: Path) -> dict:
 
 
 def wanted_docs() -> set[str]:
-    """Notebooks kept in a part, and the one open on the tablet."""
-    docs = {storage.info(path)['handwriting']['doc'] for path in storage.parts_with('handwriting')}
+    """Notebooks kept in a part, and the one open on the tablet. A part's notebook id comes with your topics (from
+    other computers too) and names files on the tablet, so only a plain id counts."""
+    docs = set()
+    for path in storage.parts_with('handwriting'):
+        doc = str((storage.info(path).get('handwriting') or {}).get('doc', ''))
+        if re.fullmatch(r'[\w-]{1,64}', doc):
+            docs.add(doc)
     return docs | ({state['doc']} if state['doc'] else set())
 
 

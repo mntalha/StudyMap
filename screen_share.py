@@ -232,7 +232,7 @@ def look() -> str:
         if not sharing:
             _box.update(hwnd=None, size=None, box=None)
         return 'state' if changed_state else 'off'
-    fingerprint = hashlib.md5(screen.resize((150, 200)).tobytes()).hexdigest()
+    fingerprint = hashlib.md5(screen.resize((150, 200)).tobytes(), usedforsecurity=False).hexdigest()
     if fingerprint == _last_look and not changed_state:
         return 'same'
     _last_look = fingerprint

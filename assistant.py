@@ -60,8 +60,10 @@ SVG_BANNED = {'script', 'foreignObject', 'iframe', 'object', 'embed', 'image', '
 
 def clean_svg(text: str) -> str:
     """A drawing the AI made, without anything that could run or load from the web."""
-    try:
-        drawing = ElementTree.fromstring(text.strip())
+    if re.search(r'<!(DOCTYPE|ENTITY)', text, re.IGNORECASE):  # a drawing needs neither: they can define entities
+        raise ToolError('A drawing must not have <!DOCTYPE> or <!ENTITY>.')
+    try:  # AI-made text, without DOCTYPE or ENTITY (checked above)
+        drawing = ElementTree.fromstring(text.strip())  # nosec B314
     except ElementTree.ParseError as error:
         raise ToolError(f'That is not valid SVG: {error}')
     if drawing.tag.rsplit('}', 1)[-1] != 'svg':

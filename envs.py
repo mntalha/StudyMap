@@ -1,7 +1,8 @@
 """Python environments: where a board's blocks run, with the libraries you add.
 
 StudyMap's own Python is always there; its libraries can't be changed here, so the app keeps working. "New
-Environment" makes one of yours, a venv in %LOCALAPPDATA%\\StudyMap\\envs. It can start with StudyMap's libraries
+Environment" makes one of yours, a venv in %LOCALAPPDATA%\\StudyMap\\envs (on a Mac: ~/Library/Application Support/
+StudyMap/envs). It can start with StudyMap's libraries
 (PyTorch on the GPU and the rest, linked by a .pth file: nothing is downloaded or copied), and you add more (einops,
 timm…) to `import` in a block's code. Anaconda environments on this computer show up too. The one you pick is kept on
 this computer (config.json), and runs start the worker (runner.py) in it.
@@ -19,18 +20,20 @@ from pathlib import Path
 from nicegui import run, ui
 
 import desktop
+import install
 import storage
 
 FOLDER = Path(os.environ.get('STUDYMAP_ENVS') or
-              Path(os.environ.get('LOCALAPPDATA') or Path.home() / '.local' / 'share') / 'StudyMap' / 'envs')
+              (Path(os.environ['LOCALAPPDATA']) if os.environ.get('LOCALAPPDATA') else
+               Path.home() / 'Library' / 'Application Support' if sys.platform == 'darwin' else
+               Path.home() / '.local' / 'share') / 'StudyMap' / 'envs')
 BUILT_IN = 'studymap'
 LINK = 'studymap.pth'  # in a linked environment: the folder of StudyMap's libraries
 ABOUT = 'studymap-env.json'  # in yours: {"name": …, "linked": …}
 # What runner.py imports (the module, and what pip installs for it)
 NEEDED = {'torch': 'torch', 'numpy': 'numpy', 'PIL': 'pillow', 'tokenizers': 'tokenizers<1',
           'safetensors': 'safetensors', 'huggingface_hub': 'huggingface_hub'}
-TORCH_INDEX = 'https://download.pytorch.org/whl/cu128'  # PyTorch for NVIDIA GPUs
-TORCH_FAMILY = {'torch', 'torchvision', 'torchaudio'}
+TORCH_FAMILY = {'torch', 'torchvision', 'torchaudio'}  # these come from PyTorch's own site (install.torch_index)
 PIP_NAMES = {'PIL': 'pillow', 'cv2': 'opencv-python', 'sklearn': 'scikit-learn', 'skimage': 'scikit-image',
              'yaml': 'pyyaml', 'bs4': 'beautifulsoup4', 'attr': 'attrs'}  # import name → pip name, where they differ
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
@@ -189,11 +192,13 @@ def _bare(requirement: str) -> str:
 
 
 def add_commands(env: dict, names: list[str]) -> list[list[str]]:
-    """pip commands that add libraries. PyTorch comes from its own site, built for NVIDIA GPUs."""
+    """pip commands that add libraries. PyTorch comes built for this computer (install.torch_index)."""
     pip = [env['python'], '-m', 'pip', 'install', '--disable-pip-version-check', '--progress-bar', 'off']
     torches = [name for name in names if _bare(name) in TORCH_FAMILY]
     others = [name for name in names if _bare(name) not in TORCH_FAMILY]
-    return ([pip + torches + ['--index-url', TORCH_INDEX]] if torches else []) + ([pip + others] if others else [])
+    index = install.torch_index() if torches else None
+    return ([pip + torches + (['--index-url', index] if index else [])] if torches else []) + \
+        ([pip + others] if others else [])
 
 
 # ---------- making and changing them ----------
@@ -451,7 +456,7 @@ async def manager(show: str | None = None, adding: str = '') -> None:
                 ui.label(describe(env, info)).classes('text-[15px] truncate')
                 ui.label(env['folder']).classes('sm-tertiary text-xs break-all')
             ui.button(icon='sym_r_folder_open', on_click=lambda: desktop.show_folder(Path(env['folder']))) \
-                .props('flat round dense').tooltip('Show in File Explorer')
+                .props('flat round dense').tooltip(f'Show in {desktop.FILES_APP}')
         if chosen()['id'] != env['id']:
             ui.button('Use for Running', icon='sym_r_check', on_click=lambda: (choose(env['id']), draw())) \
                 .props('unelevated rounded no-caps').classes('self-start').set_enabled(not state['busy'])

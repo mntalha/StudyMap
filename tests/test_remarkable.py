@@ -70,6 +70,19 @@ def test_a_kept_notebook_follows_the_tablet(root):
     assert storage.parts_with('handwriting') == [] and remarkable.pages(path) == []
 
 
+def test_crafted_pages_that_came_with_synced_topics_are_ignored(root):
+    path = storage.create_topic('Violin', [])
+    folder = storage.part_dir(path) / 'handwriting'
+    folder.mkdir()
+    (folder / 'pages.json').write_text(json.dumps({'doc': 'violin', 'pages': [
+        {'id': 'p1', 'n': 1, 'stamp': 1.0, 'updated': 1.0},
+        {'id': 'x" onerror="alert(1)//', 'n': 2, 'stamp': 1.0, 'updated': 1.0},  # would be pasted into the page
+        {'id': 'p3', 'n': 3, 'stamp': '1" onload="x', 'updated': 1.0}]}))
+    assert [page['id'] for page in remarkable.pages(path)] == ['p1']
+    storage.set_info(path, handwriting={'doc': '../../elsewhere', 'name': 'Violin'})  # would name files outside
+    assert remarkable.linked(path) is None and remarkable.sync(path, root) is False
+
+
 def test_the_page_written_on_last_is_shown_live(root):
     add(root, 'old', 'Old notes', 'DocumentType', pages=['p1'], modified=1_000)
     add(root, 'violin', 'Violin', 'DocumentType', pages=['p1', 'p2', 'p3'], modified=2_000)

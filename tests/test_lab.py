@@ -189,3 +189,20 @@ def test_a_blocks_own_page_knows_its_block_on_the_board_above(tmp_path, monkeypa
     storage.ensure_part(f'{topic}/tokenizer', 'Tokenizer')
     assert lab.block_of(f'{topic}/tokenizer') == 'n1'
     assert lab.block_of(topic) is None and lab.block_of(f'{topic}/notes') is None
+
+
+def test_block_code_from_another_computer_runs_only_once_trusted(tmp_path, monkeypatch):
+    monkeypatch.setattr(lab, 'TRUSTED', tmp_path / 'trusted_code.json')
+    board = layers._chain([('tensor', 'In', {'shape': '(B, 4)'}), ('custom', 'Mine', {}), ('custom', 'Synced', {}),
+                           ('linear', 'Linear', {})])
+    nodes = lab.graph(board)[0]
+    nodes['n1']['data']['code'] = 'def custom(x):\n    return x * 2\n'
+    nodes['n2']['data']['code'] = 'def custom(x):\n    import os\n    return x\n'  # came with the topics
+    nodes['n3']['data']['code'] = ''  # the built-in code of its kind: part of StudyMap
+    lab.trust([nodes['n1']['data']['code']])  # written on this computer
+    assert lab.untrusted(nodes) == {'n2': nodes['n2']['data']['code']}
+    assert lab.untrusted(nodes, only={'n0', 'n1'}) == {}  # running only the blocks before it
+    lab.trust(['def custom(x):\r\n    import os\r\n    return x'])  # the same code, with Windows line ends
+    assert lab.untrusted(nodes) == {}
+    nodes['n2']['data']['code'] += '    # changed on the other computer\n'
+    assert list(lab.untrusted(nodes)) == ['n2']  # changed code asks again

@@ -1,0 +1,39 @@
+# A version tag (v1.0.0) makes a GitHub release, with what changed in it (CHANGELOG.md). The tag must match version.py.
+name: Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Release ${{ github.ref_name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: The tag is version.py's version, and CHANGELOG.md says what changed
+        run: |
+          python - <<'EOF'
+          import os, re, sys
+          sys.path.insert(0, '.')
+          import version
+          tag = os.environ['GITHUB_REF_NAME']
+          if tag != f'v{version.VERSION}':
+              sys.exit(f'The tag {tag} is not v{version.VERSION} (version.py)')
+          text = open('CHANGELOG.md', encoding='utf-8').read()
+          found = re.search(rf'^## \[{re.escape(version.VERSION)}\][^\n]*\n(.*?)(?=^## \[|^\[[^\]]+\]: |\Z)', text, re.S | re.M)
+          if not found:
+              sys.exit(f'CHANGELOG.md has no entry for {version.VERSION}')
+          open('release-notes.md', 'w', encoding='utf-8').write(found.group(1).strip() + '\n')
+          EOF
+      - name: Make the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --title "StudyMap ${GITHUB_REF_NAME#v}" --notes-file release-notes.md --verify-tag

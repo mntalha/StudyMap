@@ -16,25 +16,29 @@ import sys
 from datetime import datetime
 from html import escape
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from fastapi import HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response
-from nicegui import app, background_tasks, events, run, ui
+from nicegui import Client, app, background_tasks, core, events, run, ui
 from pygments.formatters import HtmlFormatter
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 import ai
 import board as canvas
+import connections
 import envs
 import layers
 import notes
 import remarkable
 import screen_share
 import storage
+import sync
 import tablet
+import version
 from assistant import AssistantPanel
 from board import Board, clean_board, logic, preview_svg, typed
-from lab import BlockPage, LabPanel, block_of, notes_box
+from lab import WORKER, BlockPage, LabPanel, block_of, notes_box
 from live_page import LivePage
 
 HOST = '127.0.0.1'  # this computer only; README.md explains how to open it on your phone
@@ -42,7 +46,7 @@ PORT = 8080
 MAX_UPLOAD_MB = 200
 HERE = Path(__file__).parent
 DELETE = 'delete'  # a dialog answer
-SANDBOXED = {'.html', '.htm', '.svg', '.xml', '.xhtml'}
+PLAIN = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.avif', '.ico', '.pdf'}  # pictures and PDFs: nothing runs
 ACCENT = '#0071e3'  # Apple blue
 MARKS = ('notes', 'images', 'code', 'board')  # what a block's part holds, shown as small icons on the block
 NOTE_COLORS = {'yellow': '#fff1b8', 'green': '#d4f5dd', 'blue': '#d6e8ff', 'pink': '#ffdce6', 'purple': '#e9ddff',
@@ -67,6 +71,20 @@ TABLET_STEPS = '''
 
 app.add_static_files('/static', HERE / 'static')
 app.on_shutdown(ai.shutdown)
+
+# Only ever answer as this computer (or your own devices through Tailscale, see README): a web page somewhere else
+# can't reach StudyMap by pointing its own name at 127.0.0.1 (DNS rebinding).
+LOCAL_HOSTS = ['127.0.0.1', 'localhost', '*.ts.net']
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=LOCAL_HOSTS)
+
+
+def local_origin(origin: str | None, *_) -> bool:
+    """Whether a page may talk to StudyMap live (its socket): only StudyMap's own pages."""
+    host = urlsplit(origin or '').hostname or ''
+    return host in {'127.0.0.1', 'localhost'} or host.endswith('.ts.net')
+
+
+core.sio.eio.cors_allowed_origins = local_origin
 ui.add_head_html('<link rel="preload" href="/static/fonts/Inter.woff2" as="font" type="font/woff2" crossorigin>'
                  '<script src="/static/app.js"></script>', shared=True)
 ui.add_css(HERE / 'flow' / 'style.css', shared=True)
@@ -76,7 +94,8 @@ ui.add_css(HtmlFormatter(nobackground=True).get_style_defs('.codehilite'), share
 
 @app.get('/files/{path:path}/{name}')
 def serve_file(path: str, name: str) -> FileResponse:
-    """Send a part's file. HTML figures run in a sandbox, so their scripts can't touch the app or your notes."""
+    """Send a part's file. Anything but a picture or a PDF (HTML figures, SVG, XML, code…) comes in a sandbox, so its
+    scripts can't touch the app or your notes; other kinds of files are downloaded, not opened."""
     try:
         file = storage.file_path(path, name)
     except ValueError:
@@ -84,8 +103,10 @@ def serve_file(path: str, name: str) -> FileResponse:
     if file is None:
         raise HTTPException(status_code=404)
     headers = {'X-Content-Type-Options': 'nosniff'}
-    if file.suffix.lower() in SANDBOXED:
+    if file.suffix.lower() not in PLAIN:
         headers['Content-Security-Policy'] = 'sandbox allow-scripts allow-popups allow-forms allow-modals allow-downloads'
+    if storage.kind(file) == 'other':
+        return FileResponse(file, headers=headers, filename=file.name, content_disposition_type='attachment')
     return FileResponse(file, headers=headers)
 
 
@@ -173,6 +194,159 @@ def live_page_picture(doc: str, page: str) -> Response:
 
 app.on_startup(lambda: background_tasks.create(watch_handwriting(), name='studymap-handwriting'))
 app.on_startup(lambda: background_tasks.create(tablet.run_forever(), name='studymap-tablet'))
+
+
+# ---------- Sync: your topics on every computer (sync.py) ----------
+
+SYNC_VIEWS: set = set()  # each open page's Sync button, redrawn when a sync ends
+SYNC_ON = os.environ.get('STUDYMAP_SYNC', '').lower() != 'off'  # off: for tests and CI
+
+
+def tell_sync() -> None:
+    for refresh in list(SYNC_VIEWS):
+        try:
+            refresh()
+        except Exception:  # a page that was just closed
+            SYNC_VIEWS.discard(refresh)
+
+
+def to_every_page(message: str, reload: bool = False, kind: str = 'info') -> None:
+    """Say something on every open page (and load them again: they show what an older sync had)."""
+    for client in list(Client.instances.values()):
+        if not client.has_socket_connection:
+            continue
+        with client:
+            ui.notify(message, type=kind, multi_line=True, close_button=True, timeout=12000)
+            if reload:
+                ui.timer(2.5, ui.navigate.reload, once=True)
+
+
+async def sync_now(update_app: bool = False) -> None:
+    """The Sync button: send this computer's topics, bring in the other computers'. A new StudyMap on GitHub is shown
+    first, and comes in only when you say Update."""
+    if sync.state['update'] and not update_app:
+        await offer_update(sync.state['update'])
+        return
+    job = asyncio.ensure_future(run.io_bound(sync.sync, True, True, update_app))
+    await asyncio.sleep(0.1)
+    tell_sync()  # “Syncing…”
+    report = await job
+    tell_sync()
+    if report['ok'] is None:
+        return
+    if report['update']:
+        await offer_update(report['update'])
+    elif report['topics_changed']:
+        to_every_page(report['message'] + ' Loading the pages again…', reload=True, kind='positive')
+    else:
+        ui.notify(report['message'], type='positive' if report['ok'] else 'warning', multi_line=True,
+                  close_button=True, timeout=10000)
+
+
+async def offer_update(update: dict) -> None:
+    """A new StudyMap is on GitHub: what it brings, and Update (or Not Now)."""
+    new = update.get('version') or ''
+    with ui.dialog() as dialog, ui.card().classes('sm-settings w-full max-w-xl p-5 gap-3'):
+        ui.label('Update StudyMap').classes('text-[22px] font-bold')
+        ui.label((f'GitHub has StudyMap {new}; this computer has {version.VERSION}.' if new and new != version.VERSION
+                  else 'GitHub has changes to StudyMap that this computer doesn’t have yet.') +
+                 ' Your other computers’ topics come with it. StudyMap’s code runs on this computer, so it comes in '
+                 'only when you say so. Afterwards, quit and open StudyMap again.').classes('sm-secondary text-sm')
+        with ui.column().classes('sm-update-notes w-full gap-1'):
+            if update.get('notes'):
+                ui.html(notes.to_html(update['notes'])).classes('sm-notes nicegui-markdown w-full')
+            else:
+                for change in update.get('changes') or ['(no description)']:
+                    ui.label(f'• {change}').classes('text-sm')
+        with ui.row().classes('w-full justify-end gap-2'):
+            ui.button('Not Now', on_click=lambda: dialog.submit(False)).props('flat no-caps')
+            ui.button('Update StudyMap', icon='sym_r_download', on_click=lambda: dialog.submit(True)) \
+                .props('unelevated rounded no-caps')
+    if await ask(dialog):
+        await sync_now(update_app=True)
+
+
+async def keep_in_sync() -> None:
+    """At the start: a full sync (your other computers' changes come in). Then, every few minutes: send the topics
+    changed here (what came from elsewhere waits for the Sync button, so no open page changes under you)."""
+    if not SYNC_ON or await run.io_bound(sync.where) is None:
+        return
+    report = await run.io_bound(sync.sync, True)
+    tell_sync()
+    if report['topics_changed'] or report['app_updated'] or report['update']:
+        to_every_page(report['message'], reload=report['topics_changed'], kind='positive')
+    while not (app.is_stopping or app.is_stopped):
+        await asyncio.sleep(sync.AUTO_EVERY)
+        await run.io_bound(sync.sync, False)
+        tell_sync()
+
+
+def sync_on_close() -> None:
+    """Closing: send what changed here. (StudyMap's own updates come in at the next start, never while closing.)"""
+    if SYNC_ON and sync.where() is not None and not sync.state['busy']:
+        print(f'Sync on close: {sync.sync(take_in=False)["message"]}')
+
+
+app.on_startup(lambda: background_tasks.create(keep_in_sync(), name='studymap-sync'))
+app.on_shutdown(sync_on_close)
+
+
+def sync_button() -> None:
+    """The Sync button in the top bar: how your topics stand with GitHub. A click syncs now."""
+    @ui.refreshable
+    def button() -> None:
+        label, tone = sync.summary()
+        icon = {'busy': 'sync', 'warn': 'sync_problem', 'off': 'sync_disabled'}.get(tone, 'cloud_done')
+        tip = sync.state['message'] if sync.state['ok'] is not None else \
+            'Your topics on every computer: sends this computer’s changes to GitHub and brings in your other ' \
+            'computers’ (it also runs by itself)'
+        ui.button(label, icon=f'sym_r_{icon}', on_click=lambda: sync_now()) \
+            .props('flat no-caps rounded dense').classes(f'sm-sync sm-sync-{tone}').tooltip(tip)
+
+    button()
+    SYNC_VIEWS.add(button.refresh)
+    ui.context.client.on_delete(lambda: SYNC_VIEWS.discard(button.refresh))
+    ui.timer(30, button.refresh)  # “Synced 5 min ago” moves on
+
+
+# ---------- one StudyMap at a time: opening it again shows the window that is open ----------
+
+INSTANCE = storage.APP_FOLDER / 'instance.json'  # {"pid", "url", "token"} of the StudyMap that is open
+INSTANCE_TOKEN = secrets.token_urlsafe(16)
+
+
+@app.post('/_studymap/show')
+def show_window(request: Request) -> dict:
+    """Another StudyMap was opened: it asks this one to come to the front, and closes."""
+    if not secrets.compare_digest(request.headers.get('X-StudyMap', ''), INSTANCE_TOKEN):
+        raise HTTPException(status_code=403)
+    window = app.native.main_window
+    if window is not None:
+        window.restore()
+        window.show()
+        window.set_always_on_top(True)
+        window.set_always_on_top(False)
+    return {'app': 'StudyMap', 'version': version.VERSION}
+
+
+def claim_instance() -> None:
+    if not app.native.main_window or not app.urls:
+        return
+    storage.APP_FOLDER.mkdir(parents=True, exist_ok=True)
+    INSTANCE.write_text(json.dumps({'pid': os.getpid(), 'url': sorted(app.urls)[0], 'token': INSTANCE_TOKEN}),
+                        encoding='utf-8')
+
+
+def release_instance() -> None:
+    try:
+        if json.loads(INSTANCE.read_text(encoding='utf-8')).get('pid') == os.getpid():
+            INSTANCE.unlink()
+    except (OSError, ValueError):
+        pass
+
+
+app.on_startup(lambda: asyncio.get_running_loop().call_later(2, claim_instance))  # once the window has its address
+app.on_shutdown(release_instance)
 
 
 # Screen Share: the reMarkable app shows the tablet's screen live; StudyMap copies it into the panel.
@@ -330,6 +504,7 @@ def header(back_label: str = '', back_url: str | None = None) -> None:
         else:
             ui.label('StudyMap').classes('sm-brand')
         ui.space()
+        sync_button()
         if back_url:
             ui.button(icon='sym_r_home', on_click=lambda: ui.navigate.to('/')).props('flat round color=primary') \
                 .tooltip('All topics')
@@ -432,37 +607,60 @@ def topic_card(topic: dict) -> None:
 # ---------- where your notes live ----------
 
 def folder_card() -> None:
-    """At the first start: where your notes are saved, with a way to choose another folder."""
+    """Where your notes are saved, until that is settled: StudyMap's own topics folder syncs with GitHub."""
+    old = storage.DATA != storage.TOPICS and storage.holds_notes(storage.DATA)
     with ui.card().classes('sm-card sm-folder-card w-full gap-3'):
         with ui.row().classes('w-full items-center no-wrap gap-3'):
             ui.icon('sym_r_folder_special').classes('sm-folder-icon')
             with ui.column().classes('gap-0 min-w-0'):
-                ui.label('Where should your notes live?').classes('text-[17px] font-semibold')
-                ui.label(f'StudyMap saves everything as plain files in {storage.DATA}') \
+                ui.label('Move your notes into StudyMap, to have them on every computer?' if old else
+                         'Where should your notes live?').classes('text-[17px] font-semibold')
+                ui.label(f'They are in {storage.DATA}. In StudyMap’s topics folder they sync with GitHub (the copy '
+                         'here stays, as a backup).' if old else
+                         f'StudyMap saves everything as plain files in {storage.DATA}') \
                     .classes('sm-secondary text-sm break-all')
         with ui.row().classes('gap-2'):
-            ui.button('Use This Folder', on_click=lambda: change_folder(storage.DATA)) \
-                .props('unelevated rounded no-caps')
+            if old:
+                ui.button('Move to StudyMap’s Topics', on_click=lambda: change_folder(storage.TOPICS)) \
+                    .props('unelevated rounded no-caps')
+                ui.button('Keep Them Here', on_click=lambda: change_folder(storage.DATA)).props('flat rounded no-caps')
+            else:
+                ui.button('Use This Folder', on_click=lambda: change_folder(storage.DATA)) \
+                    .props('unelevated rounded no-caps')
             ui.button('Choose Another…', on_click=lambda: change_folder()).props('flat rounded no-caps')
 
 
 async def settings() -> None:
     with ui.dialog() as dialog, ui.card().classes('sm-settings w-full max-w-lg p-5 gap-3'):
-        ui.label('Settings').classes('text-[22px] font-bold')
+        with ui.row().classes('w-full items-center no-wrap'):
+            ui.label('Settings').classes('text-[22px] font-bold grow')
+            ui.button(f'About StudyMap {version.VERSION}', icon='sym_r_info', on_click=lambda: dialog.submit('about')) \
+                .props('flat rounded no-caps dense').classes('sm-tinted')
         ui.label('Notes folder').classes('sm-panel-caption')
         with ui.row().classes('sm-folder w-full items-center no-wrap gap-3'):
             ui.icon('sym_r_folder').classes('sm-folder-icon')
             ui.label(str(storage.DATA)).classes('grow min-w-0 break-all text-[15px]')
-        ui.label('Your notes, boards and files are plain files there. Choose a folder in OneDrive to back them up.') \
+        ui.label('Your notes, boards and files are plain files there. In StudyMap’s own topics folder they sync with '
+                 'GitHub, so every computer with StudyMap has them; another folder keeps them on this computer only.') \
             .classes('sm-secondary text-sm')
         with ui.row().classes('gap-2'):
             change = ui.button('Change…', icon='sym_r_drive_file_move', on_click=lambda: dialog.submit('change')) \
                 .props('unelevated rounded no-caps')
-            ui.button('Show in File Explorer', icon='sym_r_folder_open',
+            ui.button(f'Show in {desktop.FILES_APP}', icon='sym_r_folder_open',
                       on_click=lambda: desktop.show_folder(storage.DATA)).props('flat rounded no-caps')
         if 'STUDYMAP_DATA' in os.environ:
             change.disable()
             ui.label('Set by STUDYMAP_DATA, so it can’t be changed here.').classes('sm-tertiary text-xs')
+        ui.label('Topics on every computer').classes('sm-panel-caption mt-3')
+        with ui.row().classes('sm-folder w-full items-center no-wrap gap-3'):
+            ui.icon('sym_r_sync').classes('sm-folder-icon')
+            ui.label(sync.state['message'] if sync.state['ok'] is not None else sync.summary()[0]) \
+                .classes('grow min-w-0 text-[15px]')
+        ui.label('Sync sends your topics to GitHub and brings in your other computers’ changes: when StudyMap opens, '
+                 'every few minutes (sending only) and when it closes. A file changed on two computers keeps this '
+                 'one’s version; the other is kept in the topics folder’s .history.').classes('sm-secondary text-sm')
+        ui.button('Sync Now', icon='sym_r_sync', on_click=lambda: dialog.submit('sync')) \
+            .props('unelevated rounded no-caps').classes('self-start')
         ui.label('reMarkable tablet').classes('sm-panel-caption mt-3')
         with ui.row().classes('sm-folder w-full items-center no-wrap gap-3'):
             ui.icon('sym_r_tablet').classes('sm-folder-icon')
@@ -487,6 +685,10 @@ async def settings() -> None:
     answer = await ask(dialog)
     if answer == 'change':
         await change_folder()
+    elif answer == 'about':
+        await about()
+    elif answer == 'sync':
+        await sync_now()
     elif answer == 'tablet':
         await connect_tablet()
     elif answer == 'envs':
@@ -502,6 +704,63 @@ def tablet_status() -> str:
     if tablet.configured():
         return 'Set up. It connects when it is plugged in (or on the same Wi-Fi) and awake.'
     return 'Not connected'
+
+
+CHECK_ICONS = {True: ('check_circle', 'good'), False: ('error', 'warn'), None: ('do_not_disturb_on', 'none')}
+
+
+async def about() -> None:
+    """What StudyMap is, its version, and each of its connections, checked."""
+    with ui.dialog() as dialog, ui.card().classes('sm-settings w-full max-w-xl p-5 gap-3'):
+        with ui.row().classes('w-full items-center no-wrap gap-2'):
+            ui.label('About StudyMap').classes('text-[22px] font-bold grow')
+            ui.label(f'Version {version.VERSION}').classes('sm-tag')
+        ui.label('A desktop app for studying ML models on boards you can run. It is a window that shows StudyMap’s '
+                 'engine, which runs on this computer only: no one else can open it. When the window says “Connection '
+                 'lost”, that engine stopped (StudyMap was closed or restarted) or the computer slept: it reconnects '
+                 'by itself, or open StudyMap again.').classes('sm-secondary text-sm')
+        ui.label('Connections').classes('sm-panel-caption mt-2')
+        rows = ui.column().classes('w-full gap-2')
+
+        async def check() -> None:
+            rows.clear()
+            with rows:
+                ui.label('Checking…').classes('sm-tertiary text-sm')
+            found = await run.io_bound(connections.check_all, sorted(app.urls),
+                                       WORKER.device if WORKER.alive() else '')
+            rows.clear()
+            with rows:
+                for row in found:
+                    icon, tone = CHECK_ICONS[row['state']]
+                    with ui.row().classes(f'sm-check-row sm-check-{tone} w-full items-start no-wrap gap-3'):
+                        ui.icon(f'sym_r_{icon}').classes('sm-check-icon')
+                        with ui.column().classes('gap-0 min-w-0'):
+                            ui.label(row['name']).classes('text-[15px] font-semibold')
+                            ui.label(row['text']).classes('sm-secondary text-[13px] leading-snug break-words')
+
+        with ui.row().classes('w-full items-center gap-2'):
+            ui.button('Check Again', icon='sym_r_refresh', on_click=check).props('flat rounded no-caps') \
+                .classes('sm-tinted')
+            ui.button('What Changed in Each Version', icon='sym_r_history', on_click=lambda: dialog.submit('changes')) \
+                .props('flat rounded no-caps').classes('sm-tinted')
+            ui.space()
+            ui.button('Done', on_click=lambda: dialog.submit(None)).props('flat no-caps')
+        ui.timer(0.1, check, once=True)
+    if await ask(dialog) == 'changes':
+        await changelog()
+
+
+async def changelog() -> None:
+    """CHANGELOG.md: what changed in each version."""
+    text = (HERE / 'CHANGELOG.md').read_text(encoding='utf-8') if (HERE / 'CHANGELOG.md').exists() else ''
+    with ui.dialog().props('maximized') as dialog, ui.card().classes('sm-inside w-full p-0 gap-0'):
+        with ui.row().classes('sm-sheet-bar w-full items-center no-wrap px-2 gap-2'):
+            ui.button(icon='sym_r_close', on_click=dialog.close).props('flat round')
+            ui.label('What changed in each version').classes('text-[17px] font-semibold')
+        with ui.column().classes('sm-inside-body w-full items-center'):
+            ui.html(notes.to_html(text or 'No CHANGELOG.md here.')).classes('sm-notes nicegui-markdown sm-changelog')
+    dialog.open()
+    await dialog
 
 
 async def go_live() -> None:
@@ -659,7 +918,7 @@ class PartPage:
                     with ui.menu():
                         if not self.parent:
                             ui.menu_item('Rename Topic', on_click=self.rename)
-                        ui.menu_item('Show in File Explorer',
+                        ui.menu_item(f'Show in {desktop.FILES_APP}',
                                      on_click=lambda: desktop.show_folder(storage.part_dir(self.path)))
                         ui.menu_item('Move to Trash', on_click=self.move_to_trash).classes('text-negative')
             with ui.element('div').classes('sm-part'):  # the board (with the notes on it) and files; the reMarkable right
@@ -1313,8 +1572,9 @@ class PartPage:
         with ui.element('div').classes('sm-strip w-full'):
             for page in kept:
                 with ui.element('div').classes('sm-page-thumb').on('click', lambda page=page: self.show_page(page)):
-                    ui.element('img').props(f'src="/handwriting/{self.path}/{page["id"]}.svg?v={page["stamp"]}" '
-                                            f'loading="lazy" alt="Page {page["n"]}" draggable="false"')
+                    thumb = ui.element('img')  # attributes set one by one: never parsed from a string
+                    thumb._props.update({'src': f'/handwriting/{self.path}/{quote(page["id"])}.svg?v={page["stamp"]}',
+                                         'loading': 'lazy', 'alt': f'Page {page["n"]}', 'draggable': 'false'})
                     ui.label(str(page['n'])).classes('sm-page-number')
 
     async def choose_notebook(self) -> None:
@@ -1390,7 +1650,8 @@ class PartPage:
 
         def turn(step: int) -> None:
             shown['n'] = max(0, min(len(pages) - 1, shown['n'] + step))
-            picture.props(f'src="{pages[shown["n"]]["url"]}"')
+            picture._props['src'] = pages[shown['n']]['url']  # set as it is: never parsed from a string
+            picture.update()
             title.set_text(pages[shown['n']]['title'])
             back.set_enabled(shown['n'] > 0)
             forward.set_enabled(shown['n'] < len(pages) - 1)
@@ -1507,12 +1768,23 @@ class PartPage:
 
 if __name__ in {'__main__', '__mp_main__'}:
     if '--shortcut' in sys.argv:
-        for shortcut in desktop.add_shortcuts():
-            print(f'Added {shortcut}')
+        try:
+            for shortcut in desktop.add_shortcuts():
+                print(f'Added {shortcut}')
+        except (OSError, RuntimeError) as error:
+            print(f'No icon added: {error}')
+            sys.exit(1)
+        sys.exit()
+    if '--version' in sys.argv:
+        print(f'StudyMap {version.VERSION}')
         sys.exit()
     window = '--server' not in sys.argv and desktop.can_open_window()  # its own window, or only the server
+    if window and __name__ == '__main__' and desktop.wake_running_app(INSTANCE):
+        print('StudyMap is open already: its window came to the front.')
+        sys.exit()
     port = int(sys.argv[sys.argv.index('--port') + 1]) if '--port' in sys.argv else PORT
     if window:
         app.native.window_args.update(maximized=True, min_size=(800, 560), text_select=True, background_color='#F5F5F7')
     ui.run(host=HOST, port=port if not window or desktop.port_free(HOST, port) else None, title='StudyMap',
-           favicon=desktop.ICON, reload=False, show=False, native=window, window_size=(1360, 860) if window else None)
+           favicon=desktop.ICON, reload=False, show=False, native=window, window_size=(1360, 860) if window else None,
+           reconnect_timeout=30)  # a short sleep, or a busy moment, doesn't lose the page

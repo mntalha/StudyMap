@@ -1,31 +1,88 @@
-# The pipeline every change goes through, like the checks before a model ships:
-# first the data gates (wrong or very different data must be stopped), then every other test.
+# Every change to StudyMap goes through this, on Windows, macOS and Linux, like the checks before a model ships:
+# install it as on a new computer, lint, the data gates (bad data must not reach a model), every other test, and
+# the app itself must start and show a topic. Then a security scan. Topic-only changes (Sync) skip it: see topics.yml.
 name: CI
 
 on:
   push:
+    branches: [main]
+    paths-ignore: ['topics/**']
   pull_request:
+    paths-ignore: ['topics/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
-    runs-on: windows-latest
-    timeout-minutes: 30
+    name: Test on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      STUDYMAP_SYNC: 'off'  # never sync from CI
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
           cache: pip
+          cache-dependency-path: requirements*.txt
 
-      - name: Install
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt pytest
-          pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Install StudyMap, as on a new computer (install.py)
+        run: python install.py
+
+      - name: Use StudyMap's own Python (.venv)
+        run: echo "PY=$(python -c 'import install; print(install.venv_python())')" >> "$GITHUB_ENV"
+
+      - name: Add the test tools
+        run: '"$PY" -m pip install --disable-pip-version-check -r requirements-dev.txt'
+
+      - name: Lint (ruff)
+        run: '"$PY" -m ruff check .'
 
       - name: Data gates (bad data must not reach a model)
-        run: python -m pytest -q tests/test_gates.py
+        run: '"$PY" -m pytest -q tests/test_gates.py'
 
-      - name: Everything else (shapes, runs, backprop, storage, the app)
-        run: python -m pytest -q --ignore=tests/test_gates.py
+      - name: Everything else (shapes, runs, backprop, sync, storage, the app starts)
+        run: '"$PY" -m pytest -q --ignore=tests/test_gates.py'
+
+  security:
+    name: Security scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements*.txt
+
+      - name: Add the scanners
+        run: pip install --disable-pip-version-check bandit pip-audit
+
+      - name: Risky code (bandit, medium and high)
+        run: bandit -q -r . -x ./tests,./flow,./topics,./.venv -ll
+
+      # Known vulnerabilities in the libraries StudyMap uses. Ignored, each for a reason (see CHANGELOG 1.0.0):
+      #   GHSA-rr9w-vmjp-9cg9  Pillow ImageMath divide: StudyMap never uses ImageMath (no fixed Pillow yet)
+      #   PYSEC-2026-3447, GHSA-xmj3-9gf7-h52w  setuptools: fixed only in 83+/84+, but PyTorch needs below 82;
+      #     setuptools installs packages, StudyMap doesn't use it while running
+      - name: Vulnerable libraries (pip-audit)
+        run: >
+          pip-audit -r requirements.txt --progress-spinner off
+          --ignore-vuln GHSA-rr9w-vmjp-9cg9 --ignore-vuln PYSEC-2026-3447 --ignore-vuln GHSA-xmj3-9gf7-h52w

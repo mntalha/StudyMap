@@ -1,0 +1,5 @@
+# What the CI (and you, while working on StudyMap) use to check it; the app itself doesn't need these.
+pytest
+ruff
+bandit
+pip-audit

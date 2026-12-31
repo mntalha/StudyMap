@@ -10,7 +10,9 @@ A part linked to a notebook keeps its pages in handwriting/: <page>.svg to show,
 import json
 import logging
 import os
+import re
 import statistics
+import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -21,7 +23,21 @@ from rmscene import scene_items as si
 
 import storage
 
-DESKTOP = Path(os.environ.get('APPDATA') or Path.home()) / 'remarkable' / 'desktop'  # the reMarkable app's copy
+def _desktop_copy() -> Path:
+    """Where the reMarkable app on this computer keeps its copy of your notebooks."""
+    if os.environ.get('APPDATA'):
+        return Path(os.environ['APPDATA']) / 'remarkable' / 'desktop'
+    if sys.platform == 'darwin':  # from the App Store (sandboxed), or downloaded from reMarkable
+        support = Path.home() / 'Library'
+        boxed = support / 'Containers' / 'com.remarkable.desktop' / 'Data' / 'Library' / 'Application Support'
+        for place in (boxed, support / 'Application Support'):
+            if (place / 'remarkable' / 'desktop').is_dir():
+                return place / 'remarkable' / 'desktop'
+        return boxed / 'remarkable' / 'desktop'
+    return Path.home() / '.local' / 'share' / 'remarkable' / 'desktop'
+
+
+DESKTOP = _desktop_copy()  # the reMarkable app's copy
 PAPER = (1404, 1872)  # reMarkable 2. Newer tablets say their size in each page (Paper Pro: 1620 x 2160)
 WIDTH = 1.4  # pen widths, matched by eye with the tablet's own page pictures
 COLORS = {'BLACK': '#000000', 'GRAY': '#8e8e93', 'WHITE': '#ffffff', 'YELLOW': '#ffd60a', 'GREEN': '#34a853',
@@ -230,14 +246,24 @@ def unlink(path: str) -> None:
     storage.set_info(path, handwriting=None)
 
 
+ID_RE = re.compile(r'[\w-]{1,64}')  # a notebook's or page's id: also a file name, so nothing else is allowed
+
+
 def linked(path: str) -> dict | None:
-    """{'doc', 'name'} of the notebook kept in this part."""
-    return storage.info(path).get('handwriting')
+    """{'doc', 'name'} of the notebook kept in this part (None if part.json doesn't name one properly)."""
+    found = storage.info(path).get('handwriting')
+    if not isinstance(found, dict) or not ID_RE.fullmatch(str(found.get('doc', ''))):
+        return None
+    return {'doc': found['doc'], 'name': str(found.get('name', 'Notebook'))}
 
 
 def pages(path: str) -> list[dict]:
-    """The pages kept in the part: [{'id', 'n', 'stamp', 'updated'}], in order."""
-    return _json(storage.part_dir(path) / 'handwriting' / 'pages.json').get('pages', [])
+    """The pages kept in the part: [{'id', 'n', 'stamp', 'updated'}], in order. pages.json comes with your topics
+    (from other computers too), so only pages with a proper id and numbers are taken."""
+    found = _json(storage.part_dir(path) / 'handwriting' / 'pages.json').get('pages', [])
+    return [page for page in found if isinstance(page, dict) and ID_RE.fullmatch(str(page.get('id', '')))
+            and all(isinstance(page.get(key), (int, float)) and not isinstance(page.get(key), bool)
+                    for key in ('n', 'stamp', 'updated'))] if isinstance(found, list) else []
 
 
 def page_file(path: str, page: str, suffix: str = '.svg') -> Path:
@@ -254,6 +280,8 @@ def sync(path: str, root: Path = DESKTOP) -> bool:
     known = {page['id']: page for page in pages(path)}
     kept, changed = [], False
     for n, page in enumerate(page_ids(root, doc), 1):
+        if not ID_RE.fullmatch(page):
+            continue
         file = root / doc / f'{page}.rm'
         stamp = file.stat().st_mtime if file.exists() else 0
         old = known.get(page)

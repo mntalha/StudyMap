@@ -10,7 +10,9 @@ Inside" sheet (Code: the value after every line, and editing it), and the Compar
 import ast
 import asyncio
 import base64
+import hashlib
 import io
+import json
 import os
 import re
 import secrets
@@ -36,7 +38,7 @@ import storage
 
 HERE = Path(__file__).parent
 BLOCK_CODE = HERE / 'block_code.py'
-INSTALL = 'pip install torch --index-url https://download.pytorch.org/whl/cu128'
+INSTALL = 'python install.py'  # adds PyTorch built for this computer (and the rest)
 DEFAULT_TEXT = 'The cat sat on the'
 MODELS = {'gpt2': 'GPT-2, trained', 'vit': 'ViT-Base, trained'}
 LOSSES = {'cross_entropy', 'detection_loss'}  # a board with one goes backward too (runner.py)
@@ -61,6 +63,37 @@ RUNS: dict[str, list[dict]] = {}  # each part's runs, oldest first
 COUNTED: dict[str, int] = {}  # how many runs each part had: the next one gets the next letter
 RUNNABLE_PHOTOS = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp'}  # photos a run can open (not .svg)
 SAMPLE_PHOTO = {'path': ''}  # the photo runs use when a part has none: found by sample_photo()
+TRUSTED = storage.APP_FOLDER / 'trusted_code.json'  # block code this computer wrote or approved (never synced)
+
+
+# ----- block code that came from somewhere else runs only once you trust it -----
+
+def code_key(code: str) -> str:
+    return hashlib.sha256(code.replace('\r\n', '\n').strip().encode('utf-8')).hexdigest()
+
+
+def trusted() -> set[str]:
+    try:
+        return set(json.loads(TRUSTED.read_text(encoding='utf-8')))
+    except (OSError, ValueError, TypeError):
+        return set()
+
+
+def trust(codes) -> None:
+    """Remember code as this computer's own: it runs without asking from now on."""
+    keys = trusted() | {code_key(code) for code in codes if code and code.strip()}
+    TRUSTED.parent.mkdir(parents=True, exist_ok=True)
+    TRUSTED.write_text(json.dumps(sorted(keys)), encoding='utf-8')
+
+
+def untrusted(nodes: dict, only: set[str] | None = None) -> dict[str, str]:
+    """The blocks (of these, if only) whose own code this computer didn't write or approve: {id: code}. Their code
+    came with your topics (from GitHub), and runs with your rights here, so you read it first. The built-in code of
+    each kind of block (block_code.py) is part of StudyMap, not of your topics."""
+    known = trusted()
+    return {node_id: node['data']['code'] for node_id, node in nodes.items()
+            if (not only or node_id in only) and (node['data'].get('code') or '').strip()
+            and code_key(node['data']['code']) not in known}
 
 
 def sample_photo() -> str:
@@ -68,7 +101,8 @@ def sample_photo() -> str:
     os.environ.setdefault('HF_HUB_DISABLE_SYMLINKS_WARNING', '1')
     try:
         from huggingface_hub import hf_hub_download
-        return hf_hub_download('huggingface/cats-image', 'cats_image.jpeg', repo_type='dataset')
+        return hf_hub_download('huggingface/cats-image', 'cats_image.jpeg', repo_type='dataset',
+                               revision='4613f5f1d3642cc2d56ffdf1b58c9d0f912cdc1f')  # this exact photo
     except Exception:
         from PIL import ImageDraw
         target = storage.APP_FOLDER / 'sample-shapes.png'
@@ -962,6 +996,32 @@ class LabPanel:
         dialog.delete()
         return bool(answer)
 
+    async def review_code(self, foreign: dict[str, str]) -> bool:
+        """Code on this board that this computer didn't write or approve: show it, and run it only if you trust it."""
+        nodes = graph(self.page.board_data)[0]
+        with self.host, ui.dialog() as dialog, ui.card().classes('sm-settings sm-gate-card w-full max-w-2xl p-5 gap-2'):
+            with ui.row().classes('items-center no-wrap gap-2'):
+                ui.icon('sym_r_shield').classes('sm-gate-icon sm-review-icon')
+                ui.label('Code from another computer').classes('text-[17px] font-semibold')
+            many = len(foreign) != 1
+            ui.label(f'{len(foreign)} block{"s" if many else ""} on this board {"run their" if many else "runs its"} '
+                     'own code, which came with your topics from GitHub. StudyMap runs it with your rights on this '
+                     'computer, so read it first. Once you trust it, it runs here without asking (until it changes).') \
+                .classes('sm-secondary text-sm')
+            with ui.column().classes('w-full gap-2 sm-review-list'):
+                for node_id, code in foreign.items():
+                    ui.label(node_name(nodes[node_id])).classes('text-[14px] font-semibold mt-1')
+                    ui.code(code, language='python').classes('w-full sm-review-code')
+            with ui.row().classes('w-full justify-end gap-2 mt-2'):
+                ui.button('Not Now', on_click=lambda: dialog.submit(False)).props('flat no-caps')
+                ui.button('Trust and Run', icon='sym_r_play_arrow', on_click=lambda: dialog.submit(True)) \
+                    .props('unelevated rounded no-caps')
+        answer = await dialog
+        dialog.delete()
+        if answer:
+            trust(foreign.values())
+        return bool(answer)
+
     async def run(self, quiet: bool = False, part: str | None = None, chosen: set[str] | None = None) -> dict | None:
         """Run the board on the sample; it becomes the newest run (A, B, C…). quiet: say nothing if it can't run.
         part: only this block, and what feeds it; chosen: only these blocks (selected), and what feeds them."""
@@ -996,6 +1056,10 @@ class LabPanel:
                 await self.open_envs(env['id'])
             return None
         only = self.upstream({part} if part else chosen or set())
+        foreign = untrusted(nodes, only)
+        if foreign and (quiet or not await self.review_code(foreign)):
+            self.bar.refresh()  # it offers “Review code”
+            return None
         fit = trained_fit(self.page.board_data)
         weights = self.chosen_weights(fit)
         self.running = True
@@ -1130,8 +1194,14 @@ class LabPanel:
                     elif backward and backward.get('error'):
                         ui.label(f'backward: {backward["error"]}').classes('text-negative text-xs truncate')
                 elif not record and not self.progress:
-                    ui.label('Run runs every block. To run only some: drag a box around them (or Ctrl+click), '
-                             'then ▶ Run Selected.').classes('sm-tertiary text-xs truncate')
+                    ui.label('Run runs every block. To run only some: drag a box around them, then ▶ Run Selected.') \
+                        .classes('sm-tertiary text-xs truncate')
+            foreign = untrusted(graph(self.page.board_data)[0])
+            if foreign:
+                ui.button('Review Code', icon='sym_r_shield', on_click=lambda: self.run()) \
+                    .props('flat dense no-caps').classes('sm-review-chip') \
+                    .tooltip(f'{len(foreign)} block{"s" if len(foreign) != 1 else ""} here run code that came from '
+                             'another computer: read it, then run it if you trust it')
             self.settings(fit)
             if len(self.runs) > 1:
                 names = {n - len(self.runs): f'Run {item["name"]}' for n, item in enumerate(self.runs)}
@@ -1272,6 +1342,7 @@ class LabPanel:
 
         async def save(code: str) -> None:
             code = '' if code.strip() == default_code(kind).strip() else code
+            trust([code])  # written here: this computer's own
             self.page.set_data(node_id, {'code': code})
             state['editing'] = False
             draw()
@@ -1460,6 +1531,7 @@ class LabPanel:
 
         async def save(code: str) -> None:
             code = '' if code.strip() == default_code(kind).strip() else code
+            trust([code])  # written here: this computer's own
             self.page.set_data(node_id, {'code': code})
             state['editing'] = False
             await rerun()
@@ -2183,7 +2255,9 @@ class BlockPage:
 
     async def save(self, code: str) -> None:
         kind = self.parent.node(self.node_id)['data']['kind']
-        self.parent.set_data(self.node_id, {'code': '' if code.strip() == default_code(kind).strip() else code})
+        code = '' if code.strip() == default_code(kind).strip() else code
+        trust([code])  # written here: this computer's own
+        self.parent.set_data(self.node_id, {'code': code})
         self.state['editing'] = False
         self.draw()
         await self.lab.run(part=self.node_id)

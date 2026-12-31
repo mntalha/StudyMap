@@ -140,6 +140,9 @@ export default {
     panning() {
       return this.hand || this.spaceHeld;
     },
+    isMac() {
+      return /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+    },
     zoomClass() {
       // far away: names and output shapes, drawn bigger so they stay readable; close up: every detail
       if (this.zoom < 0.22) return "zoom-far zoom-tiny";
@@ -917,7 +920,7 @@ export default {
       <div v-if="pickedLayers.length && !steps" class="sm-pickbar sm-glass" :class="{ 'sm-pickbar-beside': showPanel }">
         <span class="material-symbols-rounded sm-pickbar-icon">select</span>
         <span class="sm-pickbar-count">{{ pickedLayers.length === 1 ? (pickedLayers[0].data.name || "1 block") : pickedLayers.length + " blocks" }} selected</span>
-        <span class="sm-pickbar-tip">Drag a box or Ctrl+click to pick more</span>
+        <span class="sm-pickbar-tip">Drag a box or {{ isMac ? "⌘" : "Ctrl" }}+click to pick more</span>
         <button class="sm-pickbar-run" @click="runPicked" title="Run only these blocks, and the blocks that feed them">
           <span class="material-symbols-rounded">play_arrow</span>Run Selected
         </button>

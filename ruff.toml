@@ -1,0 +1,9 @@
+# Lint settings (ruff), the same here and in the CI: real mistakes (undefined names, unused imports, syntax errors).
+line-length = 130
+
+[lint]
+select = ["F", "E9"]
+
+[lint.per-file-ignores]
+# A block's code shows the value after every line, so a value made only to be seen (like dropout's mask) is fine.
+"block_code.py" = ["F841"]

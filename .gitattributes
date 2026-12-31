@@ -1,0 +1,12 @@
+# Text files are kept with LF line ends, so the same note is the same file on Windows and on a Mac.
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.icns binary
+*.pdf binary
+*.woff2 binary
+*.rm binary

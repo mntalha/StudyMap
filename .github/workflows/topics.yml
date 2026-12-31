@@ -1,0 +1,26 @@
+# Topics sent by Sync (topics/**) skip the full CI. This quick check makes sure they open on every computer.
+name: Topics
+
+on:
+  push:
+    branches: [main]
+    paths: ['topics/**']
+  pull_request:
+    paths: ['topics/**']
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Topics open everywhere
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: python tests/check_topics.py topics
+        env:
+          PYTHONIOENCODING: utf-8

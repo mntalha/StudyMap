@@ -1,7 +1,8 @@
 """Plain-file storage. Every part is a normal folder you can open without the app.
-Your notes live in a folder you choose (at first Documents/StudyMap):
+Your notes live in the `topics` folder inside StudyMap (or a folder you choose). It is part of the StudyMap
+repository, so Sync (sync.py) brings the same topics to every computer:
 
-    StudyMap/
+    topics/
       library.json              parts you saved to the board's library ("My parts")
       settings.json             app settings, like the AI model you picked
       transformer/              a topic (the top part)
@@ -12,13 +13,14 @@ Your notes live in a folder you choose (at first Documents/StudyMap):
         parts/
           multi-head-attention/ one block of the board, same layout inside (so boards can nest)
 
-Nothing is deleted for real: old versions go to .history and removed things go to .trash, inside that folder.
-Which folder it is, is kept outside it, in APP_FOLDER/config.json.
+Nothing is deleted for real: old versions go to .history and removed things go to .trash, inside that folder (they
+stay on this computer: Sync leaves them out). Which folder it is, is kept outside it, in APP_FOLDER/config.json.
 """
 import json
 import os
 import re
 import shutil
+import sys
 import time
 import unicodedata
 from datetime import datetime
@@ -26,8 +28,20 @@ from pathlib import Path
 
 import layers
 
-APP_FOLDER = Path(os.environ.get('APPDATA') or Path.home() / '.config') / 'StudyMap'  # the app's own settings
+
+def _app_folder() -> Path:
+    """Where the app keeps its own settings and logs: %APPDATA%\\StudyMap on Windows, ~/Library/Application Support/
+    StudyMap on a Mac, ~/.config/StudyMap elsewhere."""
+    if os.environ.get('APPDATA'):
+        return Path(os.environ['APPDATA']) / 'StudyMap'
+    if sys.platform == 'darwin':
+        return Path.home() / 'Library' / 'Application Support' / 'StudyMap'
+    return Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'StudyMap'
+
+
+APP_FOLDER = _app_folder()  # the app's own settings (not synced: they belong to this computer)
 CONFIG = APP_FOLDER / 'config.json'  # {"data": "the folder of your notes"}
+TOPICS = Path(__file__).parent / 'topics'  # your notes, inside StudyMap: synced with GitHub
 SLUG_RE = re.compile(r'[a-z0-9][a-z0-9_-]{0,63}')
 WINDOWS_RESERVED = {'con', 'prn', 'aux', 'nul', *(f'com{n}' for n in range(10)), *(f'lpt{n}' for n in range(10))}
 KINDS = {'image': {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp', '.avif'},
@@ -64,8 +78,9 @@ def write_config(config: dict) -> None:
 
 
 def folder_chosen() -> bool:
-    """Whether you chose where your notes live (or STUDYMAP_DATA says it)."""
-    return bool(os.environ.get('STUDYMAP_DATA') or read_config().get('data'))
+    """Whether it is settled where your notes live: you chose a folder (or STUDYMAP_DATA says it), or the topics
+    folder that comes with StudyMap holds notes."""
+    return bool(os.environ.get('STUDYMAP_DATA') or read_config().get('data') or holds_notes(TOPICS))
 
 
 def holds_notes(folder: Path) -> bool:
@@ -101,8 +116,17 @@ def use_folder(folder: Path) -> str:
     return result
 
 
-# STUDYMAP_DATA if it is set, else the folder you chose, else Documents/StudyMap
-DATA = Path(os.environ.get('STUDYMAP_DATA') or read_config().get('data') or documents() / 'StudyMap')
+def _default_folder() -> Path:
+    """StudyMap's topics folder; but notes kept where StudyMap used to keep them (Documents/StudyMap, before 1.0.0)
+    stay in use until you move them (the Topics page offers it), so they never seem gone."""
+    if holds_notes(TOPICS):
+        return TOPICS
+    old = documents() / 'StudyMap'
+    return old if holds_notes(old) else TOPICS
+
+
+# STUDYMAP_DATA if it is set, else the folder you chose, else the topics folder inside StudyMap
+DATA = Path(os.environ.get('STUDYMAP_DATA') or read_config().get('data') or _default_folder())
 
 
 # ---------- parts ----------

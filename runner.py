@@ -11,12 +11,14 @@ import inspect
 import itertools
 import json
 import math
+import os
 import sys
 import time
 import traceback
 from multiprocessing.connection import Client
 from pathlib import Path
 
+os.environ.setdefault('PYTORCH_ENABLE_MPS_FALLBACK', '1')  # on a Mac: what the Apple GPU can't do runs on the CPU
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -27,6 +29,8 @@ import block_code
 MAX_ROWS, MAX_COLS, MAX_SLICES = 64, 96, 12  # how much of a big tensor a view keeps
 GPT2 = 'openai-community/gpt2'
 VIT = 'google/vit-base-patch16-224'
+# The exact versions of the trained weights: a change on Hugging Face can't swap what runs here
+REVISIONS = {GPT2: '607a30d783dfa663caf39e06633721c8d4cfcd7e', VIT: '3f49326eb077187dfe1c2a2bb15fbd74e6ab91e3'}
 LOSSES = {'cross_entropy', 'detection_loss'}  # with one of these on the board, the run goes backward too
 
 
@@ -34,7 +38,27 @@ def is_loss(node: dict) -> bool:
     """A loss block: a loss kind, or any block named “… loss” (like your own, written in a Custom layer)."""
     return node['kind'] in LOSSES or 'loss' in str(node.get('name', '')).lower()
 
-DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'
+def _device() -> str:
+    """Where blocks run: an NVIDIA GPU (CUDA), a Mac's GPU (MPS), or the CPU. STUDYMAP_DEVICE can choose."""
+    wanted = os.environ.get('STUDYMAP_DEVICE', '').lower()
+    if wanted in {'cpu', 'cuda', 'mps'}:
+        return wanted
+    if torch.cuda.is_available():
+        return 'cuda'
+    mps = getattr(torch.backends, 'mps', None)
+    if mps is not None and mps.is_available():
+        try:  # it is there, but does it work here?
+            x = torch.randn(4, 8, device='mps')
+            (x @ x.T).softmax(-1).sum().item()
+            return 'mps'
+        except Exception:
+            pass
+    return 'cpu'
+
+
+DEVICE = _device()
+DEVICE_NAME = (torch.cuda.get_device_name(0) if DEVICE == 'cuda' else 'Apple GPU (MPS)' if DEVICE == 'mps'
+               else 'CPU')
 torch.set_default_device(DEVICE)
 
 _cache: dict = {}  # loaded models, the tokenizer, and random weights (the same every run)
@@ -248,7 +272,8 @@ def load(source: str, filename: str):
     if function is None:
         raise ValueError('The code needs a function: def name(x): …')
     namespace = {'torch': torch, 'F': F, 'math': math, 'np': np, 'itertools': itertools}
-    exec(compile(tree, filename, 'exec'), namespace)
+    # running a block's code is what this worker is for (it runs in its own process, on this computer)
+    exec(compile(tree, filename, 'exec'), namespace)  # nosec B102
     return namespace[function.name], assigned(function)
 
 
@@ -301,7 +326,7 @@ def error_line(error: BaseException, filename: str) -> int | None:
 
 def _seed(node_id: str, kind: str) -> torch.Generator:
     generator = torch.Generator(device=DEVICE)
-    generator.manual_seed(int(hashlib.md5(f'{node_id}:{kind}'.encode()).hexdigest()[:8], 16))
+    generator.manual_seed(int(hashlib.md5(f'{node_id}:{kind}'.encode(), usedforsecurity=False).hexdigest()[:8], 16))
     return generator
 
 
@@ -367,11 +392,11 @@ def random_weights(node_id: str, kind: str, p: dict, ins: list) -> dict | list |
 def _download(repo: str, name: str, progress) -> Path | None:
     from huggingface_hub import hf_hub_download
     try:
-        return Path(hf_hub_download(repo, name, local_files_only=True))
+        return Path(hf_hub_download(repo, name, revision=REVISIONS[repo], local_files_only=True))
     except Exception:  # not downloaded yet
         progress(f'Downloading {repo.split("/")[-1]} ({name}), only the first time…')
         try:
-            return Path(hf_hub_download(repo, name))
+            return Path(hf_hub_download(repo, name, revision=REVISIONS[repo]))
         except Exception as error:
             if 'Entry' in type(error).__name__ or '404' in str(error):
                 return None
@@ -543,7 +568,7 @@ def run(job: dict, progress) -> dict:
         backward = go_backward(order, nodes, outputs, results, ctx)
     for key in [key for key in _cache if isinstance(key, tuple) and key not in used]:
         del _cache[key]  # random weights of blocks that changed or went away
-    name = torch.cuda.get_device_name(0) if DEVICE == 'cuda' else 'CPU'
+    name = DEVICE_NAME
     return {'nodes': results, 'order': order, 'summary': summary, 'device': name, 'backward': backward,
             'ms': round((time.perf_counter() - started) * 1000), 'weights': job['weights'], 'tokens': ctx.pieces}
 
@@ -676,7 +701,7 @@ def _alive(pid: int) -> bool:
 def main() -> None:
     port, key, parent = int(sys.argv[1]), bytes.fromhex(sys.argv[2]), int(sys.argv[3])
     connection = Client(('127.0.0.1', port), authkey=key)
-    connection.send({'op': 'ready', 'device': torch.cuda.get_device_name(0) if DEVICE == 'cuda' else 'CPU'})
+    connection.send({'op': 'ready', 'device': DEVICE_NAME})
     while True:
         try:
             while not connection.poll(2):

@@ -16,6 +16,7 @@ HERE = Path(__file__).parent
 ICON = HERE / 'static' / 'icon.ico'
 LOG = storage.APP_FOLDER / 'studymap.log'
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)  # no console window pops up
+FILES_APP = 'Finder' if sys.platform == 'darwin' else 'File Explorer'  # where “Show in …” opens a folder
 
 
 def can_open_window() -> bool:
@@ -43,6 +44,25 @@ def port_free(host: str, port: int) -> bool:
         except OSError:
             return False
     return True
+
+
+def wake_running_app(instance: Path) -> bool:
+    """Whether a StudyMap is open already (instance: its address, written when it started). If so, its window is
+    asked to come to the front, so StudyMap isn't opened twice (two would save over each other's changes)."""
+    import json
+    import urllib.request
+    try:
+        info = json.loads(instance.read_text(encoding='utf-8'))
+        url = str(info['url'])
+        if not url.startswith('http://127.0.0.1:'):  # only ever this computer
+            return False
+        request = urllib.request.Request(url.rstrip('/') + '/_studymap/show', data=b'', method='POST',
+                                         headers={'X-StudyMap': str(info['token'])})
+        # only ever http://127.0.0.1 (checked above)
+        with urllib.request.urlopen(request, timeout=3) as answer:  # nosec B310
+            return json.loads(answer.read()).get('app') == 'StudyMap'
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
 
 
 def chrome() -> str | None:
@@ -134,9 +154,12 @@ async def pick_folder(start: Path) -> str | None:
 
 
 def add_shortcuts() -> list[str]:
-    """Put StudyMap on the desktop and in the Start menu (Windows). A click opens it, without a console."""
+    """Put StudyMap on the desktop and in the Start menu (Windows), or in Applications (Mac). A click opens it,
+    without a console."""
+    if sys.platform == 'darwin':
+        return [str(mac_app(Path.home() / 'Applications'))]
     if os.name != 'nt':
-        raise RuntimeError('Shortcuts can only be added on Windows.')
+        raise RuntimeError('Shortcuts can be added on Windows and Macs. Open StudyMap with: python main.py')
     quoted = lambda value: "'" + str(value).replace("'", "''") + "'"  # noqa: E731
     pythonw = Path(sys.executable).with_name('pythonw.exe')
     lines = []
@@ -154,3 +177,44 @@ def add_shortcuts() -> list[str]:
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or 'Could not add the shortcuts.')
     return [line for line in result.stdout.splitlines() if line.strip()]
+
+
+def mac_app(folder: Path, python: Path | None = None) -> Path:
+    """StudyMap.app (in folder): a small Mac app that opens StudyMap with its own Python, like any other app.
+    What StudyMap prints goes to its log (LOG)."""
+    from PIL import Image
+
+    import version
+    app = folder / 'StudyMap.app'
+    executable = app / 'Contents' / 'MacOS' / 'StudyMap'
+    executable.parent.mkdir(parents=True, exist_ok=True)
+    (app / 'Contents' / 'Resources').mkdir(parents=True, exist_ok=True)
+    python = python or Path(sys.executable)
+    quote = lambda value: "'" + str(value).replace("'", "'\\''") + "'"  # noqa: E731  (for sh)
+    executable.write_text('\n'.join([
+        '#!/bin/sh',
+        '# Opens StudyMap (made by: python3 main.py --shortcut)',
+        'export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"  # Git, and the Copilot CLI from Homebrew',
+        f'mkdir -p {quote(LOG.parent)}',
+        f'cd {quote(HERE)} || exit 1',
+        f'exec {quote(python)} {quote(HERE / "main.py")} > {quote(LOG)} 2>&1',
+        '']), encoding='utf-8')
+    executable.chmod(0o755)
+    (app / 'Contents' / 'Info.plist').write_text(f'''<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>StudyMap</string>
+  <key>CFBundleDisplayName</key><string>StudyMap</string>
+  <key>CFBundleIdentifier</key><string>io.github.mntalha.studymap</string>
+  <key>CFBundleExecutable</key><string>StudyMap</string>
+  <key>CFBundleIconFile</key><string>StudyMap</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>{version.VERSION}</string>
+  <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+''', encoding='utf-8')
+    with Image.open(ICON) as icon:
+        icon.save(app / 'Contents' / 'Resources' / 'StudyMap.icns')
+    return app

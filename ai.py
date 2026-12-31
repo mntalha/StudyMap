@@ -9,13 +9,15 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 from copilot import CopilotClient, RuntimeConnection
 from copilot.rpc import PermissionDecisionReject
 
 COPILOT_HOME = Path(os.environ.get('COPILOT_HOME', Path.home() / '.copilot'))  # where the Copilot CLI keeps its sign-in
-INSTALL_HINT = 'winget install GitHub.Copilot'
+INSTALL_HINT = ('winget install GitHub.Copilot' if sys.platform == 'win32' else 'brew install --cask copilot-cli'
+                if sys.platform == 'darwin' else 'npm install -g @github/copilot')
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)  # no console window pops up (the app has none)
 
 _client: CopilotClient | None = None
@@ -45,9 +47,9 @@ async def client() -> CopilotClient:
 
 
 def stored_token() -> str | None:
-    """Your sign-in, as `copilot login` saved it in Windows Credential Manager. The runtime doesn't read it there
-    by itself, so it is handed over (kept in memory only)."""
-    if os.name != 'nt':
+    """Your sign-in, as `copilot login` saved it (Windows Credential Manager, or the Mac's Keychain). The runtime
+    doesn't read it there by itself, so it is handed over (kept in memory only)."""
+    if os.name != 'nt' and sys.platform != 'darwin':
         return None
     try:
         text = (COPILOT_HOME / 'config.json').read_text(encoding='utf-8-sig')
@@ -57,9 +59,22 @@ def stored_token() -> str | None:
     except (OSError, ValueError, KeyError, TypeError):
         return None
     for target in (f'{account}:github.copilot-cli', f'{account}.copilot-cli'):
-        secret = _credential(target)
+        secret = _credential(target) if os.name == 'nt' else _keychain(target, account)
         if secret and secret.startswith(('gho_', 'ghu_', 'github_pat_')):
             return secret
+    return None
+
+
+def _keychain(target: str, account: str) -> str | None:
+    """A password from the Mac's Keychain, saved under that name (or as the Copilot CLI's, for that account)."""
+    for search in (['-s', target], ['-s', 'copilot-cli', '-a', account], ['-s', 'github.copilot-cli', '-a', account]):
+        try:
+            found = subprocess.run(['security', 'find-generic-password', *search, '-w'], capture_output=True,
+                                   text=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if found.returncode == 0 and found.stdout.strip():
+            return found.stdout.strip()
     return None
 
 
@@ -120,6 +135,9 @@ def cli() -> str | None:
     if found is None and os.name == 'nt':  # installed with winget, but not on this program's PATH
         packages = Path(os.environ.get('LOCALAPPDATA', '')) / 'Microsoft' / 'WinGet' / 'Packages'
         found = next((str(path) for path in packages.glob('GitHub.Copilot*/copilot.exe')), None)
+    if found is None and os.name != 'nt':  # opened from its icon, a Mac app doesn't see Homebrew's folders
+        found = next((str(path) for path in (Path('/opt/homebrew/bin/copilot'), Path('/usr/local/bin/copilot'),
+                                             Path.home() / '.local' / 'bin' / 'copilot') if path.exists()), None)
     return found
 
 
