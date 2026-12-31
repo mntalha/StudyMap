@@ -412,17 +412,18 @@ def home() -> None:
 
 
 def topic_card(topic: dict) -> None:
-    """A topic as a card with a picture of its board, like a board in Freeform."""
+    """A topic as a card with a picture of its board, like a board in Freeform. Drag it to change the order."""
     picture = preview_svg(clean_board(storage.read_board(topic['path'])) or {})
-    with ui.card().classes('sm-card sm-topic gap-0').props(f'draggable=true data-path={topic["path"]}') \
-            .on('click', lambda: ui.navigate.to(f'/t/{topic["path"]}')):
+    card = ui.card().classes('sm-card sm-topic gap-0').on('click', lambda: ui.navigate.to(f'/t/{topic["path"]}'))
+    card._props.update({'data-path': topic['path'], 'data-name': storage.NUMBER_RE.sub('', topic['title']).strip()})
+    with card:
         with ui.element('div').classes('sm-thumb w-full'):
             if picture:
                 ui.html(picture).classes('sm-thumb-picture')
             else:
                 ui.icon('sym_r_dashboard').classes('sm-empty-icon mx-auto')
         with ui.column().classes('px-4 pt-3 pb-4 gap-0'):
-            ui.label(topic['title']).classes('text-[17px] font-semibold leading-snug')
+            ui.label(topic['title']).classes('sm-topic-title text-[17px] font-semibold leading-snug')
             ui.label(f'{count(topic["parts"], "part")} · {count(topic["files"], "file")}') \
                 .classes('sm-secondary text-[13px]')
             ui.label(datetime.fromtimestamp(topic['changed']).strftime('%d %b %Y')).classes('sm-tertiary text-[13px]')
